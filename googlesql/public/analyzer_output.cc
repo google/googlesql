@@ -25,7 +25,6 @@
 #include <vector>
 
 #include "googlesql/base/arena.h"
-#include "googlesql/base/enum_utils.h"
 #include "googlesql/common/timer_util.h"
 #include "googlesql/parser/parser.h"
 #include "googlesql/public/analyzer_options.h"
@@ -114,9 +113,15 @@ void AnalyzerRuntimeInfo::AccumulateAll(const AnalyzerRuntimeInfo& rhs) {
   impl_->overall_timed_value.Accumulate(rhs.impl_->overall_timed_value);
   resolver_timed_value().Accumulate(rhs.impl_->resolver_timed_value);
 
-  for (ResolvedASTRewrite rewriter :
-       googlesql_base::EnumerateEnumValues<ResolvedASTRewrite>()) {
-    rewriters_details(rewriter).AccumulateAll(rhs.rewriters_details(rewriter));
+  // `rewriters_details` is sparse (absent == zero, the identity element), so
+  // only accumulate present `rhs` keys. `try_emplace()` never inserts when
+  // `this == &rhs`, avoiding mutation during iteration.
+  for (const auto& [rewriter, details] : rhs.impl_->rewriters_details) {
+    auto [it, inserted] =
+        impl_->rewriters_details.try_emplace(rewriter, details);
+    if (!inserted) {
+      it->second.AccumulateAll(details);
+    }
   }
   rewriters_timed_value().Accumulate(rhs.impl_->rewriters_timed_value);
   validator_timed_value().Accumulate(rhs.impl_->validator_timed_value);

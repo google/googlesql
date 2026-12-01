@@ -445,13 +445,17 @@ absl::StatusOr<std::unique_ptr<TupleDataDeque>> GatherTuples(
   if (tuples->IsEmpty()) {
     if (keys.empty()) {
       // We are doing full aggregation over empty input, so we must compute
-      // trivial values for the aggregators.
+      // trivial values for the aggregators. Pass an empty group_keys TupleData
+      // so the runtime tuple span matches AggregateOp::SetSchemasForEvaluation,
+      // which binds an empty grouping_keys_schema.
+      TupleData empty_group_keys(/*num_slots=*/0);
       auto tuple =
           std::make_unique<TupleData>(aggregators.size() + num_extra_slots);
       for (int i = 0; i < aggregators.size(); ++i) {
         const AggregateArg* aggregator = aggregators[i];
-        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<AggregateArgAccumulator> accumulator,
-                         aggregator->CreateAccumulator(params, context));
+        GOOGLESQL_ASSIGN_OR_RETURN(
+            std::unique_ptr<AggregateArgAccumulator> accumulator,
+            aggregator->CreateAccumulator(params, context, &empty_group_keys));
         GOOGLESQL_ASSIGN_OR_RETURN(Value value, accumulator->GetFinalResult(
                                           /*inputs_in_defined_order=*/true));
         tuple->mutable_slot(i)->SetValue(value);

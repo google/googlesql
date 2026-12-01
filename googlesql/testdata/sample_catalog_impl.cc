@@ -32,7 +32,6 @@
 #include "googlesql/common/errors.h"
 #include "googlesql/common/internal_property_graph.h"
 #include "googlesql/common/measure_analysis_utils.h"
-#include "googlesql/common/simple_evaluator_table_iterator.h"
 #include "googlesql/public/analyzer.h"
 #include "googlesql/public/analyzer_output.h"
 #include "googlesql/public/annotation/collation.h"
@@ -97,7 +96,6 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
-#include "absl/time/clock_interface.h"
 #include "absl/time/time.h"
 #include "googlesql/base/source_location.h"
 #include "absl/types/span.h"
@@ -1109,114 +1107,6 @@ class SimpleTableWithReadTimeIgnored : public SimpleTable {
   }
 };
 
-// LazySimpleTable is a specialization of SimpleTable that uses
-// lazy column lookup modes.
-// In this implementation, the columns are actually preloaded in the
-// SimpleTable containers, but the default (non-lazy) methods don't return
-// them.  This is mainly suitable for testing.
-class LazySimpleTable : public SimpleTable {
- public:
-  LazySimpleTable(absl::string_view name, ColumnListMode column_list_mode,
-                  absl::Span<const NameAndType> columns,
-                  int64_t serialization_id = 0)
-      : SimpleTable(name, columns, serialization_id),
-        column_list_mode_(column_list_mode) {}
-  LazySimpleTable(absl::string_view name, ColumnListMode column_list_mode,
-                  std::vector<const Column*>& columns, bool take_ownership,
-                  int64_t serialization_id = 0)
-      : SimpleTable(name, columns, take_ownership, serialization_id),
-        column_list_mode_(column_list_mode) {}
-
-  ColumnListMode GetColumnListMode() const override {
-    return column_list_mode_;
-  }
-
-  int NumColumns() const override { return 0; }
-  const Column* GetColumn(int i) const override { return nullptr; }
-  const Column* FindColumnByName(const std::string& name) const override {
-    return nullptr;
-  }
-
-  absl::StatusOr<std::vector<const Column*>> ListLazyColumns(
-      LazyColumnsTableScanContext* context,
-      const Catalog::FindOptions& options) const override {
-    if (!SupportsListLazyColumns()) {
-      // Return the default error from the superclass.
-      return Table::ListLazyColumns(context, options);
-    }
-    std::vector<const Column*> result;
-    result.reserve(SimpleTable::NumColumns());
-    for (int i = 0; i < SimpleTable::NumColumns(); ++i) {
-      result.push_back(SimpleTable::GetColumn(i));
-    }
-    return result;
-  }
-
-  absl::StatusOr<FindLazyColumnsResult> FindLazyColumns(
-      const absl::Span<const std::string>& column_names,
-      LazyColumnsTableScanContext* context,
-      const Catalog::FindOptions& options) const override {
-    Table::FindLazyColumnsResult result;
-    for (const std::string& column_name : column_names) {
-      result.push_back(SimpleTable::FindColumnByName(column_name));
-    }
-    return result;
-  }
-
-  // Set contents, loading into `column_contents_`.
-  // Derived from SimpleTable SetContents and iterators, adapted to use
-  // a map keyed by Column* to store column values vectors.
-  void SetContents(absl::Span<const std::vector<Value>> rows) {
-    column_contents_.clear();
-
-    for (int i = 0; i < SimpleTable::NumColumns(); ++i) {
-      const Column* column = SimpleTable::GetColumn(i);
-      auto column_values = std::make_shared<std::vector<Value>>();
-      column_values->reserve(rows.size());
-      for (int j = 0; j < rows.size(); ++j) {
-        column_values->push_back(rows[j][i]);
-      }
-      column_contents_[column] = column_values;
-    }
-    num_rows_ = rows.size();
-  }
-
-  absl::StatusOr<std::unique_ptr<EvaluatorTableIterator>>
-  CreateEvaluatorTableIterator(
-      absl::Span<const int> column_idxs) const override {
-    GOOGLESQL_RET_CHECK_FAIL()
-        << "LazySimpleTable does not support CreateEvaluatorTableIterator";
-  }
-
-  absl::StatusOr<std::unique_ptr<EvaluatorTableIterator>>
-  CreateEvaluatorTableIteratorFromColumns(
-      absl::Span<const Column* const> columns) const override {
-    std::vector<std::shared_ptr<const std::vector<Value>>> column_values;
-    column_values.reserve(columns.size());
-    for (const Column* column : columns) {
-      const auto* values = googlesql_base::FindOrNull(column_contents_, column);
-      GOOGLESQL_RET_CHECK(values != nullptr) << "Column " << column->FullName()
-                                   << " not found in table " << FullName();
-      column_values.push_back(*values);
-    }
-    return SimpleEvaluatorTableIterator::Create(
-        columns, column_values, num_rows_,
-        /*end_status=*/absl::OkStatus(), /*filter_column_idxs=*/{},
-        /*cancel_cb=*/[]() {},
-        /*set_deadline_cb=*/[](absl::Time t) {}, &absl::Clock::GetRealClock());
-  }
-
- private:
-  ColumnListMode column_list_mode_ = ColumnListMode::DEFAULT;
-
-  // Store contents set in SetContents.
-  // This is copied from the SimpleTable implementation but modified to use
-  // a map keyed by Column* since we can't reference columns by index.
-  absl::flat_hash_map<const Column*, std::shared_ptr<const std::vector<Value>>>
-      column_contents_;
-  int64_t num_rows_ = 0;
-};
-
 // A TVF class whose resolved output schema is described by a const Table* or
 // a table looked up from the catalog.
 class TvfWithTableSchema : public TableValuedFunction {
@@ -1639,9 +1529,10 @@ absl::Status SampleCatalogImpl::LoadTables() {
   // Copy of table `CollatedTable` with ColumnListMode::LAZY.
   std::vector<const Column*> collated_table_lazy_columns = {
       string_ci, string_cs, struct_ci, array_ci};
-  LazySimpleTable* collated_table_lazy = new LazySimpleTable(
-      "CollatedTableLazy", Table::ColumnListMode::LAZY,
-      collated_table_lazy_columns, /*take_ownership=*/false);
+  SimpleTable* collated_table_lazy =
+      new SimpleTable("CollatedTableLazy", collated_table_lazy_columns,
+                      /*take_ownership=*/false);
+  collated_table_lazy->set_column_list_mode(Table::ColumnListMode::LAZY);
   AddOwnedTable(collated_table_lazy);
 
   // Create VersionedTable for non-nested DML testing.
@@ -6883,6 +6774,46 @@ absl::Status SampleCatalogImpl::LoadFunctionsWithDefaultArguments() {
                              {ARG_KIND_EXPR_ANY_1, FunctionEnums::OPTIONAL}},
                             /*context_id=*/-1}},
                           FunctionOptions());
+  catalog_->AddOwnedFunction(std::move(function));
+
+  // A scalar function (T1, T1, T1 optional) -> T1
+  function = new Function(
+      "fn_required_t1_required_t1_optional_t1", "sample_functions",
+      Function::SCALAR,
+      /*function_signatures=*/
+      {{/*result_type=*/ARG_KIND_EXPR_ANY_1,
+        /*arguments=*/
+        {
+            {ARG_KIND_EXPR_ANY_1, FunctionArgumentTypeOptions().set_cardinality(
+                                      FunctionArgumentType::REQUIRED)},
+            {ARG_KIND_EXPR_ANY_1, FunctionArgumentTypeOptions().set_cardinality(
+                                      FunctionArgumentType::REQUIRED)},
+            {ARG_KIND_EXPR_ANY_1, FunctionArgumentTypeOptions().set_cardinality(
+                                      FunctionArgumentType::OPTIONAL)},
+        },
+        /*context_id=*/-1}},
+      FunctionOptions());
+  catalog_->AddOwnedFunction(std::move(function));
+
+  // A scalar function (T1, T1, STRING optional with default) -> T1
+  function = new Function(
+      "fn_required_t1_required_t1_optional_string_with_default",
+      "sample_functions", Function::SCALAR,
+      /*function_signatures=*/
+      {{/*result_type=*/ARG_KIND_EXPR_ANY_1,
+        /*arguments=*/
+        {
+            {ARG_KIND_EXPR_ANY_1, FunctionArgumentTypeOptions().set_cardinality(
+                                      FunctionArgumentType::REQUIRED)},
+            {ARG_KIND_EXPR_ANY_1, FunctionArgumentTypeOptions().set_cardinality(
+                                      FunctionArgumentType::REQUIRED)},
+            {types_->get_string(),
+             FunctionArgumentTypeOptions()
+                 .set_cardinality(FunctionArgumentType::OPTIONAL)
+                 .set_default(values::String("default"))},
+        },
+        /*context_id=*/-1}},
+      FunctionOptions());
   catalog_->AddOwnedFunction(std::move(function));
 
   return absl::OkStatus();
@@ -15418,14 +15349,17 @@ absl::Status SampleCatalogImpl::LoadRowTypeObjects(
       {Value::Int64(2), Value::String("b")}};
 
   // Copy of table `KeyValue` with ColumnListMode::LAZY.
-  LazySimpleTable* key_value_lazy_table = new LazySimpleTable(
-      "KeyValueLazy", Table::ColumnListMode::LAZY, key_value_columns);
+  SimpleTable* key_value_lazy_table =
+      new SimpleTable("KeyValueLazy", key_value_columns);
+  key_value_lazy_table->set_column_list_mode(Table::ColumnListMode::LAZY);
   key_value_lazy_table->SetContents(key_value_contents);
   AddOwnedTable(key_value_lazy_table);
 
   // Copy of table `KeyValue` with ColumnListMode::FIND_ONLY.
-  LazySimpleTable* key_value_find_only_table = new LazySimpleTable(
-      "KeyValueFindOnly", Table::ColumnListMode::FIND_ONLY, key_value_columns);
+  SimpleTable* key_value_find_only_table =
+      new SimpleTable("KeyValueFindOnly", key_value_columns);
+  key_value_find_only_table->set_column_list_mode(
+      Table::ColumnListMode::FIND_ONLY);
   key_value_find_only_table->SetContents(key_value_contents);
   AddOwnedTable(key_value_find_only_table);
 
@@ -15449,11 +15383,11 @@ absl::Status SampleCatalogImpl::LoadRowTypeObjects(
   const Type* inner_row_type = nullptr;
   GOOGLESQL_RETURN_IF_ERROR(types_->MakeRowType(
       inner_row_table, inner_row_table->FullName(), &inner_row_type));
-  LazySimpleTable* single_nested_table = new LazySimpleTable(
-      "RowTypeSingleNested", Table::ColumnListMode::FIND_ONLY,
-      {{"key", types_->get_string()},
-       {"val", types_->get_int64()},
-       {"nested_row", inner_row_type}});
+  SimpleTable* single_nested_table =
+      new SimpleTable("RowTypeSingleNested", {{"key", types_->get_string()},
+                                              {"val", types_->get_int64()},
+                                              {"nested_row", inner_row_type}});
+  single_nested_table->set_column_list_mode(Table::ColumnListMode::FIND_ONLY);
   AddOwnedTable(single_nested_table);
 
   // Table with recursively-nested ROW types (infinite nesting).
@@ -15462,11 +15396,12 @@ absl::Status SampleCatalogImpl::LoadRowTypeObjects(
   // Note: Table with Nested RowType can't be queried directly, as it's not
   // valid to read a nested RowType from a TableScan. This table just helps
   // define a corresponding TVF for testing purposes.
-  LazySimpleTable* recursive_nested_table = new LazySimpleTable(
-      "RowTypeRecursiveNested", Table::ColumnListMode::FIND_ONLY,
-      {{"key", types_->get_string()},
-       {"col2", types_->get_string()},
-       {"col3", types_->get_int64()}});
+  SimpleTable* recursive_nested_table = new SimpleTable(
+      "RowTypeRecursiveNested", {{"key", types_->get_string()},
+                                 {"col2", types_->get_string()},
+                                 {"col3", types_->get_int64()}});
+  recursive_nested_table->set_column_list_mode(
+      Table::ColumnListMode::FIND_ONLY);
   const Type* recursive_row_type = nullptr;
   GOOGLESQL_RETURN_IF_ERROR(types_->MakeRowType(recursive_nested_table,
                                       recursive_nested_table->FullName(),
@@ -15485,9 +15420,9 @@ absl::Status SampleCatalogImpl::LoadRowTypeObjects(
   // define a corresponding TVF for testing purposes.
   {
     absl::string_view kTableName = "RowTypeRecursiveCollated";
-    LazySimpleTable* table =
-        new LazySimpleTable(kTableName, Table::ColumnListMode::LAZY,
-                            {{"key", types_->get_string()}});
+    SimpleTable* table =
+        new SimpleTable(kTableName, {{"key", types_->get_string()}});
+    table->set_column_list_mode(Table::ColumnListMode::LAZY);
 
     std::unique_ptr<AnnotationMap> annotation_map =
         AnnotationMap::Create(types_->get_string());

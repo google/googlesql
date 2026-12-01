@@ -651,6 +651,88 @@ CreateFunctionStmt
               +-WithRefScan(column_list=[cte.val#2], with_query_name="cte")
 ==
 
+# Defines a UDF whose body has a recursive CTE.
+[prepare_database=udf_db_inlining]
+[language_features=NONE,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+WITH_ON_SUBQUERY,+WITH_RECURSIVE]
+CREATE TEMP FUNCTION UdfWithRecursiveCte(x INT64) AS (
+  x + (
+    WITH RECURSIVE t AS (
+      SELECT 1 AS n
+      UNION ALL
+      SELECT n + 1 FROM t WHERE n < 3
+    )
+    SELECT n FROM t WHERE n = 3)
+);
+--
+CreateFunctionStmt
++-name_path=UdfWithRecursiveCte
++-create_scope=CREATE_TEMP
++-return_type=INT64
++-argument_name_list=[x]
++-signature=(INT64 x) -> INT64
++-language="SQL"
++-code="x + (\n    WITH RECURSIVE t AS (\n      SELECT 1 AS n\n      UNION ALL\n      SELECT n + 1 FROM t WHERE n < 3\n    )\n    SELECT n FROM t WHERE n = 3)"
++-function_expression=
+  +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    +-ArgumentRef(type=INT64, name="x")
+    +-SubqueryExpr
+      +-type=INT64
+      +-subquery_type=SCALAR
+      +-subquery=
+        +-WithScan
+          +-column_list=[t.n#5]
+          +-with_entry_list=
+          | +-WithEntry
+          |   +-with_query_name="t"
+          |   +-with_subquery=
+          |     +-RecursiveScan
+          |       +-column_list=[$union_all.n#2]
+          |       +-op_type=UNION_ALL
+          |       +-non_recursive_term=
+          |       | +-SetOperationItem
+          |       |   +-scan=
+          |       |   | +-ProjectScan
+          |       |   |   +-column_list=[$union_all1.n#1]
+          |       |   |   +-expr_list=
+          |       |   |   | +-n#1 := Literal(type=INT64, value=1)
+          |       |   |   +-input_scan=
+          |       |   |     +-SingleRowScan
+          |       |   +-output_column_list=[$union_all1.n#1]
+          |       +-recursive_term=
+          |         +-SetOperationItem
+          |           +-scan=
+          |           | +-ProjectScan
+          |           |   +-column_list=[$union_all2.$col1#4]
+          |           |   +-expr_list=
+          |           |   | +-$col1#4 :=
+          |           |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+          |           |   |     +-ColumnRef(type=INT64, column=t.n#3)
+          |           |   |     +-Literal(type=INT64, value=1)
+          |           |   +-input_scan=
+          |           |     +-FilterScan
+          |           |       +-column_list=[t.n#3]
+          |           |       +-input_scan=
+          |           |       | +-RecursiveRefScan(column_list=[t.n#3])
+          |           |       +-filter_expr=
+          |           |         +-FunctionCall(GoogleSQL:$less(INT64, INT64) -> BOOL)
+          |           |           +-ColumnRef(type=INT64, column=t.n#3)
+          |           |           +-Literal(type=INT64, value=3)
+          |           +-output_column_list=[$union_all2.$col1#4]
+          +-query=
+          | +-ProjectScan
+          |   +-column_list=[t.n#5]
+          |   +-input_scan=
+          |     +-FilterScan
+          |       +-column_list=[t.n#5]
+          |       +-input_scan=
+          |       | +-WithRefScan(column_list=[t.n#5], with_query_name="t")
+          |       +-filter_expr=
+          |         +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+          |           +-ColumnRef(type=INT64, column=t.n#5)
+          |           +-Literal(type=INT64, value=3)
+          +-recursive=TRUE
+==
+
 # UDF with sibling CTEs.
 [prepare_database=udf_db_inlining]
 [language_features=NONE,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+WITH_ON_SUBQUERY]
@@ -1451,71 +1533,71 @@ QueryStmt
         |     | +-ColumnRef(type=INT64, column=T1.val#4)
         |     +-subquery=
         |       +-ProjectScan
-        |         +-column_list=[$with_expr.injected#13]
+        |         +-column_list=[$with_expr.injected#14]
         |         +-expr_list=
-        |         | +-injected#13 :=
+        |         | +-injected#14 :=
         |         |   +-SubqueryExpr
         |         |     +-type=INT64
         |         |     +-subquery_type=SCALAR
         |         |     +-parameter_list=
         |         |     | +-ColumnRef(type=INT64, column=T1.val#4, is_correlated=TRUE)
-        |         |     | +-ColumnRef(type=INT64, column=$inlined_apply_int.x#8)
+        |         |     | +-ColumnRef(type=INT64, column=$inlined_apply_int.x#10)
         |         |     +-subquery=
         |         |       +-ProjectScan
-        |         |         +-column_list=[$with_expr.injected#14]
+        |         |         +-column_list=[$with_expr.injected#15]
         |         |         +-expr_list=
-        |         |         | +-injected#14 :=
+        |         |         | +-injected#15 :=
         |         |         |   +-SubqueryExpr
         |         |         |     +-type=INT64
         |         |         |     +-subquery_type=SCALAR
         |         |         |     +-parameter_list=
         |         |         |     | +-ColumnRef(type=INT64, column=T1.val#4, is_correlated=TRUE)
-        |         |         |     | +-ColumnRef(type=INT64, column=$inlined_lambda.y#9)
+        |         |         |     | +-ColumnRef(type=INT64, column=$inlined_lambda.y#11)
         |         |         |     +-subquery=
         |         |         |       +-ProjectScan
-        |         |         |         +-column_list=[$with_expr.injected#15]
+        |         |         |         +-column_list=[$with_expr.injected#16]
         |         |         |         +-expr_list=
-        |         |         |         | +-injected#15 :=
+        |         |         |         | +-injected#16 :=
         |         |         |         |   +-SubqueryExpr
         |         |         |         |     +-type=INT64
         |         |         |         |     +-subquery_type=SCALAR
         |         |         |         |     +-parameter_list=
         |         |         |         |     | +-ColumnRef(type=INT64, column=T1.val#4, is_correlated=TRUE)
-        |         |         |         |     | +-ColumnRef(type=INT64, column=$inlined_apply_int.x#11)
+        |         |         |         |     | +-ColumnRef(type=INT64, column=$inlined_apply_int.x#12)
         |         |         |         |     +-subquery=
         |         |         |         |       +-ProjectScan
-        |         |         |         |         +-column_list=[$with_expr.injected#16]
+        |         |         |         |         +-column_list=[$with_expr.injected#17]
         |         |         |         |         +-expr_list=
-        |         |         |         |         | +-injected#16 :=
+        |         |         |         |         | +-injected#17 :=
         |         |         |         |         |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
-        |         |         |         |         |     +-ColumnRef(type=INT64, column=$inlined_lambda.z#12)
+        |         |         |         |         |     +-ColumnRef(type=INT64, column=$inlined_lambda.z#13)
         |         |         |         |         |     +-ColumnRef(type=INT64, column=T1.val#4, is_correlated=TRUE)
         |         |         |         |         +-input_scan=
         |         |         |         |           +-ProjectScan
-        |         |         |         |             +-column_list=[$inlined_lambda.z#12]
+        |         |         |         |             +-column_list=[$inlined_lambda.z#13]
         |         |         |         |             +-expr_list=
-        |         |         |         |             | +-z#12 := ColumnRef(type=INT64, column=$inlined_apply_int.x#11, is_correlated=TRUE)
+        |         |         |         |             | +-z#13 := ColumnRef(type=INT64, column=$inlined_apply_int.x#12, is_correlated=TRUE)
         |         |         |         |             +-input_scan=
         |         |         |         |               +-SingleRowScan
         |         |         |         +-input_scan=
         |         |         |           +-ProjectScan
-        |         |         |             +-column_list=[$inlined_apply_int.x#11]
+        |         |         |             +-column_list=[$inlined_apply_int.x#12]
         |         |         |             +-expr_list=
-        |         |         |             | +-x#11 := ColumnRef(type=INT64, column=$inlined_lambda.y#9, is_correlated=TRUE)
+        |         |         |             | +-x#12 := ColumnRef(type=INT64, column=$inlined_lambda.y#11, is_correlated=TRUE)
         |         |         |             +-input_scan=
         |         |         |               +-SingleRowScan
         |         |         +-input_scan=
         |         |           +-ProjectScan
-        |         |             +-column_list=[$inlined_lambda.y#9]
+        |         |             +-column_list=[$inlined_lambda.y#11]
         |         |             +-expr_list=
-        |         |             | +-y#9 := ColumnRef(type=INT64, column=$inlined_apply_int.x#8, is_correlated=TRUE)
+        |         |             | +-y#11 := ColumnRef(type=INT64, column=$inlined_apply_int.x#10, is_correlated=TRUE)
         |         |             +-input_scan=
         |         |               +-SingleRowScan
         |         +-input_scan=
         |           +-ProjectScan
-        |             +-column_list=[$inlined_apply_int.x#8]
+        |             +-column_list=[$inlined_apply_int.x#10]
         |             +-expr_list=
-        |             | +-x#8 := Literal(type=INT64, value=5)
+        |             | +-x#10 := Literal(type=INT64, value=5)
         |             +-input_scan=
         |               +-SingleRowScan
         +-input_scan=
@@ -7682,7 +7764,7 @@ QueryStmt
         |         +-column_list=[$expr_subquery.$col1#6]
         |         +-with_entry_list=
         |         | +-WithEntry
-        |         |   +-with_query_name="$inlined_cte_0_cte"
+        |         |   +-with_query_name="$inlined_cte_cte"
         |         |   +-with_subquery=
         |         |     +-ProjectScan
         |         |       +-column_list=[cte.val#5]
@@ -7723,10 +7805,33 @@ QueryStmt
         |             |             +-input_scan=
         |             |               +-SingleRowScan
         |             +-input_scan=
-        |               +-WithRefScan(column_list=[cte.val#7], with_query_name="$inlined_cte_0_cte")
+        |               +-WithRefScan(column_list=[cte.val#7], with_query_name="$inlined_cte_cte")
         +-input_scan=
           +-SingleRowScan
 
+==
+
+# Inlining a UDF whose body has a recursive CTE is not implemented.
+[enabled_ast_rewrites=DEFAULTS,+INLINE_SQL_FUNCTIONS]
+[use_database=udf_db_inlining]
+[language_features=NONE,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+WITH_ON_SUBQUERY,+WITH_RECURSIVE]
+SELECT UdfWithRecursiveCte(1);
+--
+[PRE-REWRITE AST]
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(Lazy_resolution_function:UdfWithRecursiveCte(INT64 x) -> INT64)
+    |     +-Literal(type=INT64, value=1)
+    +-input_scan=
+      +-SingleRowScan
+
+Rewrite ERROR: generic::unimplemented: Recursive CTEs inside inlined SQL functions are not supported
 ==
 
 # CTE in lambda body clashes with CTE defined in UDF.
@@ -7805,7 +7910,7 @@ QueryStmt
         |         +-column_list=[$expr_subquery.$col1#8]
         |         +-with_entry_list=
         |         | +-WithEntry
-        |         | | +-with_query_name="$inlined_cte_0_cte1"
+        |         | | +-with_query_name="$inlined_cte_cte1"
         |         | | +-with_subquery=
         |         | |   +-ProjectScan
         |         | |     +-column_list=[cte1.val#5]
@@ -7814,7 +7919,7 @@ QueryStmt
         |         | |     +-input_scan=
         |         | |       +-SingleRowScan
         |         | +-WithEntry
-        |         |   +-with_query_name="$inlined_cte_1_cte2"
+        |         |   +-with_query_name="$inlined_cte_cte2"
         |         |   +-with_subquery=
         |         |     +-ProjectScan
         |         |       +-column_list=[cte2.val2#6]
@@ -7824,7 +7929,7 @@ QueryStmt
         |         |       |     +-ColumnRef(type=INT64, column=cte1.val#7)
         |         |       |     +-Literal(type=INT64, value=5)
         |         |       +-input_scan=
-        |         |         +-WithRefScan(column_list=[cte1.val#7], with_query_name="$inlined_cte_0_cte1")
+        |         |         +-WithRefScan(column_list=[cte1.val#7], with_query_name="$inlined_cte_cte1")
         |         +-query=
         |           +-ProjectScan
         |             +-column_list=[$expr_subquery.$col1#8]
@@ -7858,7 +7963,7 @@ QueryStmt
         |             |             +-input_scan=
         |             |               +-SingleRowScan
         |             +-input_scan=
-        |               +-WithRefScan(column_list=[cte2.val2#9], with_query_name="$inlined_cte_1_cte2")
+        |               +-WithRefScan(column_list=[cte2.val2#9], with_query_name="$inlined_cte_cte2")
         +-input_scan=
           +-SingleRowScan
 ==

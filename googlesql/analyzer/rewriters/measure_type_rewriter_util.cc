@@ -57,6 +57,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "googlesql/base/ret_check.h"
 
 namespace googlesql {
@@ -266,9 +267,10 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
   PostVisitResolvedAggregateFunctionCall(
       std::unique_ptr<const ResolvedAggregateFunctionCall> node) override {
     auto cleanup = absl::MakeCleanup([this] { aggregate_function_depth_--; });
-    // If we are within a subquery, then we don't need to grain-lock the
-    // aggregate function.
-    if (subquery_depth_ > 0) {
+    // If we are within an inner correlation scope (e.g., a subquery, inline
+    // lambda body, lateral join RHS, or graph call subquery), then we don't
+    // need to grain-lock the aggregate function.
+    if (correlation_scope_depth_ > 0) {
       return node;
     }
     // Inject the WHERE modifier to discard NULL STRUCT values.
@@ -380,17 +382,18 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
     return rewritten_aggregate_function;
   }
 
-  absl::Status PreVisitResolvedSubqueryExpr(
-      const googlesql::ResolvedSubqueryExpr&) override {
-    subquery_depth_++;
+  absl::Status EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list)
+      override {
+    correlation_scope_depth_++;
     return absl::OkStatus();
   }
 
-  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
-  PostVisitResolvedSubqueryExpr(
-      std::unique_ptr<const ResolvedSubqueryExpr> node) override {
-    subquery_depth_--;
-    return node;
+  absl::Status ExitCorrelationScope(
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
+      override {
+    correlation_scope_depth_--;
+    return absl::OkStatus();
   }
 
  private:
@@ -455,11 +458,11 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
   absl::StatusOr<std::unique_ptr<const ResolvedAggregateFunctionCall>>
   MaybeInjectWhereModifier(
       std::unique_ptr<const ResolvedAggregateFunctionCall> node) {
-    // If `aggregate_function_depth_` == 1 && subquery_depth_ == 0, then we are
-    // currently within a top-level aggregate function call, and a WHERE
-    // modifier should be injected to discard NULL struct column values. Only
-    // inject the WHERE modifier if the aggregate filtering is enabled.
-    if (aggregate_function_depth_ == 1 && subquery_depth_ == 0 &&
+    // If `aggregate_function_depth_` == 1 && `correlation_scope_depth_` == 0,
+    // then we are currently within a top-level aggregate function call, and a
+    // WHERE modifier should be injected to discard NULL struct column values.
+    // Only inject the WHERE modifier if the aggregate filtering is enabled.
+    if (aggregate_function_depth_ == 1 && correlation_scope_depth_ == 0 &&
         language_options_.LanguageFeatureEnabled(FEATURE_AGGREGATE_FILTERING)) {
       // Measure validator should have already verified that there is no
       // WHERE clause on the aggregate function call.
@@ -506,12 +509,14 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
   const absl::btree_set<std::string, googlesql_base::CaseLess>&
       row_identity_column_names_;
 
-  // If `subquery_depth_` > 0, then we are currently within a subquery and
-  // any aggregate functions should not be rewritten to grain-lock.
-  uint64_t subquery_depth_ = 0;
-  // If `aggregate_function_depth_` == 1 && subquery_depth_ == 0, then we are
-  // currently within a top-level aggregate function call, and a WHERE modifier
-  // should be injected to discard NULL struct column values.
+  // If `correlation_scope_depth_` > 0, then we are currently within an inner
+  // correlation scope (subquery, inline lambda body, lateral join RHS, or graph
+  // call subquery) and any aggregate functions should not be rewritten to
+  // grain-lock.
+  uint64_t correlation_scope_depth_ = 0;
+  // If `aggregate_function_depth_` == 1 && `correlation_scope_depth_` == 0,
+  // then we are currently within a top-level aggregate function call, and a
+  // WHERE modifier should be injected to discard NULL struct column values.
   uint64_t aggregate_function_depth_ = 0;
 };
 

@@ -198,6 +198,12 @@ static absl::Status GenerateImprovedBisonSyntaxError(
   }
   // Remove utility tokens that are not relevant to the user.
   expected_tokens.erase(Token::FORCE_LA1_TOKEN);
+  // TODO: Avoid special-casing KW_ANY here. `IS ANY` is only
+  // valid in `AT (...)`, and keeping KW_ANY after `IS` pushes the followset
+  // over kMaxExpectedTokens, dropping expected tokens on all `IS` errors.
+  if (expected_tokens.contains(Token::KW_UNKNOWN)) {
+    expected_tokens.erase(Token::KW_ANY);
+  }
 
   // If there are more than kMaxExpectedTokens then we don't think a super long
   // list of tokens is very helpful, so just don't show any of them.
@@ -324,6 +330,7 @@ static absl::Status GenerateImprovedBisonSyntaxError(
     static const auto* const kNormalized =
         new absl::flat_hash_map<Token, Token>{
             {Token::KW_WITH_STARTING_WITH_EXPRESSION, Token::KW_WITH},
+            {Token::KW_AT_IN_AT_TIME_ZONE, Token::KW_AT},
             {Token::KW_EXCEPT_IN_SET_OP, Token::KW_EXCEPT},
             {Token::KW_FOR_BEFORE_LOCK_MODE, Token::KW_FOR},
             {Token::KW_FULL_IN_SET_OP, Token::KW_FULL},

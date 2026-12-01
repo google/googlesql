@@ -56,6 +56,7 @@ namespace googlesql {
 
 using ::googlesql::testing::EqualsProto;
 using ::testing::Eq;
+using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 using ::testing::Not;
 using ::testing::UnorderedElementsAre;
@@ -3513,6 +3514,56 @@ TEST_F(GoogleSqlLocalServiceImplTest,
   ExpectValueIsInt32(row_0.cell(2), 123);
 
   // Unregister Catalog
+  GOOGLESQL_EXPECT_OK(UnregisterCatalog(catalog_id));
+}
+
+TEST_F(GoogleSqlLocalServiceImplTest,
+       EvaluateQueryWithRegisteredCatalogWithLazyTableData) {
+  RegisterCatalogRequest catalog_request;
+  catalog_request.mutable_simple_catalog()->mutable_builtin_function_options();
+  SimpleTableProto* table_proto =
+      catalog_request.mutable_simple_catalog()->add_table();
+  AddTestTable(table_proto, "TestTable");
+  table_proto->set_column_list_mode(
+      SimpleTableProto::COLUMN_LIST_MODE_FIND_ONLY);
+  InsertTestTableContent(catalog_request.mutable_table_content(), "TestTable");
+
+  RegisterResponse catalog_response;
+  GOOGLESQL_ASSERT_OK(RegisterCatalog(catalog_request, &catalog_response));
+  const int64_t catalog_id = catalog_response.registered_id();
+
+  // Verify FIND_ONLY mode was restored on the registered table.
+  EvaluateQueryRequest star_request;
+  star_request.set_sql("SELECT * FROM TestTable");
+  star_request.set_registered_catalog_id(catalog_id);
+  star_request.mutable_options()
+      ->mutable_language_options()
+      ->add_enabled_language_features(FEATURE_ROW_TYPE);
+  EvaluateQueryResponse star_response;
+  EXPECT_THAT(EvaluateQuery(star_request, &star_response),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Star expansion not allowed for table")));
+
+  // Verify deserialized TableContent can be evaluated via lazy column lookup.
+  EvaluateQueryRequest evaluate_request;
+  evaluate_request.set_sql(
+      R"(SELECT t.column_int FROM TestTable AS t WHERE t.column_str = "string_1")");
+  evaluate_request.set_registered_catalog_id(catalog_id);
+  evaluate_request.mutable_options()
+      ->mutable_language_options()
+      ->add_enabled_language_features(FEATURE_ROW_TYPE);
+  evaluate_request.mutable_options()->add_enabled_rewrites(REWRITE_ROW_TYPE);
+
+  EvaluateQueryResponse evaluate_response;
+  GOOGLESQL_ASSERT_OK(EvaluateQuery(evaluate_request, &evaluate_response));
+  ASSERT_EQ(evaluate_response.prepared().columns_size(), 1);
+  EXPECT_EQ(evaluate_response.prepared().columns(0).name(), "column_int");
+  ExpectTypeIsInt32(evaluate_response.prepared().columns(0).type());
+  ASSERT_EQ(evaluate_response.content().table_data().row_size(), 1);
+  const TableData::Row& row_0 = evaluate_response.content().table_data().row(0);
+  ASSERT_EQ(row_0.cell_size(), 1);
+  ExpectValueIsInt32(row_0.cell(0), 123);
+
   GOOGLESQL_EXPECT_OK(UnregisterCatalog(catalog_id));
 }
 

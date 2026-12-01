@@ -548,9 +548,9 @@ QueryStmt
             |     +-subquery_type=SCALAR
             |     +-subquery=
             |       +-ProjectScan
-            |         +-column_list=[$inlined_UnaryScalarArgMultipleReferences.arg0#7]
+            |         +-column_list=[$inlined_UnaryScalarArgMultipleReferences.arg0#6]
             |         +-input_scan=
-            |           +-WithRefScan(column_list=[$inlined_UnaryScalarArgMultipleReferences.arg0#7], with_query_name="$inlined_UnaryScalarArgMultipleReferences_scalar_args")
+            |           +-WithRefScan(column_list=[$inlined_UnaryScalarArgMultipleReferences.arg0#6], with_query_name="$inlined_UnaryScalarArgMultipleReferences_scalar_args")
             +-input_scan=
               +-SingleRowScan
 ==
@@ -640,9 +640,9 @@ QueryStmt
             |       +-subquery_type=SCALAR
             |       +-subquery=
             |         +-ProjectScan
-            |           +-column_list=[$inlined_BinaryScalarArg.arg1#14]
+            |           +-column_list=[$inlined_BinaryScalarArg.arg1#13]
             |           +-input_scan=
-            |             +-WithRefScan(column_list=$inlined_BinaryScalarArg.[arg0#13, arg1#14], with_query_name="$inlined_BinaryScalarArg_scalar_args")
+            |             +-WithRefScan(column_list=$inlined_BinaryScalarArg.[arg0#12, arg1#13], with_query_name="$inlined_BinaryScalarArg_scalar_args")
             +-input_scan=
               +-SingleRowScan
 ==
@@ -758,9 +758,9 @@ QueryStmt
         |       |       +-subquery_type=SCALAR
         |       |       +-subquery=
         |       |         +-ProjectScan
-        |       |           +-column_list=[$inlined_BinaryScalarArg.arg1#17]
+        |       |           +-column_list=[$inlined_BinaryScalarArg.arg1#16]
         |       |           +-input_scan=
-        |       |             +-WithRefScan(column_list=$inlined_BinaryScalarArg.[arg0#16, arg1#17], with_query_name="$inlined_BinaryScalarArg_scalar_args")
+        |       |             +-WithRefScan(column_list=$inlined_BinaryScalarArg.[arg0#15, arg1#16], with_query_name="$inlined_BinaryScalarArg_scalar_args")
         |       +-input_scan=
         |         +-SingleRowScan
         +-right_scan=
@@ -771,10 +771,10 @@ QueryStmt
             |   +-with_query_name="$inlined_BinaryScalarArg_scalar_args"
             |   +-with_subquery=
             |     +-ProjectScan
-            |       +-column_list=$inlined_BinaryScalarArg.[arg0#19, arg1#20]
+            |       +-column_list=$inlined_BinaryScalarArg.[arg0#17, arg1#18]
             |       +-expr_list=
-            |       | +-arg0#19 := Literal(type=INT64, value=3)
-            |       | +-arg1#20 := Literal(type=INT64, value=4)
+            |       | +-arg0#17 := Literal(type=INT64, value=3)
+            |       | +-arg1#18 := Literal(type=INT64, value=4)
             |       +-input_scan=
             |         +-SingleRowScan
             +-query=
@@ -787,18 +787,18 @@ QueryStmt
                 | |   +-subquery_type=SCALAR
                 | |   +-subquery=
                 | |     +-ProjectScan
-                | |       +-column_list=[$inlined_BinaryScalarArg.arg0#21]
+                | |       +-column_list=[$inlined_BinaryScalarArg.arg0#19]
                 | |       +-input_scan=
-                | |         +-WithRefScan(column_list=$inlined_BinaryScalarArg.[arg0#21, arg1#22], with_query_name="$inlined_BinaryScalarArg_scalar_args")
+                | |         +-WithRefScan(column_list=$inlined_BinaryScalarArg.[arg0#19, arg1#20], with_query_name="$inlined_BinaryScalarArg_scalar_args")
                 | +-arg1#5 :=
                 | | +-SubqueryExpr
                 | |   +-type=INT64
                 | |   +-subquery_type=SCALAR
                 | |   +-subquery=
                 | |     +-ProjectScan
-                | |       +-column_list=[$inlined_BinaryScalarArg.arg1#24]
+                | |       +-column_list=[$inlined_BinaryScalarArg.arg1#22]
                 | |       +-input_scan=
-                | |         +-WithRefScan(column_list=$inlined_BinaryScalarArg.[arg0#23, arg1#24], with_query_name="$inlined_BinaryScalarArg_scalar_args")
+                | |         +-WithRefScan(column_list=$inlined_BinaryScalarArg.[arg0#21, arg1#22], with_query_name="$inlined_BinaryScalarArg_scalar_args")
                 | +-ret2#6 :=
                 |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
                 |     +-SubqueryExpr
@@ -806,17 +806,17 @@ QueryStmt
                 |     | +-subquery_type=SCALAR
                 |     | +-subquery=
                 |     |   +-ProjectScan
-                |     |     +-column_list=[$inlined_BinaryScalarArg.arg0#25]
+                |     |     +-column_list=[$inlined_BinaryScalarArg.arg0#23]
                 |     |     +-input_scan=
-                |     |       +-WithRefScan(column_list=$inlined_BinaryScalarArg.[arg0#25, arg1#26], with_query_name="$inlined_BinaryScalarArg_scalar_args")
+                |     |       +-WithRefScan(column_list=$inlined_BinaryScalarArg.[arg0#23, arg1#24], with_query_name="$inlined_BinaryScalarArg_scalar_args")
                 |     +-SubqueryExpr
                 |       +-type=INT64
                 |       +-subquery_type=SCALAR
                 |       +-subquery=
                 |         +-ProjectScan
-                |           +-column_list=[$inlined_BinaryScalarArg.arg1#29]
+                |           +-column_list=[$inlined_BinaryScalarArg.arg1#26]
                 |           +-input_scan=
-                |             +-WithRefScan(column_list=$inlined_BinaryScalarArg.[arg0#28, arg1#29], with_query_name="$inlined_BinaryScalarArg_scalar_args")
+                |             +-WithRefScan(column_list=$inlined_BinaryScalarArg.[arg0#25, arg1#26], with_query_name="$inlined_BinaryScalarArg_scalar_args")
                 +-input_scan=
                   +-SingleRowScan
 ==

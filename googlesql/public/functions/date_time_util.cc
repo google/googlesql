@@ -5448,9 +5448,7 @@ absl::Status ExpandPercentZQJ(absl::string_view format_string,
     const size_t pct = format_string.find('%', index);
     if (pct == format_string.size() - 1 ||
         pct == std::string::npos) {  // no "%?"
-      absl::StrAppend(
-          expanded_format_string,
-          format_string.substr(index, format_string.size() - index));
+      absl::StrAppend(expanded_format_string, format_string.substr(index));
       break;
     }
     if (pct != index) {
@@ -5749,8 +5747,7 @@ absl::StatusOr<std::string> AddPicosecondsInFormatString(
     // For example, if the format string ends with "%E12", we'll reach this
     // point. Because "%E12" has not been copied to the output yet, we need to
     // copy it here.
-    format_string_with_picos.append(format_string.substr(
-        idx_percent_e, format_string.length() - idx_percent_e));
+    format_string_with_picos.append(format_string.substr(idx_percent_e));
   }
 
   return format_string_with_picos;

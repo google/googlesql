@@ -41,8 +41,8 @@
 #include "googlesql/resolved_ast/resolved_column.h"
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "googlesql/resolved_ast/resolved_node_kind.h"
-#include "googlesql/base/status.h"
 #include "absl/functional/function_ref.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 {% macro ZeroArgCtor(node) %}
@@ -783,7 +783,9 @@ inline std::unique_ptr<ResolvedInsertStmt> MakeResolvedInsertStmt(
       {std::make_move_iterator(generated_column_expr_list.begin()),
        std::make_move_iterator(generated_column_expr_list.end())},
       /*timestamp_version_column=*/nullptr,
-      /*temporal_at=*/nullptr);
+      /*temporal_at=*/nullptr,
+      /*insert_column_using_list=*/{},
+      /*insert_row_column_list=*/{});
 }
 
 // Overloaded factory method kept for backward compatibility with engines

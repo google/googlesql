@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+#include "googlesql/common/string_search.h"
 #include "googlesql/common/utf_util.h"
 #include "googlesql/public/functions/normalize_mode.pb.h"
 #include "googlesql/public/functions/util.h"
@@ -49,7 +50,6 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
-#include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/strip.h"
@@ -121,10 +121,11 @@ static int32_t ClampToInt32Max(int64_t i) {
              : static_cast<int32_t>(i);
 }
 
-static bool GlobalStringReplace(absl::string_view s, absl::string_view oldsub,
+static bool GlobalStringReplace(absl::string_view s,
+                                const SubstringSearcher& oldsub,
                                 absl::string_view newsub, std::string* res,
                                 absl::Status* error) {
-  if (oldsub.empty()) {
+  if (oldsub.needle().empty()) {
     if (s.length() > kMaxOutputSize) {
       return internal::UpdateError(error, kExceededReplaceOutputSize);
     }
@@ -134,7 +135,7 @@ static bool GlobalStringReplace(absl::string_view s, absl::string_view oldsub,
 
   absl::string_view::size_type start_pos = 0;
   while (true) {
-    absl::string_view::size_type pos = s.find(oldsub, start_pos);
+    absl::string_view::size_type pos = oldsub.Find(s, start_pos);
     if (pos == absl::string_view::npos) {
       break;
     }
@@ -144,7 +145,7 @@ static bool GlobalStringReplace(absl::string_view s, absl::string_view oldsub,
     }
     absl::StrAppend(res, s.substr(start_pos, pos - start_pos), newsub);
     // Start searching again after the "old".
-    start_pos = pos + oldsub.length();
+    start_pos = pos + oldsub.needle().length();
   }
   const size_t append_size = s.length() - start_pos;
   if (res->size() + append_size > kMaxOutputSize) {
@@ -602,6 +603,31 @@ static bool BackN(absl::string_view str, int64_t num_code_points,
 // Helper function for StrPosOccurrenceUtf8
 namespace {
 
+// Returns true if `needle` cannot occur in `haystack` at or after byte offset
+// `pos` (in particular, if `needle` is longer than `haystack`). Search routines
+// call this after validating their arguments and before building any search
+// state (SubstringOccurrenceFinder or ReverseSubstringOccurrenceFinder), so
+// that the common case of a needle longer than the haystack returns "not found"
+// without preprocessing the needle. For an empty needle, only true if
+// `pos > haystack.size()`.
+bool NeedleCannotOccur(absl::string_view haystack, absl::string_view needle,
+                       size_t pos = 0) {
+  // Same as `pos + needle.size() > haystack.size()`, but cannot overflow for
+  // any `pos` (e.g. npos).
+  return pos > haystack.size() || needle.size() > haystack.size() - pos;
+}
+
+// Validates the <pos> and <occurrence> arguments of STRPOS/INSTR.
+bool CheckStrPosArgs(int64_t pos, int64_t occurrence, absl::Status* error) {
+  if (occurrence < 1) {
+    return internal::UpdateError(error, kBadOccurrenceStringPos);
+  }
+  if (pos == 0) {
+    return internal::UpdateError(error, kBadPosStringPos);
+  }
+  return true;
+}
+
 // Returns the position of the <occurrence>-th <substr> in <str>, starting the
 // search forward from <pos>.
 // Both <pos> and the result are indexed from 1 and count one UTF8 character
@@ -617,7 +643,7 @@ namespace {
 //     matches allowed).
 // - Calculate the number of UTF-8 characters in <str> before the last match and
 //   return that number + 1 (because the output is indexed from 1).
-bool StrPositivePosUtf8(absl::string_view str, absl::string_view substr,
+bool StrPositivePosUtf8(absl::string_view str, const SubstringSearcher& substr,
                         int64_t pos, int64_t occurrence, int64_t* out,
                         absl::Status* error) {
   ABSL_DCHECK_GT(pos, 0);
@@ -631,11 +657,12 @@ bool StrPositivePosUtf8(absl::string_view str, absl::string_view substr,
   if (!ForwardN(str, str_length32, pos - 1, &string_offset, &hit_end, error)) {
     return false;
   }
-  if (hit_end) {
+  if (hit_end || NeedleCannotOccur(str, substr.needle(), string_offset)) {
     *out = 0;
     return true;
   }
 
+  SubstringOccurrenceFinder finder(str, substr);
   for (int i = 0; i < occurrence; ++i) {
     // We start the next search at the second character of the previous
     // occurrence.
@@ -655,7 +682,7 @@ bool StrPositivePosUtf8(absl::string_view str, absl::string_view substr,
     }
 
     // Safe cast because str.length() <= int32max.
-    string_offset = static_cast<int32_t>(str.find(substr, string_offset));
+    string_offset = static_cast<int32_t>(finder.Find(string_offset));
     if (string_offset == absl::string_view::npos) {
       *out = 0;
       return true;
@@ -715,6 +742,12 @@ bool StrNegativePosUtf8(absl::string_view str, absl::string_view substr,
     return true;
   }
 
+  if (NeedleCannotOccur(str, substr)) {
+    *out = 0;
+    return true;
+  }
+
+  ReverseSubstringOccurrenceFinder finder(str, substr);
   for (int i = 0; i < occurrence; ++i) {
     // We start the next search at the second character of the previous
     // occurrence.
@@ -730,7 +763,7 @@ bool StrNegativePosUtf8(absl::string_view str, absl::string_view substr,
     }
 
     // Safe cast because str.length() <= int32max.
-    string_offset = static_cast<int32_t>(str.rfind(substr, string_offset));
+    string_offset = static_cast<int32_t>(finder.FindLast(string_offset));
     if (string_offset == absl::string_view::npos) {
       *out = 0;
       return true;
@@ -743,95 +776,139 @@ bool StrNegativePosUtf8(absl::string_view str, absl::string_view substr,
   return true;
 }
 
+// Returns the 1-based byte position of the <occurrence>-th <substr> in <str>,
+// starting the search forward from byte <pos> (indexed from 1).
+bool StrPositivePosBytes(absl::string_view str, const SubstringSearcher& substr,
+                         int64_t pos, int64_t occurrence, int64_t* out) {
+  ABSL_DCHECK_GT(pos, 0);
+  absl::string_view::size_type start = pos - 1;
+  if (NeedleCannotOccur(str, substr.needle(), start)) {
+    *out = 0;
+    return true;
+  }
+  SubstringOccurrenceFinder finder(str, substr);
+  for (int i = 0; i < occurrence; ++i) {
+    start = finder.Find(start);
+    if (start == absl::string_view::npos) {
+      *out = 0;
+      return true;
+    }
+    // We start the next search at the second character of the previous
+    // occurrence.
+    start++;
+  }
+
+  // start has already been incremented so not need to increment it again to
+  // account for the fact that absl::string_view is indexed from 0.
+  *out = start;
+  return true;
+}
+
+// Returns the 1-based byte position of the <occurrence>-th <substr> in <str>,
+// starting the search backward from byte <pos> (-1 representing the last byte).
+bool StrNegativePosBytes(absl::string_view str, absl::string_view substr,
+                         int64_t pos, int64_t occurrence, int64_t* out,
+                         absl::Status* error) {
+  ABSL_DCHECK_LT(pos, 0);
+  int32_t str_length32;
+  if (!CheckAndCastStrLength(str, &str_length32, error)) {
+    return false;
+  }
+
+  // substr == "" is a special case. Since we have
+  // INSTR('a', '', 1) = 1 and INSTR('a', '', 2) = 2,
+  // by extension, we should also have
+  // INSTR('a', '', -1) = 2 and INSTR('a', '', -2) = 1.
+  // Therefore we increment start in that case.
+  if (substr.empty()) {
+    pos++;
+  }
+
+  if (static_cast<int64_t>(str_length32) + pos < 0 ||
+      NeedleCannotOccur(str, substr)) {
+    *out = 0;
+    return true;
+  }
+
+  absl::string_view::size_type start = str_length32 + pos;
+  ReverseSubstringOccurrenceFinder finder(str, substr);
+  for (int i = 0; i < occurrence; ++i) {
+    // We start the next search at the second character of the previous
+    // occurrence.
+    if (i > 0 && start-- == 0) {
+      // We arrived at the beginning of the string and haven't found the
+      // substr. Returns instead of wrapping around.
+      *out = 0;
+      return true;
+    }
+    start = finder.FindLast(start);
+    if (start == absl::string_view::npos) {
+      *out = 0;
+      return true;
+    }
+  }
+
+  // absl::string_view is indexed from 0.
+  *out = start + 1;
+  return true;
+}
+
 }  // namespace
 
+// The searcher is only used for forward searches (pos > 0), so the string
+// versions below only build one in that case.
 bool StrPosOccurrenceUtf8(absl::string_view str, absl::string_view substr,
                           int64_t pos, int64_t occurrence, int64_t* out,
                           absl::Status* error) {
-  if (occurrence < 1) {
-    return internal::UpdateError(error, kBadOccurrenceStringPos);
+  if (!CheckStrPosArgs(pos, occurrence, error)) {
+    return false;
   }
-
-  if (pos == 0) {
-    return internal::UpdateError(error, kBadPosStringPos);
-  }
-
-  if (pos > 0) {
-    return StrPositivePosUtf8(str, substr, pos, occurrence, out, error);
-  } else {
+  if (pos < 0) {
     return StrNegativePosUtf8(str, substr, pos, occurrence, out, error);
   }
+  return StrPositivePosUtf8(str, SubstringSearcher(substr, str.size()), pos,
+                            occurrence, out, error);
+}
+
+bool StrPosOccurrenceUtf8WithSearcher(absl::string_view str,
+                                      const SubstringSearcher& substr,
+                                      int64_t pos, int64_t occurrence,
+                                      int64_t* out, absl::Status* error) {
+  if (!CheckStrPosArgs(pos, occurrence, error)) {
+    return false;
+  }
+  if (pos < 0) {
+    return StrNegativePosUtf8(str, substr.needle(), pos, occurrence, out,
+                              error);
+  }
+  return StrPositivePosUtf8(str, substr, pos, occurrence, out, error);
 }
 
 bool StrPosOccurrenceBytes(absl::string_view str, absl::string_view substr,
                            int64_t pos, int64_t occurrence, int64_t* out,
                            absl::Status* error) {
-  if (occurrence < 1) {
-    return internal::UpdateError(error, kBadOccurrenceStringPos);
+  if (!CheckStrPosArgs(pos, occurrence, error)) {
+    return false;
   }
-
-  if (pos == 0) {
-    return internal::UpdateError(error, kBadPosStringPos);
+  if (pos < 0) {
+    return StrNegativePosBytes(str, substr, pos, occurrence, out, error);
   }
+  return StrPositivePosBytes(str, SubstringSearcher(substr, str.size()), pos,
+                             occurrence, out);
+}
 
-  if (pos > 0) {
-    absl::string_view::size_type start = pos - 1;
-    for (int i = 0; i < occurrence; ++i) {
-      start = str.find(substr, start);
-      if (start == absl::string_view::npos) {
-        *out = 0;
-        return true;
-      }
-      // We start the next search at the second character of the previous
-      // occurrence.
-      start++;
-    }
-
-    // start has already been incremented so not need to increment it again to
-    // account for the fact that absl::string_view is indexed from 0.
-    *out = start;
-    return true;
-  } else {
-    int32_t str_length32;
-    if (!CheckAndCastStrLength(str, &str_length32, error)) {
-      return false;
-    }
-
-    // substr == "" is a special case. Since we have
-    // INSTR('a', '', 1) = 1 and INSTR('a', '', 2) = 2,
-    // by extension, we should also have
-    // INSTR('a', '', -1) = 2 and INSTR('a', '', -2) = 1.
-    // Therefore we increment start in that case.
-    if (substr.empty()) {
-      pos++;
-    }
-
-    if (static_cast<int64_t>(str_length32) + pos < 0) {
-      *out = 0;
-      return true;
-    }
-
-    absl::string_view::size_type start = str_length32 + pos;
-    for (int i = 0; i < occurrence; ++i) {
-      // We start the next search at the second character of the previous
-      // occurrence.
-      if (i > 0 && start-- == 0) {
-        // We arrived at the beginning of the string and haven't found the
-        // substr. Returns instead of wrapping around.
-        *out = 0;
-        return true;
-      }
-      start = str.rfind(substr, start);
-      if (start == absl::string_view::npos) {
-        *out = 0;
-        return true;
-      }
-    }
-
-    // absl::string_view is indexed from 0.
-    *out = start + 1;
-    return true;
+bool StrPosOccurrenceBytesWithSearcher(absl::string_view str,
+                                       const SubstringSearcher& substr,
+                                       int64_t pos, int64_t occurrence,
+                                       int64_t* out, absl::Status* error) {
+  if (!CheckStrPosArgs(pos, occurrence, error)) {
+    return false;
   }
+  if (pos < 0) {
+    return StrNegativePosBytes(str, substr.needle(), pos, occurrence, out,
+                               error);
+  }
+  return StrPositivePosBytes(str, substr, pos, occurrence, out);
 }
 
 // This function handles SUBSTR(str, pos, length) where pos is negative.
@@ -1064,6 +1141,14 @@ bool InitialCapitalizeDefault(absl::string_view str, std::string* out,
 bool ReplaceUtf8(absl::string_view str, absl::string_view oldsub,
                  absl::string_view newsub, std::string* out,
                  absl::Status* error) {
+  return ReplaceUtf8WithSearcher(str, SubstringSearcher(oldsub, str.size()),
+                                 newsub, out, error);
+}
+
+bool ReplaceUtf8WithSearcher(absl::string_view str,
+                             const SubstringSearcher& oldsub,
+                             absl::string_view newsub, std::string* out,
+                             absl::Status* error) {
   out->clear();
   return GlobalStringReplace(str, oldsub, newsub, out, error);
 }
@@ -1072,14 +1157,22 @@ bool ReplaceUtf8(absl::string_view str, absl::string_view oldsub,
 bool ReplaceBytes(absl::string_view str, absl::string_view oldsub,
                   absl::string_view newsub, std::string* out,
                   absl::Status* error) {
+  return ReplaceBytesWithSearcher(str, SubstringSearcher(oldsub, str.size()),
+                                  newsub, out, error);
+}
+
+bool ReplaceBytesWithSearcher(absl::string_view str,
+                              const SubstringSearcher& oldsub,
+                              absl::string_view newsub, std::string* out,
+                              absl::Status* error) {
   out->clear();
   return GlobalStringReplace(str, oldsub, newsub, out, error);
 }
 
 template <class Container>
-bool SplitUtf8Impl(absl::string_view str, absl::string_view delimiter,
+bool SplitUtf8Impl(absl::string_view str, const SubstringSearcher& delimiter,
                    Container* out, absl::Status* error) {
-  if (delimiter.empty()) {
+  if (delimiter.needle().empty()) {
     out->clear();
     if (str.empty()) {
       out->push_back("");
@@ -1102,7 +1195,7 @@ bool SplitUtf8Impl(absl::string_view str, absl::string_view delimiter,
     return true;
   }
 
-  if (!IsWellFormedUTF8(delimiter)) {
+  if (!IsWellFormedUTF8(delimiter.needle())) {
     return internal::UpdateError(
         error, "Delimiter in SPLIT function is not a valid UTF-8 string");
   }
@@ -1114,38 +1207,71 @@ bool SplitUtf8Impl(absl::string_view str, absl::string_view delimiter,
   if (ABSL_PREDICT_FALSE(str.empty())) {
     str = absl::string_view("", 0);
   }
-  *out = absl::StrSplit(str, delimiter);
+  *out = absl::StrSplit(str, ByStringLinear(delimiter));
   return true;
 }
 
 bool SplitUtf8(absl::string_view str, absl::string_view delimiter,
                std::vector<std::string>* out, absl::Status* error) {
-  return SplitUtf8Impl(str, delimiter, out, error);
+  return SplitUtf8Impl(str, SubstringSearcher(delimiter, str.size()), out,
+                       error);
 }
 
 bool SplitUtf8(absl::string_view str, absl::string_view delimiter,
                std::vector<absl::string_view>* out, absl::Status* error) {
+  return SplitUtf8Impl(str, SubstringSearcher(delimiter, str.size()), out,
+                       error);
+}
+
+bool SplitUtf8WithSearcher(absl::string_view str,
+                           const SubstringSearcher& delimiter,
+                           std::vector<std::string>* out, absl::Status* error) {
   return SplitUtf8Impl(str, delimiter, out, error);
+}
+
+bool SplitUtf8WithSearcher(absl::string_view str,
+                           const SubstringSearcher& delimiter,
+                           std::vector<absl::string_view>* out,
+                           absl::Status* error) {
+  return SplitUtf8Impl(str, delimiter, out, error);
+}
+
+template <class Container>
+static void SplitBytesImpl(absl::string_view str,
+                           const SubstringSearcher& delimiter, Container* out) {
+  // Special case empty StringView, because absl::StrSplit behaves differently
+  // on StringView() vs. StringView("", 0)
+  if (ABSL_PREDICT_FALSE(str.empty())) {
+    str = absl::string_view("", 0);
+  }
+  *out = absl::StrSplit(str, ByStringLinear(delimiter));
 }
 
 bool SplitBytes(absl::string_view str, absl::string_view delimiter,
                 std::vector<std::string>* out, absl::Status* error) {
-  // Special case empty StringView, because absl::StrSplit behaves differently
-  // on StringView() vs. StringView("", 0)
-  if (ABSL_PREDICT_FALSE(str.empty())) {
-    str = absl::string_view("", 0);
-  }
-  *out = absl::StrSplit(str, delimiter);
+  SplitBytesImpl(str, SubstringSearcher(delimiter, str.size()), out);
   return true;
 }
+
 bool SplitBytes(absl::string_view str, absl::string_view delimiter,
                 std::vector<absl::string_view>* out, absl::Status* error) {
-  // Special case empty StringView, because absl::StrSplit behaves differently
-  // on StringView() vs. StringView("", 0)
-  if (ABSL_PREDICT_FALSE(str.empty())) {
-    str = absl::string_view("", 0);
-  }
-  *out = absl::StrSplit(str, delimiter);
+  SplitBytesImpl(str, SubstringSearcher(delimiter, str.size()), out);
+  return true;
+}
+
+bool SplitBytesWithSearcher(absl::string_view str,
+                            const SubstringSearcher& delimiter,
+                            std::vector<std::string>* out,
+                            absl::Status* error) {
+  SplitBytesImpl(str, delimiter, out);
+  return true;
+}
+
+bool SplitBytesWithSearcher(absl::string_view str,
+                            const SubstringSearcher& delimiter,
+                            std::vector<absl::string_view>* out,
+                            absl::Status* error) {
+  SplitBytesImpl(str, delimiter, out);
   return true;
 }
 
@@ -2374,7 +2500,14 @@ absl::Status SplitSubstrWithCount(absl::string_view text,
                                   absl::string_view delimiter,
                                   int64_t start_index, int64_t count,
                                   std::string* out) {
-  if (delimiter.empty()) {
+  return SplitSubstrWithCountWithSearcher(
+      text, SubstringSearcher(delimiter, text.size()), start_index, count, out);
+}
+
+absl::Status SplitSubstrWithCountWithSearcher(
+    absl::string_view text, const SubstringSearcher& delimiter,
+    int64_t start_index, int64_t count, std::string* out) {
+  if (delimiter.needle().empty()) {
     return absl::Status(absl::StatusCode::kOutOfRange,
                         "Delimiter of SPLIT_SUBSTR function must be non-empty");
   }
@@ -2385,7 +2518,7 @@ absl::Status SplitSubstrWithCount(absl::string_view text,
         "Text input to SPLIT_SUBSTR function must be valid UTF-8");
   }
 
-  if (!IsWellFormedUTF8(delimiter)) {
+  if (!IsWellFormedUTF8(delimiter.needle())) {
     return absl::Status(
         absl::StatusCode::kOutOfRange,
         "Delimiter of SPLIT_SUBSTR function must be valid UTF-8");
@@ -2401,7 +2534,8 @@ absl::Status SplitSubstrWithCount(absl::string_view text,
     return absl::OkStatus();
   }
 
-  std::vector<std::string> splits = absl::StrSplit(text, delimiter);
+  std::vector<absl::string_view> splits =
+      absl::StrSplit(text, ByStringLinear(delimiter));
   int64_t num_splits = splits.size();
 
   // Normalize positive start_index to 0-based indexing.
@@ -2427,8 +2561,11 @@ absl::Status SplitSubstrWithCount(absl::string_view text,
 
   // Normalize count.
   count = std::min(count, num_splits - start_index);
-  *out = absl::StrJoin(splits.begin() + start_index,
-                       splits.begin() + start_index + count, delimiter);
+  // The splits are contiguous in `text`, separated by `delimiter`, so joining
+  // them with `delimiter` gives the substring of `text` that spans them.
+  const absl::string_view first = splits[start_index];
+  const absl::string_view last = splits[start_index + count - 1];
+  out->assign(first.data(), last.data() + last.size() - first.data());
   return absl::OkStatus();
 }
 
@@ -2436,6 +2573,13 @@ absl::Status SplitSubstr(absl::string_view text, absl::string_view delimiter,
                          int64_t start_index, std::string* out) {
   return SplitSubstrWithCount(text, delimiter, start_index,
                               std::numeric_limits<int64_t>::max(), out);
+}
+
+absl::Status SplitSubstrWithSearcher(absl::string_view text,
+                                     const SubstringSearcher& delimiter,
+                                     int64_t start_index, std::string* out) {
+  return SplitSubstrWithCountWithSearcher(
+      text, delimiter, start_index, std::numeric_limits<int64_t>::max(), out);
 }
 
 }  // namespace functions

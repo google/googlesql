@@ -23,6 +23,7 @@
 #include "absl/strings/escaping.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 
 namespace googlesql {
 namespace {
@@ -33,7 +34,7 @@ struct DeriveImplicitAliasTestCase {
 };
 
 void ExpectDerivedAliases(
-    const std::vector<DeriveImplicitAliasTestCase>& test_cases) {
+    absl::Span<const DeriveImplicitAliasTestCase> test_cases) {
   for (const DeriveImplicitAliasTestCase& test_case : test_cases) {
     EXPECT_EQ(DeriveImplicitAliasForStringLiteralTable(test_case.literal),
               test_case.expected_alias)

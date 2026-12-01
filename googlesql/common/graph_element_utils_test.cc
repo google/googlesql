@@ -43,6 +43,7 @@
 #include "gtest/gtest.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
+#include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 
 namespace googlesql {
@@ -1082,6 +1083,150 @@ TEST(GraphElementUtilsTest, GetTargetElementTablesTest) {
       &unknown_table_type));
   EXPECT_THAT(GetTargetElementTables(graph, *unknown_table_type),
               StatusIs(absl::StatusCode::kNotFound));
+}
+
+// Builds node tables A, B, and C, and edge tables AA, AB, and BB, named after
+// their source and destination node tables (C has no connected edges).
+class GetConnectedEdgeTablesTest : public ::testing::Test {
+ protected:
+  GetConnectedEdgeTablesTest()
+      : label_("ElementLabel", graph_name_path_, /*property_declarations=*/{}),
+        labels_({&label_}),
+        node_base_table_("NodeTable", MakeColumns("NodeTable", {"id"})),
+        node_a_(MakeNodeTable("A")),
+        node_b_(MakeNodeTable("B")),
+        node_c_(MakeNodeTable("C")),
+        edge_base_table_(
+            "EdgeTable",
+            MakeColumns("EdgeTable", {"edge_id", "src_id", "dst_id"})),
+        edge_aa_(MakeEdgeTable("AA", &node_a_, &node_a_)),
+        edge_ab_(MakeEdgeTable("AB", &node_a_, &node_b_)),
+        edge_bb_(MakeEdgeTable("BB", &node_b_, &node_b_)),
+        edge_tables_({edge_aa_.get(), edge_ab_.get(), edge_bb_.get()}) {}
+
+  static std::vector<std::unique_ptr<const Column>> MakeColumns(
+      absl::string_view table_name,
+      absl::Span<const absl::string_view> column_names) {
+    std::vector<std::unique_ptr<const Column>> columns;
+    columns.reserve(column_names.size());
+    for (absl::string_view column_name : column_names) {
+      columns.push_back(std::make_unique<SimpleColumn>(
+          table_name, column_name, types::Int64Type(),
+          SimpleColumn::Attributes{.is_writable_column = true}));
+    }
+    return columns;
+  }
+
+  SimpleGraphNodeTable MakeNodeTable(absl::string_view name) {
+    return SimpleGraphNodeTable(name, graph_name_path_, &node_base_table_,
+                                key_cols_, labels_,
+                                /*property_definitions=*/{});
+  }
+
+  std::unique_ptr<SimpleGraphEdgeTable> MakeEdgeTable(
+      absl::string_view name, const GraphNodeTable* src_node_table,
+      const GraphNodeTable* dst_node_table) {
+    auto make_node_ref = [this](const GraphNodeTable* node_table,
+                                int edge_col_idx) {
+      return std::make_unique<SimpleGraphNodeTableReference>(
+          node_table, /*edge_table_columns=*/std::vector<int>{edge_col_idx},
+          /*node_table_columns=*/key_cols_);
+    };
+    return std::make_unique<SimpleGraphEdgeTable>(
+        name, graph_name_path_, &edge_base_table_, key_cols_, labels_,
+        /*property_definitions=*/
+        std::vector<std::unique_ptr<const GraphPropertyDefinition>>{},
+        make_node_ref(src_node_table, /*edge_col_idx=*/1),
+        make_node_ref(dst_node_table, /*edge_col_idx=*/2));
+  }
+
+  const std::vector<std::string> graph_name_path_ = {"test_graph"};
+  const std::vector<int> key_cols_ = {0};
+  SimpleGraphElementLabel label_;
+  const absl::flat_hash_set<const GraphElementLabel*> labels_;
+  SimpleTable node_base_table_;
+  SimpleGraphNodeTable node_a_;
+  SimpleGraphNodeTable node_b_;
+  SimpleGraphNodeTable node_c_;
+  SimpleTable edge_base_table_;
+  // Edge table AA connects node table A to itself.
+  std::unique_ptr<SimpleGraphEdgeTable> edge_aa_;
+  // Edge table AB connects node table A to node B.
+  std::unique_ptr<SimpleGraphEdgeTable> edge_ab_;
+  // Edge table BB connects node table B to itself.
+  std::unique_ptr<SimpleGraphEdgeTable> edge_bb_;
+  const absl::flat_hash_set<const GraphEdgeTable*> edge_tables_;
+};
+
+TEST_F(GetConnectedEdgeTablesTest, ReturnsEdgeTablesConnectedToAnyEndpoint) {
+  // For node table A: AA is connected on both endpoints, AB only on its source,
+  // and BB is not connected. Results are sorted by edge table name.
+  EXPECT_THAT(GetConnectedEdgeTables(edge_tables_, {&node_a_}),
+              IsOkAndHolds(ElementsAre(edge_aa_.get(), edge_ab_.get())));
+
+  // For node table B: AB is connected only on its destination.
+  EXPECT_THAT(GetConnectedEdgeTables(edge_tables_, {&node_b_}),
+              IsOkAndHolds(ElementsAre(edge_ab_.get(), edge_bb_.get())));
+
+  // For both node tables: every edge table is connected, and each is returned
+  // once even if both of its endpoints match.
+  EXPECT_THAT(GetConnectedEdgeTables(edge_tables_, {&node_a_, &node_b_}),
+              IsOkAndHolds(
+                  ElementsAre(edge_aa_.get(), edge_ab_.get(), edge_bb_.get())));
+}
+
+TEST_F(GetConnectedEdgeTablesTest, EmptyInputsReturnNoEdgeTables) {
+  EXPECT_THAT(GetConnectedEdgeTables(/*edge_tables=*/{}, /*element_tables=*/{}),
+              IsOkAndHolds(IsEmpty()));
+  EXPECT_THAT(GetConnectedEdgeTables(edge_tables_, /*element_tables=*/{}),
+              IsOkAndHolds(IsEmpty()));
+  EXPECT_THAT(GetConnectedEdgeTables(/*edge_tables=*/{}, {&node_a_}),
+              IsOkAndHolds(IsEmpty()));
+}
+
+TEST_F(GetConnectedEdgeTablesTest, EdgeTablesInElementTablesNeverMatch) {
+  // Endpoints are always node tables, so an edge table is never an endpoint,
+  // not even of itself.
+  const std::vector<const GraphElementTable*> only_edge_tables(
+      edge_tables_.begin(), edge_tables_.end());
+  EXPECT_THAT(GetConnectedEdgeTables(edge_tables_, only_edge_tables),
+              IsOkAndHolds(IsEmpty()));
+
+  // Edge tables mixed in with node tables do not change the result: only the
+  // edge tables connected to node table A are returned.
+  const std::vector<const GraphElementTable*> mixed_tables = {&node_a_,
+                                                              edge_bb_.get()};
+  EXPECT_THAT(GetConnectedEdgeTables(edge_tables_, mixed_tables),
+              IsOkAndHolds(ElementsAre(edge_aa_.get(), edge_ab_.get())));
+}
+
+TEST_F(GetConnectedEdgeTablesTest, NullReferencedNodeTableIsInternalError) {
+  auto null_source = MakeEdgeTable("NullSource", nullptr, &node_a_);
+  EXPECT_THAT(GetConnectedEdgeTables({null_source.get()}, {&node_a_}),
+              StatusIs(absl::StatusCode::kInternal));
+
+  auto null_dest = MakeEdgeTable("NullDest", &node_a_, nullptr);
+  EXPECT_THAT(GetConnectedEdgeTables({null_dest.get()}, {&node_a_}),
+              StatusIs(absl::StatusCode::kInternal));
+
+  // A null in `element_tables` must not match a null referenced node table.
+  EXPECT_THAT(GetConnectedEdgeTables({null_source.get()}, {nullptr}),
+              StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST_F(GetConnectedEdgeTablesTest,
+       DisconnectedNodeTableContributesNoEdgeTables) {
+  EXPECT_THAT(GetConnectedEdgeTables(edge_tables_, {&node_c_}),
+              IsOkAndHolds(IsEmpty()));
+  // Only node table A has edges (AA and AB, with edge table AB connected only
+  // on its source endpoint); node table C contributes none and edge table BB
+  // stays excluded.
+  EXPECT_THAT(GetConnectedEdgeTables(edge_tables_, {&node_a_, &node_c_}),
+              IsOkAndHolds(ElementsAre(edge_aa_.get(), edge_ab_.get())));
+  EXPECT_THAT(
+      GetConnectedEdgeTables(edge_tables_, {&node_a_, &node_b_, &node_c_}),
+      IsOkAndHolds(
+          ElementsAre(edge_aa_.get(), edge_ab_.get(), edge_bb_.get())));
 }
 
 }  // namespace

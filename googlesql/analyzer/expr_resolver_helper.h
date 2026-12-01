@@ -31,6 +31,7 @@
 #include "googlesql/public/with_modifier_mode.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "googlesql/resolved_ast/resolved_column.h"
+#include "absl/base/attributes.h"
 #include "googlesql/base/check.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -608,6 +609,14 @@ IdString GetAliasForExpression(const ASTNode* node);
 
 // Returns true if the input `node` is an ASTLambda or an ASTFunctionRefArg.
 bool IsLambdaOrFunctionRef(const ASTNode* node);
+
+// Returns the expression arguments of `function_call` in concrete signature
+// order. Reads `generic_argument_list()` if it is non-empty, and
+// `argument_list()` otherwise. Positions holding a non-expression generic
+// argument (such as an inline lambda or a function reference) are nullptr.
+std::vector<const ResolvedExpr*> GetFunctionCallArgumentExprs(
+    const ResolvedFunctionCallBase& function_call
+        ABSL_ATTRIBUTE_LIFETIME_BOUND);
 
 }  // namespace googlesql
 

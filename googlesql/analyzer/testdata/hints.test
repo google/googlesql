@@ -408,8 +408,6 @@ QueryStmt
 # Subqueries are allowed inside hints. We'd probably prefer that
 # they wouldn't be able to reference tables, but we don't have
 # a way to prevent that right now, so we allow it.
-# ExtractTableNames doesn't currently look inside hints.
-[no_test_extract_table_names]
 select @{ key1=(select count(*) from TestTable) } 1
 --
 QueryStmt

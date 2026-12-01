@@ -94,4 +94,42 @@ SELECT 1)";
   EXPECT_THAT(file_options.ProcessTestCase(kThirdTest, &reason), IsOk());
 }
 
+TEST(FilebasedSQLTestOptionsTest, PrepareDatabaseLazyResolutionTable) {
+  ReferenceDriver driver;
+  auto test_db_proto = std::make_unique<TestDatabaseProto>();
+  GOOGLESQL_ASSERT_OK(SerializeTestDatabase(TestDatabase{}, test_db_proto.get()));
+  GOOGLESQL_ASSERT_OK(driver.CreateDatabase(*test_db_proto));
+  FilebasedSQLTestFileOptions file_options(&driver);
+
+  std::string reason;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<FilebasedSQLTestCaseOptions> default_opts,
+      file_options.ProcessTestCase(R"(
+[prepare_database]
+CREATE TABLE t1 AS SELECT 1 AS x)",
+                                   &reason));
+  EXPECT_TRUE(default_opts->prepare_database());
+  EXPECT_FALSE(default_opts->prepare_database_lazy_resolution_table());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<FilebasedSQLTestCaseOptions> enabled_opts,
+      file_options.ProcessTestCase(R"(
+[prepare_database]
+[prepare_database_lazy_resolution_table]
+CREATE TABLE t2 AS SELECT 1 AS x)",
+                                   &reason));
+  EXPECT_TRUE(enabled_opts->prepare_database());
+  EXPECT_TRUE(enabled_opts->prepare_database_lazy_resolution_table());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<FilebasedSQLTestCaseOptions> disabled_opts,
+      file_options.ProcessTestCase(R"(
+[name=normal_query]
+[no_prepare_database_lazy_resolution_table]
+SELECT 1)",
+                                   &reason));
+  EXPECT_FALSE(disabled_opts->prepare_database());
+  EXPECT_FALSE(disabled_opts->prepare_database_lazy_resolution_table());
+}
+
 }  // namespace googlesql

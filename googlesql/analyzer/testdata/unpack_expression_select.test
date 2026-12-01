@@ -1101,21 +1101,21 @@ FROM KeyValue |> SELECT **['Key']
                           ^
 ==
 
-SELECT 1 AS b, **Columns(['b']);
-
+# Like `SELECT *`, `**` needs a FROM clause, even when the SELECT list has an
+# alias the column list could name, and even when the column list is empty.
+SELECT 1 AS b, **{{COLUMNS(['b'])|COLUMNS([])}};
 --
-ERROR: No columns found in the FROM clause to resolve ** [at 1:16]
-SELECT 1 AS b, **Columns(['b']);
+ALTERNATION GROUP: COLUMNS(['b'])
+--
+ERROR: Unpack expression (**) must have a FROM clause [at 1:16]
+SELECT 1 AS b, **COLUMNS(['b']);
                ^
-==
-
-# Without a FROM clause, `**` is rejected before it is expanded, so an empty
-# column list never reaches the zero-columns check.
-SELECT **COLUMNS([]);
 --
-ERROR: No columns found in the FROM clause to resolve ** [at 1:8]
-SELECT **COLUMNS([]);
-       ^
+ALTERNATION GROUP: COLUMNS([])
+--
+ERROR: Unpack expression (**) must have a FROM clause [at 1:16]
+SELECT 1 AS b, **COLUMNS([]);
+               ^
 ==
 
 # Argument is not a constant array of strings - non-array type
@@ -1538,3 +1538,40 @@ SELECT Key FROM KeyValue WHERE **COLUMNS(['Key'])
 ERROR: Unpack expression (**) is not supported [at 1:32]
 SELECT Key FROM KeyValue WHERE **COLUMNS(['Key'])
                                ^
+==
+
+# Lateral aliases of earlier SELECT list items are not visible to **, as they
+# are not to SELECT *.
+SELECT Key AS k, **COLUMNS(['k']) FROM KeyValue
+--
+ERROR: Name k not found in the current scope [at 1:20]
+SELECT Key AS k, **COLUMNS(['k']) FROM KeyValue
+                   ^
+==
+
+# A name that is both a FROM clause column and an earlier alias resolves to the
+# FROM clause column.
+SELECT Value AS Key, **COLUMNS(['Key']) FROM KeyValue
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Value#2 AS Key [STRING]
+| +-KeyValue.Key#1 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=KeyValue.[Value#2, Key#1]
+    +-input_scan=
+      +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  keyvalue_3.a_2 AS Key,
+  keyvalue_3.a_1 AS Key
+FROM
+  (
+    SELECT
+      KeyValue.Key AS a_1,
+      KeyValue.Value AS a_2
+    FROM
+      KeyValue
+  ) AS keyvalue_3;

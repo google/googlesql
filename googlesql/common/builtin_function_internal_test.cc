@@ -323,5 +323,35 @@ TEST(BuiltinFunctionInternalTest, InsertFunctionSignatureRequiredFeatures) {
   EXPECT_THAT(functions["allowlisted_fn"]->signatures(), SizeIs(1));
 }
 
+TEST(BuiltinFunctionInternalTest, FilteredSignaturesReserveExactCapacity) {
+  TypeFactory type_factory;
+  GoogleSQLBuiltinFunctionOptions options;
+  options.include_function_ids.insert(static_cast<FunctionSignatureId>(-1));
+
+  NameToFunctionMap functions;
+  std::vector<FunctionSignatureOnHeap> fn_signatures;
+  fn_signatures.push_back({type_factory.get_int64(), {}, -1});
+  fn_signatures.push_back({type_factory.get_string(), {}, -2});
+  fn_signatures.push_back({type_factory.get_bool(), {}, -3});
+  fn_signatures.push_back({type_factory.get_double(), {}, -4});
+  InsertFunction(&functions, options, "test_fn", Function::SCALAR,
+                 fn_signatures);
+  ASSERT_TRUE(functions.contains("test_fn"));
+  EXPECT_EQ(functions["test_fn"]->signatures().size(), 1);
+  EXPECT_EQ(functions["test_fn"]->signatures().capacity(), 1);
+
+  absl::flat_hash_map<std::string, std::unique_ptr<TableValuedFunction>> tvfs;
+  std::vector<FunctionSignatureOnHeap> tvf_signatures;
+  tvf_signatures.push_back(
+      {ARG_KIND_RELATION, {type_factory.get_string()}, -1});
+  tvf_signatures.push_back({ARG_KIND_RELATION, {type_factory.get_bool()}, -2});
+  tvf_signatures.push_back({ARG_KIND_RELATION, {type_factory.get_int64()}, -3});
+  GOOGLESQL_ASSERT_OK(InsertSimpleTableValuedFunction(&tvfs, options, "test_tvf",
+                                            tvf_signatures, {}));
+  ASSERT_TRUE(tvfs.contains("test_tvf"));
+  EXPECT_EQ(tvfs["test_tvf"]->signatures().size(), 1);
+  EXPECT_EQ(tvfs["test_tvf"]->signatures().capacity(), 1);
+}
+
 }  // namespace
 }  // namespace googlesql

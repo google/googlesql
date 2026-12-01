@@ -244,6 +244,7 @@ cc_library(
         "//googlesql/public/types:type",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/types:span",
     ],
 )
 
@@ -289,6 +290,7 @@ cc_library(
         "//googlesql/public:catalog",
         "//googlesql/public/types:type",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/types:span",
         "@com_google_protobuf//:protobuf",
     ],
 )
@@ -541,6 +543,7 @@ cc_test(
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
     ],
 )
 
@@ -650,6 +653,7 @@ cc_test(
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
     ],
 )
 
@@ -808,7 +812,6 @@ cc_library(
         "//googlesql/public/types",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/base:nullability",
-        "@com_google_absl//absl/cleanup",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/memory",
@@ -843,11 +846,13 @@ cc_test(
         "//googlesql/public:interval_value_test_util",
         "//googlesql/public:numeric_value",
         "//googlesql/public:options_cc_proto",
+        "//googlesql/public:parse_location",
         "//googlesql/public:simple_catalog",
         "//googlesql/public:value",
         "//googlesql/public/annotation:collation",
         "//googlesql/public/proto:type_annotation_cc_proto",
         "//googlesql/public/types",
+        "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",

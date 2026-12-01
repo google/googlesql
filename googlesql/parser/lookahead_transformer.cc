@@ -631,6 +631,14 @@ Token LookaheadTransformer::ApplyTokenDisambiguation(const Token token) {
   }
 
   switch (token) {
+    case Token::KW_AT:
+      // Disambiguate `AT TIME ZONE` from function-call `AT (<expr>)` (e.g.,
+      // `EXTRACT(HOUR FROM f() AT TIME ZONE 'UTC')`). Dotted `.AT TIME` is
+      // already rewritten to IDENTIFIER above by LB_DOT_IN_PATH_EXPRESSION.
+      if (Lookahead1() == Token::KW_TIME) {
+        return Token::KW_AT_IN_AT_TIME_ZONE;
+      }
+      break;
     case Token::KW_TABLE:
       if (IsValidLookbackToStartQuery()) {
         return Token::KW_TABLE_FOR_TABLE_CLAUSE;
@@ -666,7 +674,26 @@ Token LookaheadTransformer::ApplyTokenDisambiguation(const Token token) {
         // subquery cases. In all such cases where the token following
         // identifier is not possible for the parenthesized join but are
         // possible for the parenthesized subquery.
-        if (Lookback2() == Token::KW_IN || Lookback2() == Token::IDENTIFIER ||
+        if (Lookback2() == Token::KW_IN) {
+          // After `IN (`, `table` doesn't start a TABLE clause, as for
+          // x IN (TABLE t) and FOR x IN (TABLE t). UNPIVOT's IN has no lookback
+          // override, so these look the same here as
+          // UNPIVOT (... IN (table 'label')), where `table` is a column name
+          // and the STRING literal is its label.
+          return token;
+        }
+        if (Lookahead1() == Token::STRING_LITERAL) {
+          // (TABLE 'path' ...: a TABLE clause on a STRING literal table
+          // reference, such as the subquery (TABLE 'path') AS t. A TABLE clause
+          // can only start a query as KW_TABLE_FOR_TABLE_CLAUSE (query_primary
+          // doesn't take the non-reserved TABLE), so this token is needed for
+          // every subquery form. Apart from `IN (` above, `table` as an
+          // identifier is never followed by a STRING literal right after `(`,
+          // so unlike (TABLE name ...) below, this doesn't depend on the token
+          // before the paren. E.g. OFFSET (TABLE 'path') is a subquery.
+          return Token::KW_TABLE_FOR_TABLE_CLAUSE;
+        }
+        if (Lookback2() == Token::IDENTIFIER ||
             (IsNonreservedKeywordToken(Lookback2()) &&
              Lookback3() != Token::KW_PIPE &&
              !(Lookback2() == Token::KW_ACTION &&
@@ -684,6 +711,7 @@ Token LookaheadTransformer::ApplyTokenDisambiguation(const Token token) {
             case Token::KW_ORDER:             // (TABLE table_name ORDER
             case Token::KW_LIMIT:             // (TABLE table_name LIMIT
             case Token::DOT:                  // (TABLE schema_name.
+            case Token::KW_AT:                // (TABLE table_name AT
             case Token::RPAREN:               // (TABLE table_name)
               return Token::KW_TABLE_FOR_TABLE_CLAUSE;
             case Token::LPAREN:  // (TABLE tvf_name(

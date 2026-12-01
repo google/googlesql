@@ -21,6 +21,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "googlesql/analyzer/annotation_propagator.h"
@@ -77,8 +79,45 @@ absl::StatusOr<std::unique_ptr<ResolvedExpr>> CorrelateColumnRefsImpl(
     const ResolvedExpr& expr,
     const absl::flat_hash_set<ResolvedColumn>& local_columns = {});
 
-// Fills column_refs with a copy of all ResolvedColumnRef nodes under 'node'
-// which are not below a subquery.
+// Type-erased implementation details of CorrelateOuterColumns template.
+absl::StatusOr<std::unique_ptr<const ResolvedNode>> CorrelateOuterColumnsImpl(
+    std::unique_ptr<const ResolvedNode> node,
+    absl::flat_hash_map<ResolvedColumn, /*is_already_correlated=*/bool>
+        outer_columns);
+
+// Updates `is_correlated` flags on references to `outer_columns` under `node`
+// and adds referenced outer columns to enclosing correlation boundary
+// `parameter_list`s (ResolvedSubqueryExpr, ResolvedInlineLambda, lateral
+// ResolvedJoinScan, and ResolvedGraphCallScan).
+//
+// Unlike `CorrelateColumnRefs`, which prepares an already-resolved expression
+// to be placed inside one new correlation boundary, this repairs `node` after
+// expressions or lambdas referencing `outer_columns` are substituted at
+// arbitrary depths inside `node`: `node` itself is not wrapped in a new
+// boundary, and its internal boundaries do not yet list `outer_columns` in
+// their `parameter_list`s.
+//
+// Each `(column, is_already_correlated)` entry specifies whether `column` is
+// already correlated in `node`'s enclosing scope. References at `node`'s top
+// level get `is_correlated = is_already_correlated`, and references inside
+// correlation boundaries under `node` get `is_correlated = true`.
+template <typename T>
+absl::StatusOr<std::unique_ptr<const std::remove_const_t<T>>>
+CorrelateOuterColumns(
+    std::unique_ptr<T> node,
+    absl::flat_hash_map<ResolvedColumn, /*is_already_correlated=*/bool>
+        outer_columns) {
+  using NodeT = std::remove_const_t<T>;
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<const ResolvedNode> correlated,
+      CorrelateOuterColumnsImpl(std::move(node), std::move(outer_columns)));
+  GOOGLESQL_RET_CHECK(correlated != nullptr && correlated->template Is<NodeT>());
+  return absl::WrapUnique(correlated.release()->template GetAs<NodeT>());
+}
+
+// Fills `column_refs` with copies of all free ResolvedColumnRef nodes under
+// `node` (using `ColumnRefVisitor`, which includes `parameter_list` entries on
+// subqueries and inline lambdas while skipping their bodies and local columns).
 //
 // If `correlate` is true, the column refs are correlated regardless of whether
 // or not they are in the original node tree.
@@ -88,7 +127,7 @@ absl::Status CollectColumnRefs(
     bool correlate = false);
 
 // Removes column refs from `column_refs` that are not used in `node`.
-// Uses `CollectColumnRefs` for collecting used column references in `node`.
+// Uses `CollectFreeColumnRefs` for collecting used column references in `node`.
 absl::Status RemoveUnusedColumnRefs(
     const ResolvedNode& node,
     std::vector<std::unique_ptr<const ResolvedColumnRef>>& column_refs);
@@ -196,6 +235,8 @@ absl::StatusOr<std::unique_ptr<const ResolvedNode>> RemapColumnsImpl(
 ResolvedColumnList RemapColumnList(const ResolvedColumnList& column_list,
                                    ColumnReplacementMap& column_map);
 
+class CteQueryNameGenerator;
+
 // Renames all declared ResolvedWithEntry nodes and their corresponding
 // descendant ResolvedWithRefScan references to unique, disambiguated query
 // names. The subtree is mutated in-place.
@@ -206,14 +247,16 @@ ResolvedColumnList RemapColumnList(const ResolvedColumnList& column_list,
 // prevents such variable capture by disambiguating the callee's internal CTEs
 // before arguments or closures are substituted.
 //
-// `cte_counter` is an input/output parameter tracking the current unique index
-// suffix (e.g. "$inlined_cte_<id>_<name>"). It is incremented for each
-// remapped CTE to guarantee global uniqueness across multiple inlining calls
-// and passes within the same query rewrite session.
+// Each CTE named <name> is renamed to a name from
+// `cte_name_generator.MakeUniqueCteName("$inlined_cte_<name>")`. Seed
+// `cte_name_generator` with every CTE name in the whole statement, so that the
+// new names cannot collide with CTEs outside `node`, including names given by
+// earlier inlining calls, passes, or rewriters.
 //
 // Remapping for recursive WITH scans is not supported. The function returns an
 // error if a recursive WITH scan is encountered.
-absl::Status RemapCteNames(ResolvedNode* node, int& cte_counter);
+absl::Status RemapCteNames(ResolvedNode* node,
+                           CteQueryNameGenerator& cte_name_generator);
 
 // Helper function used when deep copying a plan. Takes a 'scan' and
 // replaces all of its ResolvedColumns, including in child scans recursively.
@@ -506,6 +549,17 @@ class FunctionCallBuilder {
   // available in <catalog> or an error status is returned.
   absl::StatusOr<std::unique_ptr<const ResolvedFunctionCall>>
   ElementDefinitionName(std::unique_ptr<const ResolvedExpr> graph_element);
+
+  // Constructs a ResolvedFunctionCall for `ARRAY_DISTINCT(array)`.
+  //
+  // Requires:
+  // - `array` must have type ARRAY<T> where `T` supports grouping.
+  //
+  // The signature `FN_ARRAY_DISTINCT` for the built-in function
+  // "array_distinct" must be available in <catalog> (requires
+  // `FEATURE_ARRAY_DISTINCT`) or an error status is returned.
+  absl::StatusOr<std::unique_ptr<const ResolvedFunctionCall>> ArrayDistinct(
+      std::unique_ptr<const ResolvedExpr> array);
 
   // Constructs a ResolvedFunctionCall for ARRAY_FIRST_N function which
   // returns first `n` elements from `array`.

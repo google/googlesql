@@ -3392,3 +3392,154 @@ FROM
      ARRAY_AGG(STRUCT< ARRAY< INT64 > > (ARRAY_AGG(DISTINCT projectscan_5.a_4
            ORDER BY projectscan_5.a_4))
        GROUP BY (projectscan_5.a_1) + 1) AS a_7;
+==
+
+# Regression tests for b/581871880: non-aggregate arguments (like the delimiter
+# in STRING_AGG) must not be rewritten to ResolvedColumnRefs or matched as
+# DISTINCT arguments when resolving ORDER BY modifiers on multi-level
+# aggregates.
+# SQLBuilder drops CAST on constant-folded literals in GROUP BY modifiers,
+# causing re-analysis to fail with "GROUP BY modifiers cannot be literal values."
+[no_enable_literal_replacement]
+[no_run_sqlbuilder]
+SELECT STRING_AGG('a', '' GROUP BY CAST('' AS STRING) ORDER BY COUNT(*))
+FROM (SELECT 1)
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#4 AS `$col1` [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#4]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#4]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[$subquery1.$col1#1]
+        |   +-expr_list=
+        |   | +-$col1#1 := Literal(type=INT64, value=1)
+        |   +-input_scan=
+        |     +-SingleRowScan
+        +-aggregate_list=
+          +-$agg1#4 :=
+            +-AggregateFunctionCall(GoogleSQL:string_agg(STRING, STRING) -> STRING)
+              +-Literal(type=STRING, value="a")
+              +-Literal(type=STRING, value="")
+              +-order_by_item_list=
+              | +-OrderByItem
+              |   +-column_ref=
+              |     +-ColumnRef(type=INT64, column=$aggregate.$agg1#3)
+              +-group_by_list=
+              | +-$groupbymod#2 := Literal(type=STRING, value="", has_explicit_type=TRUE)
+              +-group_by_aggregate_list=
+                +-$agg1#3 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+==
+
+[no_enable_literal_replacement]
+SELECT
+  STRING_AGG('a', @test_param_string
+             GROUP BY @test_param_string ORDER BY COUNT(*))
+FROM (SELECT 1)
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#4 AS `$col1` [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#4]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#4]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[$subquery1.$col1#1]
+        |   +-expr_list=
+        |   | +-$col1#1 := Literal(type=INT64, value=1)
+        |   +-input_scan=
+        |     +-SingleRowScan
+        +-aggregate_list=
+          +-$agg1#4 :=
+            +-AggregateFunctionCall(GoogleSQL:string_agg(STRING, STRING) -> STRING)
+              +-Literal(type=STRING, value="a")
+              +-Parameter(type=STRING, name="test_param_string")
+              +-order_by_item_list=
+              | +-OrderByItem
+              |   +-column_ref=
+              |     +-ColumnRef(type=INT64, column=$aggregate.$agg1#3)
+              +-group_by_list=
+              | +-$groupbymod#2 := Parameter(type=STRING, name="test_param_string")
+              +-group_by_aggregate_list=
+                +-$agg1#3 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  STRING_AGG("a", @test_param_string
+    GROUP BY @test_param_string
+    ORDER BY COUNT(*)) AS a_3
+FROM
+  (
+    SELECT
+      1 AS a_1
+  ) AS projectscan_2;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  1 AS a_1
+|> AS projectscan_2
+|> AGGREGATE
+     STRING_AGG("a", @test_param_string
+       GROUP BY @test_param_string
+       ORDER BY COUNT(*)) AS a_3;
+==
+
+[no_enable_literal_replacement]
+SELECT STRING_AGG(DISTINCT 'a', ','
+                  GROUP BY CAST(',' AS STRING), CAST('a' AS STRING)
+                  ORDER BY CAST(',' AS STRING))
+FROM (SELECT 1)
+--
+ERROR: An aggregate function that has both DISTINCT and ORDER BY arguments can only ORDER BY expressions that are arguments to the function [at 3:28]
+                  ORDER BY CAST(',' AS STRING))
+                           ^
+==
+
+# SQLBuilder drops CAST on constant-folded literals in GROUP BY modifiers.
+[no_enable_literal_replacement]
+[no_run_sqlbuilder]
+SELECT STRING_AGG(DISTINCT 'a', ','
+                  GROUP BY CAST(',' AS STRING), CAST('a' AS STRING)
+                  ORDER BY CAST('a' AS STRING))
+FROM (SELECT 1)
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#4 AS `$col1` [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#4]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#4]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[$subquery1.$col1#1]
+        |   +-expr_list=
+        |   | +-$col1#1 := Literal(type=INT64, value=1)
+        |   +-input_scan=
+        |     +-SingleRowScan
+        +-aggregate_list=
+          +-$agg1#4 :=
+            +-AggregateFunctionCall(GoogleSQL:string_agg(STRING, STRING) -> STRING)
+              +-ColumnRef(type=STRING, column=$group_by_list.$groupbymod#3)
+              +-Literal(type=STRING, value=",")
+              +-distinct=TRUE
+              +-order_by_item_list=
+              | +-OrderByItem
+              |   +-column_ref=
+              |     +-ColumnRef(type=STRING, column=$group_by_list.$groupbymod#3)
+              +-group_by_list=
+                +-$groupbymod#2 := Literal(type=STRING, value=",", has_explicit_type=TRUE)
+                +-$groupbymod#3 := Literal(type=STRING, value="a", has_explicit_type=TRUE)

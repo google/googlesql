@@ -81,10 +81,10 @@ class TumbleRewriteVisitor : public ResolvedASTRewriteVisitor {
  private:
   absl::StatusOr<std::unique_ptr<const ResolvedNode>> PostVisitResolvedTVFScan(
       std::unique_ptr<const ResolvedTVFScan> node) override {
-    for (const auto& signature : node->tvf()->signatures()) {
-      if (signature.context_id() == googlesql::FN_TUMBLE) {
-        return RewriteTumble(std::move(node));
-      }
+    if (node->tvf()->IsGoogleSQLBuiltin() &&
+        node->function_call_signature() != nullptr &&
+        node->function_call_signature()->context_id() == googlesql::FN_TUMBLE) {
+      return RewriteTumble(std::move(node));
     }
     return std::move(node);
   }

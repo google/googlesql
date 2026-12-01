@@ -475,13 +475,7 @@ class Algebrizer {
       const AnonymizationOptions* anonymization_options);
 
   absl::StatusOr<std::unique_ptr<AggregateFunctionBody>>
-  CreateTemplatedUserDefinedAggregateFn(
-      const ResolvedNonScalarFunctionCallBase* aggregate_function,
-      std::vector<std::unique_ptr<ValueExpr>>& arguments,
-      const AnonymizationOptions* anonymization_options);
-
-  absl::StatusOr<std::unique_ptr<AggregateFunctionBody>>
-  CreateNonTemplatedUserDefinedAggregateFn(
+  CreateSqlUserDefinedAggregateFn(
       const ResolvedNonScalarFunctionCallBase* aggregate_function,
       std::vector<std::unique_ptr<ValueExpr>>& arguments,
       const AnonymizationOptions* anonymization_options);
@@ -880,6 +874,13 @@ class Algebrizer {
   // function or an OUTPUT WITHIN clause of an ALIGN operator.
   absl::StatusOr<std::unique_ptr<WithinBoundExprArg>> AlgebrizeWithinBoundExpr(
       const ResolvedWithinBoundExpr* /*absl_nonnull*/ bound_expr);
+
+  // Algebrizes an estimator function call in the METRICS clause of an ALIGN
+  // operator.
+  absl::StatusOr<std::unique_ptr<EstimatorArg>> AlgebrizeEstimatorFunctionCall(
+      const VariableId& variable,
+      const ResolvedEstimatorFunctionCall* /*absl_nonnull*/
+          estimator_function_call);
 
   // Algebrizes an ALIGN operator scan. Converts a ResolvedAlignScan into an
   // `AlignOp`.

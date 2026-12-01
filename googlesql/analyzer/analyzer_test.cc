@@ -17,6 +17,8 @@
 #include "googlesql/public/analyzer.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -46,6 +48,7 @@
 #include "googlesql/public/language_options.h"
 #include "googlesql/public/literal_remover.h"
 #include "googlesql/public/options.pb.h"
+#include "googlesql/public/parse_location.h"
 #include "googlesql/public/parse_resume_location.h"
 #include "googlesql/public/rewriter_interface.h"
 #include "googlesql/public/simple_catalog.h"
@@ -2576,6 +2579,61 @@ TEST(AnalyzerTest, AnalyzeStatementsOfScript) {
       catalog.catalog(), catalog.type_factory(), &analyzer_output);
   ASSERT_THAT(status, StatusIs(absl::StatusCode::kInvalidArgument,
                                "Unrecognized name: garbage [at 2:8]"));
+}
+
+TEST(AnalyzerTest, AnalyzeNegatedLiteralCastReusesParserASTWithoutMutation) {
+  SampleCatalog catalog;
+  const std::string sql =
+      "SELECT -1::INT64, -1.5::DOUBLE, -9223372036854775808::INT64";
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->EnableLanguageFeature(
+      FEATURE_CAST_OPERATORS);
+
+  std::unique_ptr<ParserOutput> parser_output;
+  GOOGLESQL_ASSERT_OK(
+      ParseStatement(sql, analyzer_options.GetParserOptions(), &parser_output));
+
+  std::vector<const ASTNode*> int_literals;
+  parser_output->statement()->GetDescendantsWithKinds({AST_INT_LITERAL},
+                                                      &int_literals);
+  ASSERT_EQ(int_literals.size(), 2);
+  EXPECT_EQ(int_literals[0]->GetAsOrDie<ASTIntLiteral>()->image(), "1");
+  EXPECT_EQ(int_literals[1]->GetAsOrDie<ASTIntLiteral>()->image(),
+            "9223372036854775808");
+  const ParseLocationRange int_loc_0 = int_literals[0]->location();
+  const ParseLocationRange int_loc_1 = int_literals[1]->location();
+
+  std::vector<const ASTNode*> float_literals;
+  parser_output->statement()->GetDescendantsWithKinds({AST_FLOAT_LITERAL},
+                                                      &float_literals);
+  ASSERT_EQ(float_literals.size(), 1);
+  EXPECT_EQ(float_literals[0]->GetAsOrDie<ASTFloatLiteral>()->image(), "1.5");
+  const ParseLocationRange float_loc_0 = float_literals[0]->location();
+
+  for (int i = 0; i < 2; ++i) {
+    std::unique_ptr<const AnalyzerOutput> analyzer_output;
+    GOOGLESQL_ASSERT_OK(AnalyzeStatementFromParserAST(
+        *parser_output->statement(), analyzer_options, sql, catalog.catalog(),
+        catalog.type_factory(), &analyzer_output));
+    EXPECT_EQ(int_literals[0]->GetAsOrDie<ASTIntLiteral>()->image(), "1");
+    EXPECT_EQ(int_literals[1]->GetAsOrDie<ASTIntLiteral>()->image(),
+              "9223372036854775808");
+    EXPECT_EQ(float_literals[0]->GetAsOrDie<ASTFloatLiteral>()->image(), "1.5");
+    EXPECT_EQ(int_literals[0]->location(), int_loc_0);
+    EXPECT_EQ(int_literals[1]->location(), int_loc_1);
+    EXPECT_EQ(float_literals[0]->location(), float_loc_0);
+
+    std::vector<const ResolvedNode*> resolved_literals;
+    analyzer_output->resolved_statement()->GetDescendantsWithKinds(
+        {RESOLVED_LITERAL}, &resolved_literals);
+    ASSERT_EQ(resolved_literals.size(), 3);
+    EXPECT_EQ(resolved_literals[0]->GetAs<ResolvedLiteral>()->value(),
+              Value::Int64(-1));
+    EXPECT_EQ(resolved_literals[1]->GetAs<ResolvedLiteral>()->value(),
+              Value::Double(-1.5));
+    EXPECT_EQ(resolved_literals[2]->GetAs<ResolvedLiteral>()->value(),
+              Value::Int64(std::numeric_limits<int64_t>::min()));
+  }
 }
 
 class AnalyzeGeneratedColumnTest : public testing::Test {

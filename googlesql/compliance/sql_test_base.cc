@@ -53,11 +53,13 @@
 #include "googlesql/compliance/test_util.h"
 #include "googlesql/public/analyzer.h"
 #include "googlesql/public/analyzer_options.h"
+#include "googlesql/public/evaluator.h"
 #include "googlesql/public/feature_label_extractor.h"
 #include "googlesql/public/functions/string.h"
 #include "googlesql/public/language_options.h"
 #include "googlesql/public/options.pb.h"
 #include "googlesql/public/parse_helpers.h"
+#include "googlesql/public/prepared_expression_constant_evaluator.h"
 #include "googlesql/public/simple_catalog.h"
 #include "googlesql/public/simple_catalog_util.h"
 #include "googlesql/public/strings.h"
@@ -210,6 +212,20 @@ void InsertLanguageFeatures(ReferenceDriver* driver,
   for (LanguageFeature feature : features) {
     language_options_copy.EnableLanguageFeature(feature);
   }
+  driver->SetLanguageOptions(language_options_copy);
+}
+
+void EnableReservedKeywords(const std::set<std::string>& keywords,
+                            LanguageOptions& language_options) {
+  for (const std::string& keyword : keywords) {
+    GOOGLESQL_CHECK_OK(language_options.EnableReservableKeyword(keyword));
+  }
+}
+
+void InsertReservedKeywords(ReferenceDriver* driver,
+                            const std::set<std::string>& keywords) {
+  LanguageOptions language_options_copy = driver->language_options();
+  EnableReservedKeywords(keywords, language_options_copy);
   driver->SetLanguageOptions(language_options_copy);
 }
 
@@ -2194,8 +2210,13 @@ void SQLTestBase::AddTVF() {
   LanguageOptions lang_options;
   lang_options.SetEnabledLanguageFeatures(
       test_case_options_->required_features());
+  EnableReservedKeywords(RequestedReservedKeywords(), lang_options);
   lang_options.AddSupportedStatementKind(RESOLVED_CREATE_TABLE_FUNCTION_STMT);
   AnalyzerOptions analyzer_options(lang_options);
+  PreparedExpressionConstantEvaluator constant_evaluator(
+      EvaluatorOptions{.type_factory = test_catalog.type_factory()},
+      lang_options);
+  analyzer_options.set_constant_evaluator(&constant_evaluator);
   CheckCancellation(
       test_catalog.SetLanguageOptions(analyzer_options.language()),
       "Failed to set language options on the dummy catalog before TVF "
@@ -2266,6 +2287,9 @@ void SQLTestBase::StepPrepareDatabase() {
     driver_options_cleanup = std::make_unique<AutoLanguageOptions>(
         static_cast<ReferenceDriver*>(driver()));
   }
+  const std::set<std::string> reserved_keywords = RequestedReservedKeywords();
+  prepare_database_reserved_keywords_cache_.insert(reserved_keywords.begin(),
+                                                   reserved_keywords.end());
   if (!test_case_options_->prepare_database_additional_features().empty()) {
     prepare_database_additional_features_cache_.insert(
         test_case_options_->prepare_database_additional_features().begin(),
@@ -2617,20 +2641,26 @@ void SQLTestBase::StepExecuteStatementCheckResult() {
   }
 }
 
+std::set<std::string> SQLTestBase::RequestedReservedKeywords() const {
+  std::set<std::string> keywords;
+  if (test_case_options_->reserve_match_recognize()) {
+    keywords.insert("MATCH_RECOGNIZE");
+  }
+  if (test_case_options_->reserve_graph_table()) {
+    keywords.insert("GRAPH_TABLE");
+  }
+  if (test_case_options_->reserve_align()) {
+    keywords.insert("ALIGN");
+  }
+  return keywords;
+}
+
 SQLTestBase::TestResults SQLTestBase::RunTestWithFeaturesEnabled(
     const std::set<LanguageFeature>& features_set) {
   LanguageOptions language_options =
       reference_driver()->GetSupportedLanguageOptions();
   language_options.SetEnabledLanguageFeatures(features_set);
-  if (test_case_options_->reserve_match_recognize()) {
-    GOOGLESQL_CHECK_OK(language_options.EnableReservableKeyword("MATCH_RECOGNIZE"));
-  }
-  if (test_case_options_->reserve_graph_table()) {
-    GOOGLESQL_CHECK_OK(language_options.EnableReservableKeyword("GRAPH_TABLE"));
-  }
-  if (test_case_options_->reserve_align()) {
-    GOOGLESQL_CHECK_OK(language_options.EnableReservableKeyword("ALIGN"));
-  }
+  EnableReservedKeywords(RequestedReservedKeywords(), language_options);
   AutoLanguageOptions auto_options(reference_driver());
   reference_driver()->SetLanguageOptions(language_options);
   return ExecuteTestCase();
@@ -3253,6 +3283,15 @@ absl::Status SQLTestBase::CreateDatabase() {
                              prepare_database_additional_features_cache_);
     }
   }
+  if (!prepare_database_reserved_keywords_cache_.empty()) {
+    InsertReservedKeywords(reference_driver_,
+                           prepare_database_reserved_keywords_cache_);
+
+    if (!IsVerifyingGoldens() && driver()->IsReferenceImplementation()) {
+      InsertReservedKeywords(static_cast<ReferenceDriver*>(driver()),
+                             prepare_database_reserved_keywords_cache_);
+    }
+  }
 
   GOOGLESQL_RETURN_IF_ERROR(CreateDatabase(test_db_));
 
@@ -3270,6 +3309,7 @@ absl::Status SQLTestBase::CreateDatabase() {
   // Only create test database once.
   test_db_.clear();
   prepare_database_additional_features_cache_.clear();
+  prepare_database_reserved_keywords_cache_.clear();
 
   return absl::OkStatus();
 }

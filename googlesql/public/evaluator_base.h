@@ -229,7 +229,7 @@ struct EvaluatorOptions {
   // that is constructed during evaluation. This bound applies to all Value
   // types, including variable-sized types like STRING, BYTES, ARRAY, and
   // STRUCT. Exceeding this limit results in an error. See the implementation of
-  // Value::physical_byte_size for more details.
+  // Value::physical_byte_size for more details. Must not be negative.
   int64_t max_value_byte_size = 1024 * 1024;
 
   // The limit on the maximum number of in-memory bytes that can be used for
@@ -258,6 +258,17 @@ struct EvaluatorOptions {
   // function arguments and thus limit the cumulative memory used by function
   // arguments to the value of 'max_intermediate_byte_size'.
   bool enable_function_args_memory_accounting = false;
+
+  // If set, the limit on the size in bytes of the format string argument of
+  // FORMAT_DATE, FORMAT_DATETIME, FORMAT_TIME and FORMAT_TIMESTAMP. Exceeding
+  // this limit results in an OUT_OF_RANGE error, or NULL in SAFE mode.
+  // Formatting can use scratch memory of many times the size of the format
+  // string, so engines that evaluate untrusted expressions should set this. If
+  // unset, there is no limit. Must not be negative.
+  //
+  // This does not apply to the format string of CAST(... FORMAT ...), which
+  // the flag googlesql_cast_format_string_max_width limits.
+  std::optional<int64_t> max_datetime_format_string_byte_size;
 };
 
 class PreparedExpressionBase {

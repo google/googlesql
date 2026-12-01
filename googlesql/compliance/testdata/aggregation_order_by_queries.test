@@ -470,6 +470,21 @@ FROM ((SELECT "xyz" x) UNION ALL (SELECT "def") UNION ALL(SELECT "abc"))
 ARRAY<STRUCT<STRING>>[{"abc|def|xyz"}]
 ==
 
+# Regression test for b/581871880
+[name=aggregation_order_by_string_agg_delimiter_matching_order_by_expr]
+SELECT STRING_AGG('a', '' ORDER BY CAST('' AS STRING), x) AS s1
+FROM (SELECT 1 AS x)
+--
+ARRAY<STRUCT<s1 STRING>>[{"a"}]
+==
+
+[name=aggregation_order_by_distinct_string_agg_delimiter_matching_order_by_expr]
+SELECT STRING_AGG(DISTINCT 'a', ',' ORDER BY CAST('a' AS STRING)) AS s2
+FROM (SELECT 1 AS x)
+--
+ARRAY<STRUCT<s2 STRING>>[{"a"}]
+==
+
 [name=aggregation_order_by_test_table]
 SELECT int64_val,
        ARRAY_AGG(bool_val ORDER BY bool_val),

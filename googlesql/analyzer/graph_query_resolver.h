@@ -28,6 +28,7 @@
 #include "googlesql/analyzer/name_scope.h"
 #include "googlesql/analyzer/resolver.h"
 #include "googlesql/analyzer/set_operation_resolver_base.h"
+#include "googlesql/common/graph_element_utils.h"
 #include "googlesql/parser/parse_tree.h"
 #include "googlesql/public/catalog.h"
 #include "googlesql/public/id_string.h"
@@ -46,13 +47,6 @@
 #include "absl/types/span.h"
 
 namespace googlesql {
-
-template <typename T>
-struct CompareByName {
-  bool operator()(const T* lhs, const T* rhs) const {
-    return lhs->Name() < rhs->Name();
-  }
-};
 
 // Case insensitive hash table of column names.
 using ColumnNameSet =

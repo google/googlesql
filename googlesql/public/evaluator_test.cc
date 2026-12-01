@@ -430,6 +430,16 @@ TEST(EvaluatorTest, WithRecursiveMemoryExhaustedByHashSet) {
                    "MemoryAccountant(max_intermediate_byte_size): requested")));
 }
 
+TEST(EvaluatorTest, NegativeMaxValueByteSize) {
+  EvaluatorOptions options;
+  options.max_value_byte_size = -1;
+  PreparedExpression expr("1", options);
+  GOOGLESQL_ASSERT_OK(expr.Prepare(AnalyzerOptions()));
+  EXPECT_THAT(expr.Execute(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("max_value_byte_size must not be negative")));
+}
+
 TEST(EvaluatorTest, WithClauseSubquery_b119901615) {
   PreparedExpression expr(
       "(WITH a AS (SELECT true as b, 15 as c) SELECT IF(b, c, -1) FROM a)");
@@ -1677,6 +1687,41 @@ TEST(EvaluatorTest, DeadlineNotExceeded) {
   ExpressionOptions options;
   options.deadline = deadline;
   EXPECT_THAT(expr.Execute(options), IsOkAndHolds(Value::Int64(3)));
+}
+
+TEST(EvaluatorTest, MaxDatetimeFormatStringByteSize) {
+  const std::string query = "FORMAT_DATE(REPEAT('x', 10), DATE '2026-01-02')";
+  EvaluatorOptions options;
+  {
+    // There is no limit by default.
+    PreparedExpression expr(query, options);
+    GOOGLESQL_ASSERT_OK(expr.Prepare(AnalyzerOptions()));
+    EXPECT_THAT(expr.Execute(), IsOkAndHolds(Value::String("xxxxxxxxxx")));
+  }
+  options.max_datetime_format_string_byte_size = 9;
+  {
+    PreparedExpression expr(query, options);
+    GOOGLESQL_ASSERT_OK(expr.Prepare(AnalyzerOptions()));
+    EXPECT_THAT(
+        expr.Execute(),
+        StatusIs(absl::StatusCode::kOutOfRange,
+                 HasSubstr("Date/time format strings are limited to 9 bytes")));
+  }
+  {
+    // SAFE mode turns the error into NULL.
+    LanguageOptions language_options;
+    language_options.EnableLanguageFeature(FEATURE_SAFE_FUNCTION_CALL);
+    PreparedExpression expr(absl::StrCat("SAFE.", query), options);
+    GOOGLESQL_ASSERT_OK(expr.Prepare(AnalyzerOptions(language_options)));
+    EXPECT_THAT(expr.Execute(), IsOkAndHolds(Value::NullString()));
+  }
+  {
+    // A negative limit is an error of the engine.
+    options.max_datetime_format_string_byte_size = -1;
+    PreparedExpression expr(query, options);
+    GOOGLESQL_ASSERT_OK(expr.Prepare(AnalyzerOptions()));
+    EXPECT_THAT(expr.Execute(), StatusIs(absl::StatusCode::kInternal));
+  }
 }
 
 TEST(EvaluatorTest, NoColumnsGiven) {

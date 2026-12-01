@@ -61,6 +61,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/substitute.h"
 #include "absl/time/time.h"
@@ -1208,6 +1209,21 @@ std::string SimpleType::FormatValueContent(
     }
     case TYPE_TOKENLIST:
       return FormatTokenList(value, options);
+    case TYPE_COLUMN_LIST_SPEC: {
+      const internal::ValueContentOrderedList* container =
+          value.GetAs<internal::ValueContentOrderedListRef*>()->value();
+      std::vector<std::string> column_names;
+      column_names.reserve(container->num_elements());
+      for (int i = 0; i < container->num_elements(); ++i) {
+        const internal::NullableValueContent& element_value_content =
+            container->element(i);
+        if (!element_value_content.is_null()) {
+          column_names.push_back(ToStringLiteral(
+              GetStringValue(element_value_content.value_content())));
+        }
+      }
+      return absl::StrCat("COLUMNS([", absl::StrJoin(column_names, ", "), "])");
+    }
     case TYPE_VARIANT: {
       auto* variant_ptr = value.GetAs<internal::VariantRef*>();
       return variant_ptr->Format();

@@ -39,16 +39,22 @@ public interface Table extends Serializable {
    */
   public String getFullName();
 
+  /** Returns the number of columns in this table. */
   public int getColumnCount();
 
+  /** Returns the column at index {@code i}. */
   public Column getColumn(int i);
 
+  /** Returns the columns of this table. */
   public ImmutableList<? extends Column> getColumnList();
 
+  /** Returns the column indexes of this table's primary keys. */
   public Optional<ImmutableList<Integer>> getPrimaryKey();
 
+  /** Returns the column indexes of this table's row identity columns. */
   public Optional<ImmutableList<Integer>> getRowIdentityColumns();
 
+  /** Finds a column by name, returning {@code null} if not found, anonymous, or duplicated. */
   public Column findColumnByName(String name);
 
   /**

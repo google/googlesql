@@ -1310,3 +1310,74 @@ ALTERNATION GROUP: tvf_lookup_table("MeasureTable_ColumnNonGroupableRowIdentity"
 ERROR: The output of the table valued function tvf_lookup_table has row identity column json_col for measure column measure_count with type JSON which is not groupable. [at 2:6]
 FROM tvf_lookup_table("MeasureTable_ColumnNonGroupableRowIdentity");
      ^
+==
+
+# Context-shifting AT clause is not yet supported in the resolver.
+[language_features=MAXIMUM,+ENABLE_MEASURES,+MULTILEVEL_AGGREGATION,+GROUP_BY_STRUCT,+AGGREGATE_FILTERING,+MEASURES_TVF,+PIPES,+MEASURE_CONTEXT_SHIFT]
+FROM MeasureTable_SingleKey
+|> AGGREGATE AGG(measure_sum_quantity) AT (shifted.key = key - 1) AS shifted_sum
+   GROUP BY key;
+--
+ERROR: AT clause on function calls is not supported [at 2:40]
+|> AGGREGATE AGG(measure_sum_quantity) AT (shifted.key = key - 1) AS shifted_sum
+                                       ^
+==
+
+# Context-shifting AT clause on non-measure aggregate is rejected.
+[language_features=MAXIMUM,+ENABLE_MEASURES,+MULTILEVEL_AGGREGATION,+GROUP_BY_STRUCT,+AGGREGATE_FILTERING,+MEASURES_TVF,+MEASURE_CONTEXT_SHIFT]
+SELECT SUM(key) AT (shifted.key = key - 1)
+FROM MeasureTable_SingleKey;
+--
+ERROR: AT clause on function calls is not supported [at 1:17]
+SELECT SUM(key) AT (shifted.key = key - 1)
+                ^
+==
+
+# Context-shifting AT clause with OVER on AGG is rejected.
+[language_features=MAXIMUM,+ENABLE_MEASURES,+MULTILEVEL_AGGREGATION,+GROUP_BY_STRUCT,+AGGREGATE_FILTERING,+MEASURES_TVF,+MEASURE_CONTEXT_SHIFT]
+SELECT AGG(measure_sum_quantity) AT (shifted.key = key - 1) OVER (PARTITION BY key)
+FROM MeasureTable_SingleKey;
+--
+ERROR: AT clause is not supported on analytic functions [at 1:34]
+SELECT AGG(measure_sum_quantity) AT (shifted.key = key - 1) OVER (PARTITION B...
+                                 ^
+==
+
+# Context-shifting AT clause with OVER on non-measure aggregate is rejected.
+[language_features=MAXIMUM,+ENABLE_MEASURES,+MULTILEVEL_AGGREGATION,+GROUP_BY_STRUCT,+AGGREGATE_FILTERING,+MEASURES_TVF,+MEASURE_CONTEXT_SHIFT]
+SELECT SUM(key) AT (shifted.key = key - 1) OVER (PARTITION BY key)
+FROM MeasureTable_SingleKey;
+--
+ERROR: AT clause is not supported on analytic functions [at 1:17]
+SELECT SUM(key) AT (shifted.key = key - 1) OVER (PARTITION BY key)
+                ^
+==
+
+# Context-shifting AT clause on scalar function is rejected.
+[language_features=MAXIMUM,+ENABLE_MEASURES,+MULTILEVEL_AGGREGATION,+GROUP_BY_STRUCT,+AGGREGATE_FILTERING,+MEASURES_TVF,+MEASURE_CONTEXT_SHIFT]
+SELECT ABS(key) AT (shifted.key = key - 1)
+FROM MeasureTable_SingleKey;
+--
+ERROR: AT clause on function calls is not supported [at 1:17]
+SELECT ABS(key) AT (shifted.key = key - 1)
+                ^
+==
+
+# Context-shifting AT clause on GROUPING function is rejected.
+[language_features=MAXIMUM,+ENABLE_MEASURES,+MULTILEVEL_AGGREGATION,+GROUP_BY_STRUCT,+AGGREGATE_FILTERING,+MEASURES_TVF,+MEASURE_CONTEXT_SHIFT]
+SELECT GROUPING(key) AT (shifted.key = key - 1)
+FROM MeasureTable_SingleKey
+GROUP BY ROLLUP(key);
+--
+ERROR: AT clause on function calls is not supported [at 1:22]
+SELECT GROUPING(key) AT (shifted.key = key - 1)
+                     ^
+==
+
+# Context-shifting IS ANY is not yet supported in the resolver.
+[language_features=MAXIMUM,+ENABLE_MEASURES,+MULTILEVEL_AGGREGATION,+GROUP_BY_STRUCT,+AGGREGATE_FILTERING,+MEASURES_TVF,+MEASURE_CONTEXT_SHIFT]
+SELECT key IS ANY FROM MeasureTable_SingleKey;
+--
+ERROR: IS ANY is not supported [at 1:8]
+SELECT key IS ANY FROM MeasureTable_SingleKey;
+       ^

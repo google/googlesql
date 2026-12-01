@@ -16,6 +16,7 @@
 
 #include "googlesql/common/match_recognize/edge_tracker.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -25,6 +26,9 @@
 #include "googlesql/common/match_recognize/nfa.h"
 #include "googlesql/common/match_recognize/row_edge_list.h"
 #include "absl/functional/any_invocable.h"
+#include "absl/status/status.h"
+#include "googlesql/base/status_macros.h"
+#include "absl/status/statusor.h"
 
 namespace googlesql::functions::match_recognize {
 EdgeTracker::EdgeTracker(const CompiledNFA* nfa, bool longest_match_mode)
@@ -32,9 +36,10 @@ EdgeTracker::EdgeTracker(const CompiledNFA* nfa, bool longest_match_mode)
   Reset();
 }
 
-std::unique_ptr<const RowEdgeList> EdgeTracker::ProcessRow(
+absl::StatusOr<std::unique_ptr<const RowEdgeList>> EdgeTracker::ProcessRow(
     absl::AnyInvocable<bool(const Edge&)> edge_predicate,
-    bool disallow_match_start) {
+    bool disallow_match_start,
+    const std::function<absl::Status()>& cancellation_check) {
   // Add a new row to the RowEdgeList, marking edges which are reachable and
   // where the predicate returns true. The set of target states for edges that
   // are marked specifies the set of edges which will be reachable on the next
@@ -70,7 +75,7 @@ std::unique_ptr<const RowEdgeList> EdgeTracker::ProcessRow(
     // continue on through the next row.
     return nullptr;
   }
-  FinalizeMarkedEdges();
+  GOOGLESQL_RETURN_IF_ERROR(FinalizeMarkedEdges(cancellation_check));
   std::unique_ptr<const RowEdgeList> result = std::move(row_edge_list_);
   Reset();
   return result;
@@ -88,7 +93,8 @@ bool EdgeTracker::CanContinueMatch(int row_number) const {
   return false;
 }
 
-void EdgeTracker::FinalizeMarkedEdges() {
+absl::Status EdgeTracker::FinalizeMarkedEdges(
+    const std::function<absl::Status()>& cancellation_check) {
   // We walk through each row in backwards order, keeping edges marked only
   // if the target is in `valid_target_states`. For the last row, this is a
   // singleton set containing only the final state; for prior rows, this is the
@@ -97,8 +103,11 @@ void EdgeTracker::FinalizeMarkedEdges() {
   std::vector<bool> valid_target_states(nfa_.num_states());
   valid_target_states[nfa_.final_state().value()] = true;
 
+  int num_calls = 0;
   for (int local_row_number = row_edge_list_->num_rows() - 1;
        local_row_number >= 0; --local_row_number) {
+    GOOGLESQL_RETURN_IF_ERROR(
+        CheckCancellationPeriodically(cancellation_check, num_calls));
     bool exclude_edges_to_final_state =
         longest_match_mode_ && CanContinueMatch(local_row_number);
 
@@ -121,6 +130,7 @@ void EdgeTracker::FinalizeMarkedEdges() {
     }
     valid_target_states = std::move(prev_states);
   }
+  return absl::OkStatus();
 }
 
 void EdgeTracker::Reset() {

@@ -200,6 +200,23 @@ TEST(CheckStringFormat, TestUnsupportedType) {
         StatusIs(absl::StatusCode::kUnimplemented, HasSubstr("VECTOR")));
   }
 
+  // VARIANT is rejected for %T, including when nested inside an ARRAY or
+  // STRUCT.
+  const Type* variant_type = type_factory.get_variant();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const ArrayType* variant_array_type,
+                       type_factory.MakeArrayType(variant_type));
+  const StructType* variant_struct_type = nullptr;
+  GOOGLESQL_ASSERT_OK(
+      type_factory.MakeStructType({{"v", variant_type}}, &variant_struct_type));
+  const std::vector<const Type*> variant_types = {
+      variant_type, variant_array_type, variant_struct_type};
+  for (const Type* type : variant_types) {
+    EXPECT_THAT(
+        CheckStringFormatUtf8ArgumentTypes("%T", {type},
+                                           ProductMode::PRODUCT_EXTERNAL),
+        StatusIs(absl::StatusCode::kUnimplemented, HasSubstr("VARIANT")));
+  }
+
   std::string output;
   bool is_null;
   EXPECT_THAT(
@@ -218,6 +235,14 @@ TEST(CheckStringFormat, TestUnsupportedType) {
                            ProductMode::PRODUCT_EXTERNAL, &output, &is_null),
           StatusIs(absl::StatusCode::kUnimplemented, HasSubstr("VECTOR")));
     }
+  }
+
+  // FORMAT also rejects %T on VARIANT at evaluation time.
+  for (const Type* type : variant_types) {
+    EXPECT_THAT(
+        StringFormatUtf8("%T", {Value::Null(type)},
+                         ProductMode::PRODUCT_EXTERNAL, &output, &is_null),
+        StatusIs(absl::StatusCode::kUnimplemented, HasSubstr("VARIANT")));
   }
 }
 

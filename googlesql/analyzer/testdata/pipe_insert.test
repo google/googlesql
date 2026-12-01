@@ -588,6 +588,49 @@ GeneralizedQueryStmt
               +-OnConflictClause(conflict_action=NOTHING)
 ==
 
+# ON CONFLICT DO UPDATE on a field reads the target column, same as in the
+# INSERT statement.
+FROM TestTable
+|> SELECT key
+|> INSERT INTO TestTable(key)
+   ON CONFLICT(key) DO UPDATE SET KitchenSink.int32_val = 1
+--
+GeneralizedQueryStmt
++-query=
+  +-FinishScan
+    +-input_scan=
+      +-InsertScan
+        +-insert_stmt=
+          +-InsertStmt
+            +-table_scan=
+            | +-TableScan(column_list=TestTable.[key#4, KitchenSink#6], table=TestTable, column_index_list=[0, 2])
+            +-insert_column_list=[TestTable.key#4]
+            +-query=
+            | +-ProjectScan
+            |   +-column_list=[TestTable.key#1]
+            |   +-input_scan=
+            |     +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+            +-query_output_column_list=[TestTable.key#1]
+            +-column_access_list=READ_WRITE,READ_WRITE
+            +-on_conflict_clause=
+              +-OnConflictClause
+                +-conflict_action=UPDATE
+                +-conflict_target_column_list=[TestTable.key#4]
+                +-update_item_list=
+                  +-UpdateItem
+                    +-target=
+                    | +-GetProtoField
+                    |   +-type=INT32
+                    |   +-expr=
+                    |   | +-ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#6)
+                    |   +-field_descriptor=int32_val
+                    |   +-default_value=77
+                    +-set_value=
+                      +-DMLValue
+                        +-value=
+                          +-Literal(type=INT32, value=1)
+==
+
 # THEN RETURN modifer, which isn't supported yet.
 FROM KeyValue
 |> INSERT INTO KeyValue
@@ -1102,3 +1145,196 @@ FROM KeyValue
 ERROR: INSERT is only allowed as part of the outermost query in a statement [at 3:1]
 |> INSERT INTO KeyValue
 ^
+==
+
+# Pipe INSERT with INSERT_OR_UPDATE_USING.
+[language_features=NONE,+PIPES,+PIPE_INSERT,+INSERT_OR_UPDATE_USING]
+FROM KeyValue
+|> INSERT OR UPDATE INTO KeyValue (
+     Key,
+     Value USING FUNCTION CONCAT DEFAULT "init"
+   )
+--
+GeneralizedQueryStmt
++-query=
+  +-FinishScan
+    +-input_scan=
+      +-InsertScan
+        +-insert_stmt=
+          +-InsertStmt
+            +-table_scan=
+            | +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1])
+            +-insert_mode=OR UPDATE
+            +-insert_column_list=KeyValue.[Key#3, Value#4]
+            +-query=
+            | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+            +-query_output_column_list=KeyValue.[Key#1, Value#2]
+            +-column_access_list=WRITE,READ_WRITE
+            +-insert_column_using_list=
+              +-InsertColumnUsingItem
+              +-InsertColumnUsingItem
+                +-using_expr=
+                | +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
+                |   +-ColumnRef(type=STRING, column=KeyValue.Value#4)
+                |   +-ColumnRef(type=STRING, column=KeyValue.Value#2)
+                +-default_expr=
+                  +-Literal(type=STRING, value="init")
+
+[REWRITTEN AST]
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1])
++-insert_mode=OR UPDATE
++-insert_column_list=KeyValue.[Key#3, Value#4]
++-query=
+| +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
++-query_output_column_list=KeyValue.[Key#1, Value#2]
++-column_access_list=WRITE,READ_WRITE
++-insert_column_using_list=
+  +-InsertColumnUsingItem
+  +-InsertColumnUsingItem
+    +-using_expr=
+    | +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
+    |   +-ColumnRef(type=STRING, column=KeyValue.Value#4)
+    |   +-ColumnRef(type=STRING, column=KeyValue.Value#2)
+    +-default_expr=
+      +-Literal(type=STRING, value="init")
+==
+
+# Pipe INSERT with uncorrelated subquery in DEFAULT expression.
+[language_features=NONE,+PIPES,+PIPE_INSERT,+INSERT_OR_UPDATE_USING]
+SELECT 1 AS pipe_k, "a" AS pipe_v
+|> INSERT OR UPDATE INTO KeyValue (
+     Key,
+     Value USING FUNCTION CONCAT
+       DEFAULT (SELECT Value FROM KeyValue LIMIT 1)
+   )
+--
+GeneralizedQueryStmt
++-query=
+  +-FinishScan
+    +-input_scan=
+      +-InsertScan
+        +-insert_stmt=
+          +-InsertStmt
+            +-table_scan=
+            | +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1])
+            +-insert_mode=OR UPDATE
+            +-insert_column_list=KeyValue.[Key#3, Value#4]
+            +-query=
+            | +-ProjectScan
+            |   +-column_list=$query.[pipe_k#1, pipe_v#2]
+            |   +-expr_list=
+            |   | +-pipe_k#1 := Literal(type=INT64, value=1)
+            |   | +-pipe_v#2 := Literal(type=STRING, value="a")
+            |   +-input_scan=
+            |     +-SingleRowScan
+            +-query_output_column_list=$query.[pipe_k#1, pipe_v#2]
+            +-column_access_list=WRITE,READ_WRITE
+            +-insert_column_using_list=
+              +-InsertColumnUsingItem
+              +-InsertColumnUsingItem
+                +-using_expr=
+                | +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
+                |   +-ColumnRef(type=STRING, column=KeyValue.Value#4)
+                |   +-ColumnRef(type=STRING, column=$query.pipe_v#2)
+                +-default_expr=
+                  +-SubqueryExpr
+                    +-type=STRING
+                    +-subquery_type=SCALAR
+                    +-subquery=
+                      +-LimitOffsetScan
+                        +-column_list=[KeyValue.Value#6]
+                        +-input_scan=
+                        | +-ProjectScan
+                        |   +-column_list=[KeyValue.Value#6]
+                        |   +-input_scan=
+                        |     +-TableScan(column_list=[KeyValue.Value#6], table=KeyValue, column_index_list=[1])
+                        +-limit=
+                          +-Literal(type=INT64, value=1)
+
+[REWRITTEN AST]
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1])
++-insert_mode=OR UPDATE
++-insert_column_list=KeyValue.[Key#3, Value#4]
++-query=
+| +-ProjectScan
+|   +-column_list=$query.[pipe_k#1, pipe_v#2]
+|   +-expr_list=
+|   | +-pipe_k#1 := Literal(type=INT64, value=1)
+|   | +-pipe_v#2 := Literal(type=STRING, value="a")
+|   +-input_scan=
+|     +-SingleRowScan
++-query_output_column_list=$query.[pipe_k#1, pipe_v#2]
++-column_access_list=WRITE,READ_WRITE
++-insert_column_using_list=
+  +-InsertColumnUsingItem
+  +-InsertColumnUsingItem
+    +-using_expr=
+    | +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
+    |   +-ColumnRef(type=STRING, column=KeyValue.Value#4)
+    |   +-ColumnRef(type=STRING, column=$query.pipe_v#2)
+    +-default_expr=
+      +-SubqueryExpr
+        +-type=STRING
+        +-subquery_type=SCALAR
+        +-subquery=
+          +-LimitOffsetScan
+            +-column_list=[KeyValue.Value#6]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[KeyValue.Value#6]
+            |   +-input_scan=
+            |     +-TableScan(column_list=[KeyValue.Value#6], table=KeyValue, column_index_list=[1])
+            +-limit=
+              +-Literal(type=INT64, value=1)
+==
+
+# Pipe INSERT with USING FUNCTION where pipe input column type differs from
+# target column type.
+# TODO: Support input source type differing from column type.
+[language_features=NONE,+PIPES,+PIPE_INSERT,+INSERT_OR_UPDATE_USING]
+SELECT 1 AS k, 3 AS n
+|> INSERT OR UPDATE INTO KeyValue (
+     Key,
+     Value USING FUNCTION REPEAT DEFAULT "init"
+   )
+--
+ERROR: Query column 2 has type INT64 which cannot be inserted into column Value, which has type STRING [at 2:4]
+|> INSERT OR UPDATE INTO KeyValue (
+   ^
+==
+
+# Pipe INSERT with USING FUNCTION on non-UPDATE mode is rejected.
+[language_features=NONE,+PIPES,+PIPE_INSERT,+INSERT_OR_UPDATE_USING]
+FROM KeyValue
+|> INSERT INTO KeyValue (Key, Value USING FUNCTION CONCAT)
+--
+ERROR: USING clause in INSERT column list is only allowed with INSERT OR UPDATE [at 2:37]
+|> INSERT INTO KeyValue (Key, Value USING FUNCTION CONCAT)
+                                    ^
+==
+
+# Correlated references to pipe input or target table columns inside a subquery
+# in DEFAULT.
+[language_features=NONE,+PIPES,+PIPE_INSERT,+INSERT_OR_UPDATE_USING]
+SELECT 1 AS pipe_k, "a" AS pipe_v
+|> INSERT OR UPDATE INTO KeyValue (
+     Key,
+     Value USING FUNCTION CONCAT
+       DEFAULT {{(SELECT pipe_v)|(SELECT Value)}}
+   )
+--
+ALTERNATION GROUP: (SELECT pipe_v)
+--
+ERROR: Unrecognized name: pipe_v [at 5:24]
+       DEFAULT (SELECT pipe_v)
+                       ^
+--
+ALTERNATION GROUP: (SELECT Value)
+--
+ERROR: Unrecognized name: Value [at 5:24]
+       DEFAULT (SELECT Value)
+                       ^

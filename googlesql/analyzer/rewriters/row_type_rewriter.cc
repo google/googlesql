@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "googlesql/analyzer/annotation_propagator.h"
+#include "googlesql/analyzer/rewriters/unaggregated_row_measure_eraser.h"
 #include "googlesql/public/analyzer_options.h"
 #include "googlesql/public/catalog.h"
 #include "googlesql/public/function_signature.h"
@@ -520,8 +521,12 @@ class State {
   }
   // Make the replacement_type_ for each rewrite_type found in the first pass.
   absl::Status MakeReplacementTypes(TypeFactory& type_factory,
-                                    bool tableref_enabled) {
+                                    const AnalyzerOptions& options) {
     GOOGLESQL_RET_CHECK_EQ(rewrite_types_.size(), rewrite_type_state_map_.size());
+    bool tableref_enabled =
+        options.language().LanguageFeatureEnabled(FEATURE_TABLE_TYPE);
+    bool measures_in_struct_enabled =
+        options.language().LanguageFeatureEnabled(FEATURE_MEASURES_IN_STRUCT);
 
     // The first pass handles the TableRefTypes.  The second pass for RowTypes
     // may reference those as column types under the RowTypes (for join columns
@@ -578,7 +583,8 @@ class State {
     // Recursively compute replacement types for root RowTypes and transitive
     // children.
     for (const auto& root : merged_roots) {
-      GOOGLESQL_RETURN_IF_ERROR(MakeRowTypeReplacementTypes(*root, type_factory));
+      GOOGLESQL_RETURN_IF_ERROR(MakeRowTypeReplacementTypes(*root, type_factory,
+                                                  measures_in_struct_enabled));
     }
 
     return absl::OkStatus();
@@ -788,11 +794,13 @@ class State {
   //
   // Ordering ensures that the generated Struct type is deterministic.
   absl::Status MakeRowTypeReplacementTypes(const CatalogColumnNode& node,
-                                           TypeFactory& type_factory) {
+                                           TypeFactory& type_factory,
+                                           bool measures_in_struct_enabled) {
     // Recursively make the replacement types for all RowType children, so
     // their replacement types are available.
     for (const auto& [column, child] : node.children) {
-      GOOGLESQL_RETURN_IF_ERROR(MakeRowTypeReplacementTypes(*child, type_factory));
+      GOOGLESQL_RETURN_IF_ERROR(MakeRowTypeReplacementTypes(*child, type_factory,
+                                                  measures_in_struct_enabled));
     }
 
     size_t num_fields =
@@ -813,6 +821,14 @@ class State {
         GOOGLESQL_ASSIGN_OR_RETURN(const RewriteTypeState* rewrite_type_state,
                          GetRewriteTypeState(type->AsTableRefType()));
         type = rewrite_type_state->replacement_type_;
+      }
+      // Measure-typed row fields reach here when `FEATURE_MEASURES_IN_STRUCT`
+      // is enabled, or when `REWRITE_MEASURE_TYPE` is disabled. Placing a
+      // `MeasureType` inside the replacement `STRUCT` requires
+      // `FEATURE_MEASURES_IN_STRUCT`.
+      if (!measures_in_struct_enabled && type->IsMeasureType()) {
+        return absl::UnimplementedError(
+            "Reading MEASURE columns from ROW types is not supported");
       }
       struct_fields.push_back(StructType::StructField(col->Name(), type));
       ordered_columns.push_back(col);
@@ -1986,14 +2002,27 @@ class RowTypeRewriter : public Rewriter {
     FunctionCallBuilder function_call_builder(options, catalog, type_factory);
     bool tableref_enabled =
         options.language().LanguageFeatureEnabled(FEATURE_TABLE_TYPE);
+    bool measures_in_struct_enabled =
+        options.language().LanguageFeatureEnabled(FEATURE_MEASURES_IN_STRUCT);
 
     ABSL_LOG(INFO) << "Before rewrite:\n" << scan->DebugString();
+
+    if (!measures_in_struct_enabled &&
+        options.rewrite_enabled(REWRITE_MEASURE_TYPE)) {
+      // `RowTypeRewriter` lowers `ROW<T>` to a `STRUCT` containing accessed
+      // fields. When `FEATURE_MEASURES_IN_STRUCT` is enabled, unaggregated
+      // `MEASURE` fields can stay in that `STRUCT`; when it is disabled, they
+      // cannot. Since `MeasureTypeRewriter` runs first and rewrites all
+      // aggregated row-sourced measures, any remaining measure-typed
+      // `ResolvedGetRowField` is unaggregated and can be erased here.
+      GOOGLESQL_ASSIGN_OR_RETURN(scan, EraseRowMeasures(std::move(scan), type_factory));
+    }
 
     State state(column_factory, function_call_builder.annotation_propagator());
     RowTypeCollectorVisitor collector(state, tableref_enabled);
     GOOGLESQL_RETURN_IF_ERROR(scan->Accept(&collector));
 
-    GOOGLESQL_RETURN_IF_ERROR(state.MakeReplacementTypes(type_factory, tableref_enabled));
+    GOOGLESQL_RETURN_IF_ERROR(state.MakeReplacementTypes(type_factory, options));
 
     RowTypeRewriterVisitor rewriter1(state, function_call_builder, type_factory,
                                      tableref_enabled);

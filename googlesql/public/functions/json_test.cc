@@ -1497,6 +1497,34 @@ INSTANTIATE_TEST_SUITE_P(
                       std::make_tuple(true, "lax recursive  "),
                       std::make_tuple(true, "Recursive LAX  ")));
 
+TEST_P(StrictJsonPathIteratorTest,
+       MaybeGetUnescapedObjectKeyUnescapesEscapedQuote) {
+  std::string path = absl::StrCat(PathPrefix(), R"($."a\"b")");
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::unique_ptr<StrictJSONPathIterator> path_itr,
+                       StrictJSONPathIterator::Create(path, EnableLaxMode()));
+  EXPECT_TRUE(++(*path_itr));
+  EXPECT_EQ((**path_itr).MaybeGetUnescapedObjectKey(), R"(a"b)");
+}
+
+TEST_P(StrictJsonPathIteratorTest,
+       MaybeGetUnescapedObjectKeyPreservesBackslashBeforeEscapedQuote) {
+  std::string path = absl::StrCat(PathPrefix(), R"($."a\\\"b")");
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::unique_ptr<StrictJSONPathIterator> path_itr,
+                       StrictJSONPathIterator::Create(path, EnableLaxMode()));
+  EXPECT_TRUE(++(*path_itr));
+  EXPECT_EQ((**path_itr).MaybeGetUnescapedObjectKey(), R"(a\\"b)");
+}
+
+TEST_P(StrictJsonPathIteratorTest,
+       MaybeGetUnescapedObjectKeyReturnsNulloptForNonKeyTokens) {
+  std::string path = absl::StrCat(PathPrefix(), "$[0]");
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::unique_ptr<StrictJSONPathIterator> path_itr,
+                       StrictJSONPathIterator::Create(path, EnableLaxMode()));
+  EXPECT_EQ((**path_itr).MaybeGetUnescapedObjectKey(), std::nullopt);
+  EXPECT_TRUE(++(*path_itr));
+  EXPECT_EQ((**path_itr).MaybeGetUnescapedObjectKey(), std::nullopt);
+}
+
 TEST_P(StrictJsonPathIteratorTest, Valid) {
   // Test all functions for iterating through a JSON path using
   // StrictJSONPathIterator.

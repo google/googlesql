@@ -266,9 +266,8 @@ class PatternMatchingTupleIterator : public TupleIterator {
     std::unique_ptr<TupleData> first_tuple_in_current_partition;
     if (first_tuple_in_next_partition_ == nullptr) {
       // We are loading the first tuple of the first partition.
-      const TupleData* input_data = input_iter_->Next();
+      GOOGLESQL_ASSIGN_OR_RETURN(const TupleData* input_data, ReadNextInputTuple());
       if (input_data == nullptr) {
-        GOOGLESQL_RETURN_IF_ERROR(input_iter_->Status());
         if (status_.ok()) {
           Finalize();
         }
@@ -293,9 +292,8 @@ class PatternMatchingTupleIterator : public TupleIterator {
     // We have determined the first tuple of the next partition. Now load
     // the rest.
     while (true) {
-      const TupleData* input_data = input_iter_->Next();
+      GOOGLESQL_ASSIGN_OR_RETURN(const TupleData* input_data, ReadNextInputTuple());
       if (input_data == nullptr) {
-        GOOGLESQL_RETURN_IF_ERROR(input_iter_->Status());
         finished_last_partition_ = true;
         break;
       }
@@ -522,6 +520,35 @@ class PatternMatchingTupleIterator : public TupleIterator {
   }
 
  private:
+  // Reads the next tuple from 'input_iter_' and returns nullptr on EOF or an
+  // error status on failure. While output is still considered deterministic,
+  // tracks partition key values for collisions involving unordered arrays
+  // (`kIgnoresOrder`).
+  absl::StatusOr<const TupleData*> ReadNextInputTuple() {
+    const TupleData* input_data = input_iter_->Next();
+    if (input_data == nullptr) {
+      GOOGLESQL_RETURN_IF_ERROR(input_iter_->Status());
+      return nullptr;
+    }
+    // Once we know the query is non-deterministic, short-circuit to avoid any
+    // overhead from non-determinism detection.
+    if (context_->IsDeterministicOutput()) {
+      for (int i = 0; i < static_cast<int>(slots_for_partition_keys_.size());
+           ++i) {
+        GOOGLESQL_ASSIGN_OR_RETURN(
+            bool could_indicate_nondeterministic_grouping,
+            unordered_array_collision_tracker_
+                .CouldIndicateNondetermisticGrouping(
+                    i, input_data->slot(slots_for_partition_keys_[i]).value()));
+        if (could_indicate_nondeterministic_grouping) {
+          context_->SetNonDeterministicOutput();
+          break;
+        }
+      }
+    }
+    return input_data;
+  }
+
   const std::vector<const TupleData*> params_;
   const std::vector<const KeyArg*> partition_keys_;
   const std::vector<int> slots_for_partition_keys_;
@@ -572,6 +599,7 @@ class PatternMatchingTupleIterator : public TupleIterator {
   // NULL if we haven't loaded any partitions yet or 'is_last_partition_' is
   // true.
   std::unique_ptr<TupleData> first_tuple_in_next_partition_;
+  UnorderedArrayCollisionTracker unordered_array_collision_tracker_;
   EvaluationContext* context_;
   absl::Status status_;
   int64_t num_next_calls_ = 0;

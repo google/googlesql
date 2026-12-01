@@ -290,6 +290,9 @@ enum class FunctionKind {
   // Variant functions
   kIsVariantNull,
   kVariantSubscript,
+  kVariantQuery,
+  kVariantQueryString,
+  kVariantType,
   // JSON functions
   kJsonExtract,
   kJsonExtractScalar,
@@ -929,6 +932,21 @@ class BuiltinAnalyticFunction : public AnalyticFunctionBody {
 
   BuiltinAnalyticFunction(const BuiltinAnalyticFunction&) = delete;
   BuiltinAnalyticFunction& operator=(const BuiltinAnalyticFunction&) = delete;
+
+  std::string debug_name() const override;
+
+ private:
+  FunctionKind kind_;
+};
+
+// Abstract built-in (non-aggregate) estimator function.
+class BuiltinEstimatorFunction : public EstimatorFunctionBody {
+ public:
+  BuiltinEstimatorFunction(FunctionKind kind, const Type* output_type)
+      : EstimatorFunctionBody(output_type), kind_(kind) {}
+
+  BuiltinEstimatorFunction(const BuiltinEstimatorFunction&) = delete;
+  BuiltinEstimatorFunction& operator=(const BuiltinEstimatorFunction&) = delete;
 
   std::string debug_name() const override;
 
@@ -2391,6 +2409,34 @@ class PercentileDiscFunction : public BuiltinAnalyticFunction {
  private:
   bool ignore_nulls_;
   std::unique_ptr<const GoogleSqlCollator> collator_;
+};
+
+// FIRST_VALUE(<value expression>) used as an estimator function in ALIGN.
+// Returns the value of <value expression> for the first row in the window, or
+// NULL if the window is empty.
+class FirstValueEstimatorFunction : public BuiltinEstimatorFunction {
+ public:
+  explicit FirstValueEstimatorFunction(const Type* output_type)
+      : BuiltinEstimatorFunction(FunctionKind::kFirstValue, output_type) {}
+
+  absl::StatusOr<Value> Eval(absl::Span<const TupleData* const> tuples,
+                             absl::Span<const std::vector<Value>> args,
+                             ResolvedFunctionCallBase::ErrorMode error_mode,
+                             EvaluationContext* context) const override;
+};
+
+// LAST_VALUE(<value expression>) used as an estimator function in ALIGN.
+// Returns the value of <value expression> for the last row in the window, or
+// NULL if the window is empty.
+class LastValueEstimatorFunction : public BuiltinEstimatorFunction {
+ public:
+  explicit LastValueEstimatorFunction(const Type* output_type)
+      : BuiltinEstimatorFunction(FunctionKind::kLastValue, output_type) {}
+
+  absl::StatusOr<Value> Eval(absl::Span<const TupleData* const> tuples,
+                             absl::Span<const std::vector<Value>> args,
+                             ResolvedFunctionCallBase::ErrorMode error_mode,
+                             EvaluationContext* context) const override;
 };
 
 class CosineDistanceFunctionDense : public SimpleBuiltinScalarFunction {

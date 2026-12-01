@@ -252,7 +252,6 @@ CreateFunctionStmt
 
 # UDA with ARRAY and SQL body
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+CREATE_AGGREGATE_FUNCTION]
-[no_java]
 create aggregate function uda_array_numeric(a ARRAY<numeric(10,2)>) as (SUM(a[OFFSET(0)]));
 --
 CreateFunctionStmt
@@ -275,7 +274,6 @@ CreateFunctionStmt
 
 # UDA with STRUCT and SQL body
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+CREATE_AGGREGATE_FUNCTION]
-[no_java]
 create aggregate function uda_struct(s STRUCT<x string(10), y timestamp(12)>) as (ARRAY_AGG(s));
 --
 CreateFunctionStmt
@@ -296,7 +294,6 @@ CreateFunctionStmt
 
 # UDA with MAP and non-SQL language
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+CREATE_AGGREGATE_FUNCTION,+MAP_TYPE]
-[no_java]
 create aggregate function uda_map(m MAP<timestamp(12), numeric(10, 2)>) returns numeric(10, 2) language js as """ body """;
 --
 ERROR: Type modifiers are not supported on the return type of non-SQL user-defined functions [at 1:81]
@@ -306,7 +303,6 @@ ERROR: Type modifiers are not supported on the return type of non-SQL user-defin
 
 # UDA with RANGE and non-SQL language
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+CREATE_AGGREGATE_FUNCTION,+RANGE_TYPE]
-[no_java]
 create aggregate function uda_range(r RANGE<TIMESTAMP(12)>) returns RANGE<TIMESTAMP(12)> language python as """ body """;
 --
 ERROR: Type modifiers are not supported on the return type of non-SQL user-defined functions [at 1:69]
@@ -315,7 +311,6 @@ ERROR: Type modifiers are not supported on the return type of non-SQL user-defin
 ==
 
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+CREATE_AGGREGATE_FUNCTION,+MAP_TYPE]
-[no_java]
 create aggregate function uda_map(m MAP<timestamp(12), numeric(10, 2)>) returns numeric language js as """ body """;
 --
 CreateFunctionStmt(name_path=uda_map, has_explicit_return_type=TRUE, return_type=NUMERIC, argument_name_list=[m], signature=(MAP<TIMESTAMP, NUMERIC> type_parameters:[(precision=12),(precision=10,scale=2)] m) -> NUMERIC, is_aggregate=TRUE, language="js", code=" body ")
@@ -323,7 +318,6 @@ CreateFunctionStmt(name_path=uda_map, has_explicit_return_type=TRUE, return_type
 
 # UDA with ARRAY of STRUCT
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+CREATE_AGGREGATE_FUNCTION]
-[no_java]
 create aggregate function uda_array_struct(a ARRAY<STRUCT<x numeric(10,2)>>) as (SUM(a[OFFSET(0)].x));
 --
 CreateFunctionStmt
@@ -350,7 +344,6 @@ CreateFunctionStmt
 
 # UDA with STRUCT of ARRAY
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+CREATE_AGGREGATE_FUNCTION]
-[no_java]
 create aggregate function uda_struct_array(s STRUCT<a ARRAY<numeric(10,2)>>) as (SUM(s.a[OFFSET(0)]));
 --
 CreateFunctionStmt
@@ -377,7 +370,6 @@ CreateFunctionStmt
 
 # UDA with templated argument and return type modifier (SQL)
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+CREATE_AGGREGATE_FUNCTION]
-[no_java]
 create aggregate function templated_uda_numeric(x any type) returns numeric(10, 2) as (SUM(CAST(x AS numeric(10, 2))));
 --
 CreateFunctionStmt(name_path=templated_uda_numeric, has_explicit_return_type=TRUE, return_type=NUMERIC, argument_name_list=[x], signature=(ANY TYPE x) -> NUMERIC type_parameters:(precision=10,scale=2), is_aggregate=TRUE, language="SQL", code="SUM(CAST(x AS numeric(10, 2)))")
@@ -386,7 +378,6 @@ CreateFunctionStmt(name_path=templated_uda_numeric, has_explicit_return_type=TRU
 # UDA with templated argument and return type modifier of STRUCT
 [prepare_database=db1]
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+CREATE_AGGREGATE_FUNCTION,+COLLATION_SUPPORT]
-[no_java]
 create aggregate function templated_uda_struct(x any type) returns STRUCT<a STRING COLLATE 'und:ci', b NUMERIC(5, 2)> as (STRUCT(MAX(CAST(x AS STRING)), SUM(CAST(x AS NUMERIC))));
 --
 CreateFunctionStmt(name_path=templated_uda_struct, has_explicit_return_type=TRUE, return_type=STRUCT<a STRING, b NUMERIC>, argument_name_list=[x], signature=(ANY TYPE x) -> STRUCT<a STRING, b NUMERIC> type_parameters:[null,(precision=5,scale=2)], collation:[und:ci,_], is_aggregate=TRUE, language="SQL", code="STRUCT(MAX(CAST(x AS STRING)), SUM(CAST(x AS NUMERIC)))")
@@ -394,7 +385,6 @@ CreateFunctionStmt(name_path=templated_uda_struct, has_explicit_return_type=TRUE
 
 # UDA with templated argument and return type modifier (non-SQL)
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+CREATE_AGGREGATE_FUNCTION]
-[no_java]
 create aggregate function templated_uda_numeric_js(x any type) returns numeric(10, 2) language js as "return 1;";
 --
 ERROR: Type modifiers are not supported on the return type of non-SQL user-defined functions [at 1:72]

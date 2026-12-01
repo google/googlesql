@@ -25,6 +25,7 @@
 #include "googlesql/base/path.h"
 #include "googlesql/common/options_utils.h"
 #include "googlesql/base/testing/status_matchers.h"
+#include "googlesql/public/options.pb.h"
 #include "googlesql/resolved_ast/sql_builder.h"
 #include "googlesql/tools/execute_query/execute_query_tool.h"
 #include "googlesql/tools/execute_query/web/embedded_resources.h"
@@ -534,6 +535,37 @@ TEST(ExecuteQueryWebHandlerTest, TestEnabledLanguageFeaturesTextAddsFeature) {
       result));
   // Adding PIPES enables the piped query syntax.
   EXPECT_THAT(result, Not(HasSubstr("error:")));
+}
+
+TEST(ExecuteQueryWebHandlerTest,
+     TestConstantEvaluatorRespectsRequestLanguageFeatures) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      internal::EnumOptionsEntry<LanguageFeature> none_features,
+      internal::ParseEnabledLanguageFeatures("NONE"));
+  absl::SetFlag(&FLAGS_enabled_language_features,
+                std::make_optional(internal::EnabledLanguageFeatures{
+                    .enabled_language_features = none_features.options}));
+
+  std::string result;
+  EXPECT_TRUE(HandleRequest(
+      ExecuteQueryWebRequest({"analyze"}, ExecuteQueryConfig::SqlMode::kQuery,
+                             SQLBuilder::TargetSyntaxMode::kStandard,
+                             "CREATE CONSTANT c1 = NUMERIC '1'; "
+                             "SELECT * FROM (SELECT NUMERIC '1' AS a) "
+                             "PIVOT(COUNT(*) FOR a IN (c1));",
+                             "none", "MAXIMUM",
+                             "+ANALYSIS_CONSTANT_PIVOT_COLUMN", "ALL_MINUS_DEV",
+                             ""),
+      FakeQueryWebTemplates("{{> body}}", "",
+                            "{{#statements}}"
+                            "{{#error}}error:{{{error}}}{{/error}}"
+                            "{{#result_analyzed}}{{{result_analyzed}}}"
+                            "{{/result_analyzed}}"
+                            "{{/statements}}"),
+      result));
+  EXPECT_THAT(result, Not(HasSubstr("error:")));
+  // Parse location annotations may be present depending on flag state.
+  EXPECT_THAT(result, ContainsRegex(R"(\(c1, [^)]*type=NUMERIC, value=1\))"));
 }
 
 TEST(ExecuteQueryWebHandlerTest,

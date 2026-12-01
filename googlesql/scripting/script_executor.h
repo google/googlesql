@@ -659,6 +659,21 @@ class ScriptExecutorOptions {
     parsed_script_options_ = std::move(options);
   }
 
+  // Options used to parse procedure bodies invoked via CALL statements and
+  // restored via SetState(). When empty (`std::nullopt`, the default),
+  // procedure bodies fall back to `parsed_script_options()`. Pass an explicit
+  // `ParsedScriptOptions` (e.g. `ParsedScriptOptions{}` rather than `{}`) to
+  // override, such as to clear `predefined_variables` for engines whose
+  // procedures do not inherit the calling script's predefined variables.
+  const std::optional<ParsedScriptOptions>& routine_parsed_script_options()
+      const {
+    return routine_parsed_script_options_;
+  }
+  void set_routine_parsed_script_options(
+      std::optional<ParsedScriptOptions> options) {
+    routine_parsed_script_options_ = std::move(options);
+  }
+
   ErrorMessageOptions error_message_options() const {
     return error_message_options_;
   }
@@ -693,6 +708,7 @@ class ScriptExecutorOptions {
   SystemVariablesMap engine_owned_system_variables_;
   ParsedScript::QueryParameters query_parameters_;
   ParsedScriptOptions parsed_script_options_;
+  std::optional<ParsedScriptOptions> routine_parsed_script_options_;
   ErrorMessageOptions error_message_options_{.mode = ERROR_MESSAGE_ONE_LINE};
 
   MemoryLimitOptions variable_size_limit_options_ =

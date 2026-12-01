@@ -1253,3 +1253,28 @@ FROM
 |> SELECT
      analyticscan_5.a_4 AS a_4;
 
+==
+
+# Aliases of earlier SELECT list items are not visible to `**`, even inside a
+# window clause in the same SELECT list, which is resolved in the scope that
+# holds those aliases for lateral references. Both representations of such an
+# alias in the scope (with and without lateral column references) are covered.
+[language_features=MAXIMUM,+COLUMN_LIST_SPEC,{{-|+}}LATERAL_COLUMN_REFERENCES]
+SELECT Key AS k, ROW_NUMBER() OVER ({{PARTITION BY|ORDER BY}} **COLUMNS(['k']))
+FROM KeyValue
+--
+ALTERNATION GROUPS:
+    -,PARTITION BY
+    +,PARTITION BY
+--
+ERROR: Name k not found in the current scope [at 1:52]
+SELECT Key AS k, ROW_NUMBER() OVER (PARTITION BY **COLUMNS(['k']))
+                                                   ^
+--
+ALTERNATION GROUPS:
+    -,ORDER BY
+    +,ORDER BY
+--
+ERROR: Name k not found in the current scope [at 1:48]
+SELECT Key AS k, ROW_NUMBER() OVER (ORDER BY **COLUMNS(['k']))
+                                               ^

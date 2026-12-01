@@ -48,6 +48,7 @@
 #include "googlesql/resolved_ast/column_factory.h"
 #include "googlesql/resolved_ast/rewrite_utils.h"
 #include "googlesql/common/measure_utils.h"
+#include "googlesql/common/sql_function_utils.h"
 #include "googlesql/common/thread_stack.h"
 #include "googlesql/public/anonymization_utils.h"
 #include "googlesql/public/builtin_function.pb.h"
@@ -67,10 +68,8 @@
 #include "googlesql/public/numeric_value.h"
 #include "googlesql/public/proto_util.h"
 #include "googlesql/public/simple_catalog.h"
-#include "googlesql/public/sql_function.h"
 #include "googlesql/public/sql_tvf.h"
 #include "googlesql/public/table_valued_function.h"
-#include "googlesql/public/templated_sql_function.h"
 #include "googlesql/public/templated_sql_tvf.h"
 #include "googlesql/public/type.h"
 #include "googlesql/public/type.pb.h"
@@ -721,20 +720,6 @@ static bool IsBuiltinFunctionWithExtendedTypeEvaluator(
 
 }  // namespace
 
-// If the call has arguments with annotations, the re-resolved and annotated
-// body is attached and we need to treat it as a templated function call.
-static bool HasAttachedReResolvedBody(
-    const ResolvedFunctionCall& function_call) {
-  return function_call.function_call_info() != nullptr &&
-         function_call.function_call_info()->Is<TemplatedSQLFunctionCall>();
-}
-
-static bool HasAttachedReResolvedBody(
-    const ResolvedAggregateFunctionCall& function_call) {
-  return function_call.function_call_info() != nullptr &&
-         function_call.function_call_info()->Is<TemplatedSQLFunctionCall>();
-}
-
 ABSL_ATTRIBUTE_NOINLINE
 absl::StatusOr<std::vector<std::unique_ptr<AlgebraArg>>>
 Algebrizer::AlgebrizeFunctionArgs(
@@ -828,36 +813,13 @@ absl::StatusOr<std::unique_ptr<ValueExpr>>
 Algebrizer::AlgebrizeSqlFunctionCallWithAlgebrizedArgs(
     const ResolvedFunctionCall* function_call,
     std::vector<std::unique_ptr<AlgebraArg>> arguments) {
-  const ResolvedExpr* expr = nullptr;
-  std::vector<std::string> argument_names;
-  // Non templated UDF
-  if (function_call->function()->Is<SQLFunction>()) {
-    const SQLFunction* sql_function =
-        function_call->function()->GetAs<SQLFunction>();
-    expr = HasAttachedReResolvedBody(*function_call)
-               ? function_call->function_call_info()
-                     ->GetAs<TemplatedSQLFunctionCall>()
-                     ->expr()
-               : sql_function->FunctionExpression();
-    for (const std::string& arg_name : sql_function->GetArgumentNames()) {
-      argument_names.push_back(arg_name);
-    }
-  }
-
-  // Templated UDF
-  if (function_call->function()->Is<TemplatedSQLFunction>()) {
-    const TemplatedSQLFunction* templated_sql_function =
-        function_call->function()->GetAs<TemplatedSQLFunction>();
-    GOOGLESQL_RET_CHECK(
-        function_call->function_call_info()->Is<TemplatedSQLFunctionCall>());
-    expr = function_call->function_call_info()
-               ->GetAs<TemplatedSQLFunctionCall>()
-               ->expr();
-    for (const std::string& arg_name :
-         templated_sql_function->GetArgumentNames()) {
-      argument_names.push_back(arg_name);
-    }
-  }
+  GOOGLESQL_ASSIGN_OR_RETURN(std::optional<SqlFunctionBodyInfo> body_info,
+                   ExtractSqlFunctionBodyInfo(*function_call));
+  GOOGLESQL_RET_CHECK(body_info.has_value());
+  const ResolvedExpr* expr = body_info->body_expr;
+  GOOGLESQL_RET_CHECK(expr != nullptr);
+  GOOGLESQL_ASSIGN_OR_RETURN(std::vector<std::string> argument_names,
+                   GetSqlFunctionArgumentNames(function_call->function()));
   // Create an evaluator that executes this UDF by algebrizing the UDF
   // function body `expr`, then evaluating the result using an
   // EvaluationContext that contains mapped function argument references
@@ -866,10 +828,11 @@ Algebrizer::AlgebrizeSqlFunctionCallWithAlgebrizedArgs(
   const AlgebrizerOptions& algebrizer_options = this->algebrizer_options_;
   TypeFactory* type_factory = this->type_factory_;
   ContextAwareFunctionEvaluator udf_evaluator(
-      [evaluator_state = MakeUdfEvaluator(
-           expr, argument_names, language_options, algebrizer_options,
-           type_factory)](const absl::Span<const Value> args,
-                          EvaluationContext& context) -> absl::StatusOr<Value> {
+      [evaluator_state =
+           MakeUdfEvaluator(expr, std::move(argument_names), language_options,
+                            algebrizer_options, type_factory)](
+          const absl::Span<const Value> args,
+          EvaluationContext& context) -> absl::StatusOr<Value> {
         GOOGLESQL_ASSIGN_OR_RETURN(EvaluatorState state, evaluator_state);
         // Create a local EvaluationContext for evaluating the function
         // body, it is important that the local context uses the same
@@ -1165,7 +1128,7 @@ absl::StatusOr<std::unique_ptr<ValueExpr>> Algebrizer::AlgebrizeFunctionCall(
         function_call, std::move(arguments));
   }
 
-  if (function->Is<SQLFunction>() || function->Is<TemplatedSQLFunction>()) {
+  if (IsSqlDefined(function)) {
     return AlgebrizeSqlFunctionCallWithAlgebrizedArgs(function_call,
                                                       std::move(arguments));
   }
@@ -1653,6 +1616,11 @@ absl::StatusOr<std::unique_ptr<AggregateArg>> Algebrizer::AlgebrizeAggregateFn(
     }
   }
 
+  // TODO: Support lambda arguments to SQL UDAs.
+  if (aggregate_function->generic_argument_list_size() > 0) {
+    return absl::UnimplementedError(
+        "Aggregate function calls with lambda arguments are not supported");
+  }
   std::vector<std::unique_ptr<ValueExpr>> arguments;
   const ResolvedExpr* measure_expr = nullptr;
   for (int i = 0; i < aggregate_function->argument_list_size(); ++i) {
@@ -2037,119 +2005,42 @@ Algebrizer::CreateInputOpForMeasureCall(const MeasureType* measure_type) {
 }
 
 absl::StatusOr<std::unique_ptr<AggregateFunctionBody>>
-Algebrizer::CreateTemplatedUserDefinedAggregateFn(
+Algebrizer::CreateSqlUserDefinedAggregateFn(
     const ResolvedNonScalarFunctionCallBase* aggregate_function,
     std::vector<std::unique_ptr<ValueExpr>>& arguments,
     const AnonymizationOptions* anonymization_options) {
-  const TemplatedSQLFunction* templated_sql_function =
-      aggregate_function->function()->GetAs<TemplatedSQLFunction>();
   GOOGLESQL_RET_CHECK(aggregate_function->Is<ResolvedAggregateFunctionCall>());
   const ResolvedAggregateFunctionCall* aggregate_function_call =
       aggregate_function->GetAs<ResolvedAggregateFunctionCall>();
-  GOOGLESQL_RET_CHECK(aggregate_function_call->function_call_info()
-                ->Is<TemplatedSQLFunctionCall>());
-
-  const ResolvedExpr* function_expr =
-      aggregate_function_call->function_call_info()
-          ->GetAs<TemplatedSQLFunctionCall>()
-          ->expr();
+  GOOGLESQL_ASSIGN_OR_RETURN(std::optional<SqlFunctionBodyInfo> body_info,
+                   ExtractSqlFunctionBodyInfo(*aggregate_function_call));
+  GOOGLESQL_RET_CHECK(body_info.has_value());
+  const ResolvedExpr* function_expr = body_info->body_expr;
+  const auto* aggregate_expression_list = body_info->aggregate_expression_list;
+  GOOGLESQL_RET_CHECK(function_expr != nullptr);
+  GOOGLESQL_RET_CHECK(aggregate_expression_list != nullptr);
 
   std::vector<const ResolvedExpr*> aggregate_exprs;
   ResolvedColumnList aggregate_expr_columns;
   for (const std::unique_ptr<const ResolvedComputedColumnBase>& agg_expr :
-       aggregate_function_call->function_call_info()
-           ->GetAs<TemplatedSQLFunctionCall>()
-           ->aggregate_expression_list()) {
+       *aggregate_expression_list) {
     aggregate_exprs.push_back(agg_expr->expr());
     aggregate_expr_columns.push_back(agg_expr->column());
   }
 
-  GOOGLESQL_RET_CHECK_EQ(templated_sql_function->GetArgumentNames().size(),
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::vector<std::string> argument_names,
+      GetSqlFunctionArgumentNames(aggregate_function_call->function()));
+  GOOGLESQL_RET_CHECK_EQ(argument_names.size(),
                aggregate_function->signature().arguments().size());
   std::vector<UdaArgumentInfo> argument_infos;
-  for (int i = 0; i < templated_sql_function->GetArgumentNames().size(); ++i) {
+  for (int i = 0; i < argument_names.size(); ++i) {
     bool is_aggregate = !aggregate_function->signature()
                              .arguments()[i]
                              .options()
                              .is_not_aggregate();
     argument_infos.push_back(
-        {.argument_name = templated_sql_function->GetArgumentNames()[i],
-         .is_aggregate = is_aggregate,
-         .expr = is_aggregate ? nullptr : arguments[i].get()});
-  }
-
-  // Create a custom UDA evaluator
-  const FunctionSignature& signature = aggregate_function->signature();
-  const LanguageOptions& language_options = this->language_options_;
-  const AlgebrizerOptions& algebrizer_options = this->algebrizer_options_;
-  TypeFactory* type_factory = this->type_factory_;
-  AggregateFunctionEvaluatorFactory AggregateFn =
-      [signature, anonymization_options, function_expr, aggregate_exprs,
-       aggregate_expr_columns, argument_infos = std::move(argument_infos),
-       language_options, algebrizer_options,
-       type_factory](const FunctionSignature& sig)
-      -> absl::StatusOr<std::unique_ptr<AggregateFunctionEvaluator>> {
-    auto create_input_op_callback = [argument_infos](Algebrizer& algebrizer) {
-      return algebrizer.CreateInputOpForUdaCall(argument_infos);
-    };
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<RelationalOp> algebrized_uda,
-                     AlgebrizeUdaOrMeasureCall(
-                         anonymization_options, *function_expr, aggregate_exprs,
-                         aggregate_expr_columns, create_input_op_callback,
-                         language_options, algebrizer_options, type_factory));
-    return MakeUserDefinedAggregateFunctionEvaluator(std::move(algebrized_uda),
-                                                     std::move(argument_infos));
-  };
-
-  const std::string name = aggregate_function->function()->FullName(false);
-  return MakeUserDefinedAggregateFunction(
-      AggregateFn, aggregate_function->signature(), type_factory_, name,
-      /*ignores_null=*/false);
-}
-
-absl::StatusOr<std::unique_ptr<AggregateFunctionBody>>
-Algebrizer::CreateNonTemplatedUserDefinedAggregateFn(
-    const ResolvedNonScalarFunctionCallBase* aggregate_function,
-    std::vector<std::unique_ptr<ValueExpr>>& arguments,
-    const AnonymizationOptions* anonymization_options) {
-  const SQLFunction* sql_function =
-      aggregate_function->function()->GetAs<SQLFunction>();
-  std::vector<const ResolvedExpr*> aggregate_exprs;
-  ResolvedColumnList aggregate_expr_columns;
-
-  const ResolvedAggregateFunctionCall* aggregate_function_call =
-      aggregate_function->GetAs<ResolvedAggregateFunctionCall>();
-  const auto& agg_expr_list =
-      HasAttachedReResolvedBody(*aggregate_function_call)
-          ? aggregate_function_call->function_call_info()
-                ->GetAs<TemplatedSQLFunctionCall>()
-                ->aggregate_expression_list()
-          : *sql_function->aggregate_expression_list();
-
-  for (const std::unique_ptr<const ResolvedComputedColumnBase>& agg_expr :
-       agg_expr_list) {
-    aggregate_exprs.push_back(agg_expr->expr());
-    aggregate_expr_columns.push_back(agg_expr->column());
-  }
-
-  GOOGLESQL_RET_CHECK(aggregate_function->Is<ResolvedAggregateFunctionCall>());
-  const ResolvedExpr* function_expr =
-      HasAttachedReResolvedBody(*aggregate_function_call)
-          ? aggregate_function_call->function_call_info()
-                ->GetAs<TemplatedSQLFunctionCall>()
-                ->expr()
-          : sql_function->FunctionExpression();
-
-  GOOGLESQL_RET_CHECK_EQ(sql_function->GetArgumentNames().size(),
-               aggregate_function->signature().arguments().size());
-  std::vector<UdaArgumentInfo> argument_infos;
-  for (int i = 0; i < sql_function->GetArgumentNames().size(); ++i) {
-    bool is_aggregate = !aggregate_function->signature()
-                             .arguments()[i]
-                             .options()
-                             .is_not_aggregate();
-    argument_infos.push_back(
-        {.argument_name = sql_function->GetArgumentNames()[i],
+        {.argument_name = argument_names[i],
          .is_aggregate = is_aggregate,
          .expr = is_aggregate ? nullptr : arguments[i].get()});
   }
@@ -2193,13 +2084,9 @@ Algebrizer::CreateUserDefinedAggregateFn(
     return CreateCallbackUserDefinedAggregateFn(aggregate_function,
                                                 anonymization_options);
   }
-  if (aggregate_function->function()->Is<SQLFunction>()) {
-    return CreateNonTemplatedUserDefinedAggregateFn(
-        aggregate_function, arguments, anonymization_options);
-  }
-  if (aggregate_function->function()->Is<TemplatedSQLFunction>()) {
-    return CreateTemplatedUserDefinedAggregateFn(aggregate_function, arguments,
-                                                 anonymization_options);
+  if (IsSqlDefined(aggregate_function->function())) {
+    return CreateSqlUserDefinedAggregateFn(aggregate_function, arguments,
+                                           anonymization_options);
   }
   return ::googlesql_base::InvalidArgumentErrorBuilder()
          << "User-defined function "
@@ -5948,32 +5835,89 @@ absl::StatusOr<std::unique_ptr<RelationalOp>> Algebrizer::AlgebrizeAlignScan(
         column_to_variable_->AssignNewVariableToColumn(computed_col->column());
     const ResolvedEstimatorFunctionCall* estimator_function =
         computed_col->expr()->GetAs<ResolvedEstimatorFunctionCall>();
-
-    GOOGLESQL_ASSIGN_OR_RETURN(
-        std::unique_ptr<AggregateArg> aggregate_arg,
-        AlgebrizeAggregateFn(var, /*anonymization_options=*/std::nullopt,
-                             /*filter=*/nullptr, estimator_function,
-                             /*side_effects_variable=*/VariableId()));
-
-    GOOGLESQL_RET_CHECK(estimator_function->within_bounds() != nullptr);
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<WithinBoundExprArg> lower_bound,
-                     AlgebrizeWithinBoundExpr(
-                         estimator_function->within_bounds()->lower_bound()));
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<WithinBoundExprArg> upper_bound,
-                     AlgebrizeWithinBoundExpr(
-                         estimator_function->within_bounds()->upper_bound()));
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<WithinBoundsArg> within_bounds,
-                     WithinBoundsArg::Create(std::move(lower_bound),
-                                             std::move(upper_bound)));
-
-    estimators.push_back(std::make_unique<EstimatorArg>(
-        std::move(aggregate_arg), std::move(within_bounds)));
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<EstimatorArg> estimator_arg,
+                     AlgebrizeEstimatorFunctionCall(var, estimator_function));
+    estimators.push_back(std::move(estimator_arg));
   }
 
   return AlignOp::Create(std::move(input), timestamp_var, std::move(period),
                          std::move(origin), std::move(output_within),
                          std::move(partition_keys), aligned_timestamp_var,
                          std::move(estimators));
+}
+
+absl::StatusOr<std::unique_ptr<EstimatorArg>>
+Algebrizer::AlgebrizeEstimatorFunctionCall(
+    const VariableId& variable,
+    const ResolvedEstimatorFunctionCall* /*absl_nonnull*/ estimator_function_call) {
+  GOOGLESQL_RET_CHECK(estimator_function_call != nullptr);
+  GOOGLESQL_RET_CHECK(estimator_function_call->within_bounds() != nullptr);
+
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<WithinBoundExprArg> lower_bound,
+      AlgebrizeWithinBoundExpr(
+          estimator_function_call->within_bounds()->lower_bound()));
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<WithinBoundExprArg> upper_bound,
+      AlgebrizeWithinBoundExpr(
+          estimator_function_call->within_bounds()->upper_bound()));
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<WithinBoundsArg> within_bounds,
+      WithinBoundsArg::Create(std::move(lower_bound), std::move(upper_bound)));
+
+  const Function* estimator_function = estimator_function_call->function();
+  GOOGLESQL_RET_CHECK(estimator_function->IsGoogleSQLBuiltin());
+  GOOGLESQL_RET_CHECK(estimator_function->SupportsWithinClause());
+  GOOGLESQL_RET_CHECK_EQ(estimator_function_call->null_handling_modifier(),
+               ResolvedNonScalarFunctionCallBase::DEFAULT_NULL_HANDLING);
+
+  if (estimator_function->mode() == Function::AGGREGATE) {
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<AggregateArg> aggregate_arg,
+        AlgebrizeAggregateFn(variable, /*anonymization_options=*/std::nullopt,
+                             /*filter=*/nullptr, estimator_function_call,
+                             /*side_effects_variable=*/VariableId()));
+    return AggregateEstimatorArg::Create(std::move(aggregate_arg),
+                                         std::move(within_bounds),
+                                         estimator_function_call->error_mode());
+  }
+
+  std::vector<std::unique_ptr<ValueExpr>> arguments;
+  for (const std::unique_ptr<const ResolvedExpr>& resolved_argument :
+       estimator_function_call->argument_list()) {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ValueExpr> value_expr,
+                     AlgebrizeExpression(resolved_argument.get()));
+    arguments.push_back(std::move(value_expr));
+  }
+
+  std::unique_ptr<EstimatorFunctionBody> function;
+  std::vector<std::unique_ptr<ValueExpr>> non_const_arguments;
+  std::vector<std::unique_ptr<ValueExpr>> const_arguments;
+
+  const FunctionSignatureId function_id = static_cast<FunctionSignatureId>(
+      estimator_function_call->signature().context_id());
+  switch (function_id) {
+    case FN_FIRST_VALUE:
+      function = std::make_unique<FirstValueEstimatorFunction>(
+          estimator_function_call->type());
+      GOOGLESQL_RET_CHECK_EQ(1, arguments.size());
+      non_const_arguments.push_back(std::move(arguments[0]));
+      break;
+    case FN_LAST_VALUE:
+      function = std::make_unique<LastValueEstimatorFunction>(
+          estimator_function_call->type());
+      GOOGLESQL_RET_CHECK_EQ(1, arguments.size());
+      non_const_arguments.push_back(std::move(arguments[0]));
+      break;
+    default:
+      return absl::UnimplementedError(absl::StrCat(
+          "Function ", estimator_function->Name(), " is not yet implemented"));
+  }
+
+  return NonAggregateEstimatorArg::Create(
+      variable, std::move(function), std::move(within_bounds),
+      std::move(non_const_arguments), std::move(const_arguments),
+      estimator_function_call->error_mode());
 }
 
 absl::StatusOr<std::unique_ptr<RelationalOp>> Algebrizer::AlgebrizeAnalyticScan(

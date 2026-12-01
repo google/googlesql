@@ -472,6 +472,7 @@ SENTINEL_LB_TOKEN_END:
 // lexer.
 
 KW_WITH_STARTING_WITH_EXPRESSION:
+KW_AT_IN_AT_TIME_ZONE:
 KW_EXCEPT_IN_SET_OP:
 KW_FOR_BEFORE_LOCK_MODE:
 KW_FULL_IN_SET_OP:
@@ -7029,11 +7030,22 @@ table_subquery {ASTTableSubquery*}:
 ;
 
 table_clause_target {ASTNode*}:
-    path_expression
+    path_expression[table_name] at_version_clause[ver]?
+    {
+      if ($ver.has_value()) {
+        $$ = MakeNode<ASTPathExpressionWithVersion>(@$, $table_name, *$ver);
+      } else {
+        $$ = $table_name;
+      }
+    }
   | tvf as_alias[alias]? pivot_or_unpivot_clause[pivot]?
     {
       $$ = ExtendNodeRight($tvf, $alias, $pivot);
     }
+  // A STRING literal table reference, such as TABLE 'path/file.csv'
+  // (FEATURE_STRING_LITERAL_TABLE_REFERENCES). The analyzer checks the feature.
+  // See (broken link).
+  | string_literal
 ;
 
 table_clause_target_parenthesized {ASTNode*}:
@@ -7041,9 +7053,7 @@ table_clause_target_parenthesized {ASTNode*}:
   | parenthesized_query
 ;
 
-// TODO: b/568351814 - Accept a STRING literal as a TABLE clause target, e.g.
-// TABLE 'path', tvf(TABLE 'path') and
-// tvf(TABLE ('path' PARTITION BY x ORDER BY y)), and as a DESCRIBE target (see
+// TODO: b/568351814 - Accept a STRING literal as a DESCRIBE target (see
 // describe_info) in a follow-up CL. See
 // (broken link).
 // TODO: b/568351814 - Decide how STRING literal table references interact with
@@ -7291,7 +7301,7 @@ table_path_expression_base {ASTNode*}:
 ;
 
 table_path_expression {ASTTableExpression*}:
-    table_path_expression_base[path] hint? as_alias[alias]?
+    table_path_expression_base[path] hint? at_version_clause[ver]? as_alias[alias]?
     (with_offset[offset] as_alias[offset_alias]?)?
     pivot_or_unpivot_clause[pivot]? for_version_clause[time]?
     {
@@ -7299,14 +7309,29 @@ table_path_expression {ASTTableExpression*}:
         ExtendNodeRight(*$offset, $offset_alias);
       }
       if ($time.has_value() && $pivot.has_value()) {
+        absl::string_view version_type = "SYSTEM TIME";
+        switch ((*$time)->version_type()) {
+          case ASTForVersionClause::SYSTEM_TIME:
+            version_type = "SYSTEM TIME";
+            break;
+          case ASTForVersionClause::TIMESTAMP:
+            version_type = "TIMESTAMP";
+            break;
+          case ASTForVersionClause::VERSION:
+            version_type = "VERSION";
+            break;
+          case ASTForVersionClause::VERSION_TYPE_UNSPECIFIED:
+            break;
+        }
         return MakeSyntaxError(
             *@time,
             absl::StrCat("Syntax error: ",
                           (*$pivot)->Is<ASTPivotClause>() ? "PIVOT" : "UNPIVOT",
-                          " and FOR SYSTEM TIME AS OF may not be combined"));
+                          " and FOR ", version_type,
+                          " AS OF may not be combined"));
       }
-      $$ = MakeNode<ASTTablePathExpression>(@$, $path, $hint, $alias, $offset,
-                                            $time, $pivot);
+      $$ = MakeNode<ASTTablePathExpression>(@$, $path, $hint, $ver, $alias,
+                                            $offset, $time, $pivot);
     }
 ;
 
@@ -8526,10 +8551,26 @@ versioning_argument {ASTNamedArgument*}:
     }
 ;
 
-for_version_clause {ASTForVersionClause*}:
-    "FOR" ("SYSTEM" "TIME" | "SYSTEM_TIME") "AS" "OF" expression[time]
+for_version_clause_property {ASTForVersionClause::VersionType}:
+    ("SYSTEM_TIME" | "SYSTEM" "TIME")
     {
-      $$ = MakeNode<ASTForVersionClause>(@$, $time);
+      $$ = ASTForVersionClause::SYSTEM_TIME;
+    }
+  | "TIMESTAMP"
+    {
+      $$ = ASTForVersionClause::TIMESTAMP;
+    }
+  | "VERSION"
+    {
+      $$ = ASTForVersionClause::VERSION;
+    }
+;
+
+for_version_clause {ASTForVersionClause*}:
+    "FOR" for_version_clause_property[type] "AS" "OF" expression[version]
+    {
+      $$ = MakeNode<ASTForVersionClause>(@$, $version);
+      $$->set_version_type($type);
     }
 ;
 
@@ -10202,6 +10243,26 @@ unparenthesized_expression_higher_prec_than_and {ASTExpression*}:
       }
       $$ = unary_expression;
     }
+  | expression_higher_prec_than_and[lhs] is_operator[op] "ANY" %prec "IS"
+    {
+      // Only valid in the AT clause, where the resolver replaces it with TRUE
+      // and records its operand as a shifted dimension.
+      if (!language_options.LanguageFeatureEnabled(
+              FEATURE_MEASURE_CONTEXT_SHIFT)) {
+        return MakeSyntaxError(@op, "IS ANY is not supported");
+      }
+      if (!$lhs->IsAllowedInComparison()) {
+        return MakeSyntaxError(@op,
+                              "Syntax error: Expression to the left of IS "
+                              "must be parenthesized");
+      }
+      if ($op == NotKeywordPresence::kPresent) {
+        return MakeSyntaxError(@op, "Syntax error: IS NOT ANY is not supported");
+      }
+      auto* unary_expression = MakeNode<ASTUnaryExpression>(@$, $lhs);
+      unary_expression->set_op(ASTUnaryExpression::IS_ANY);
+      $$ = unary_expression;
+    }
   | expression_higher_prec_than_and is_operator null_literal %prec "IS"
     {
       // The Bison parser allows comparison expressions in the LHS, even
@@ -11182,7 +11243,7 @@ case_expression {ASTExpression*}:
 ;
 
 at_time_zone {ASTExpression*}:
-    "AT" "TIME" "ZONE" expression
+    KW_AT_IN_AT_TIME_ZONE "TIME" "ZONE" expression
     {
       $$ = $4;
     }
@@ -11258,7 +11319,7 @@ extract_expression {ASTExpression*}:
     {
       $$ = WithLocation($1, @$);
     }
-  | extract_expression_base[base] "AT" "TIME" "ZONE" expression ")"
+  | extract_expression_base[base] KW_AT_IN_AT_TIME_ZONE "TIME" "ZONE" expression ")"
     {
       $$ = ExtendNodeRight($base, @$.end(), $expression);
     }
@@ -11775,9 +11836,10 @@ window_specification {ASTNode*}:
 ;
 
 function_call_expression_with_clauses {ASTExpression*}:
-    function_call_expression[call] hint? over_clause?
+    function_call_expression[call] hint? context_shift_clause? over_clause?
     {
-      ASTExpression* current_expression = ExtendNodeRight($call, $hint);
+      ASTExpression* current_expression =
+          ExtendNodeRight($call, $hint, $context_shift_clause);
       if ($over_clause.has_value()) {
         current_expression = MakeNode<ASTAnalyticFunctionCall>(@$,
             current_expression, $over_clause);
@@ -11787,6 +11849,21 @@ function_call_expression_with_clauses {ASTExpression*}:
   | function_call_expression[call] within_clause[within]
     {
       $$ = MakeNode<ASTEstimatorFunctionCall>(@$, $call, $within);
+    }
+;
+
+context_shift_clause {ASTContextShiftClause*}:
+    "AT"[kw_at] "(" expression ")"
+    {
+      // TODO: b/585132358 - The `AT (...)` syntax is temporary and not yet
+      // approved, so gate it in the parser to avoid exposing the parser AST.
+      // Move this feature flag check to the resolver once finalized.
+      if (!language_options.LanguageFeatureEnabled(
+              FEATURE_MEASURE_CONTEXT_SHIFT)) {
+        return MakeSyntaxError(
+            @kw_at, "AT clause on function calls is not supported");
+      }
+      $$ = MakeNode<ASTContextShiftClause>(@$, $expression);
     }
 ;
 

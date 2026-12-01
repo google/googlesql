@@ -26,16 +26,21 @@
 #include "googlesql/public/evaluator_table_iterator.h"
 #include "googlesql/public/property_graph.h"
 #include "googlesql/public/strings.h"
+#include "googlesql/public/types/enum_type.h"
+#include "googlesql/public/types/proto_type.h"
+#include "googlesql/public/types/struct_type.h"
+#include "googlesql/public/types/type.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "google/protobuf/descriptor.h"
 #include "google/protobuf/io/tokenizer.h"
 #include "googlesql/base/map_util.h"
-#include "googlesql/base/source_location.h"
 #include "googlesql/base/ret_check.h"
 #include "googlesql/base/status_builder.h"
 
@@ -688,16 +693,14 @@ absl::Status Catalog::GetPropertyGraph(absl::string_view name,
                                        const PropertyGraph*& property_graph,
                                        const FindOptions& options) {
   property_graph = nullptr;
-  return absl::Status(absl::StatusCode::kUnimplemented,
-                      "GetPropertyGraph is not implemented yet.");
+  return absl::OkStatus();
 }
 
 absl::Status Catalog::GetPropertyGraphType(
     absl::string_view name, const PropertyGraphType*& property_graph_type,
     const FindOptions& options) {
   property_graph_type = nullptr;
-  return absl::Status(absl::StatusCode::kUnimplemented,
-                      "GetPropertyGraphType is not implemented yet.");
+  return absl::OkStatus();
 }
 
 absl::Status Catalog::GenericNotFoundError(
@@ -961,11 +964,19 @@ std::string Table::GetTableTypeName(ProductMode mode) const {
   return ret;
 }
 
-// Note: This has a different name rather than being an overload of
-// CreateEvaluatorTableIterator to avoid ambiguities for calls with {} or {0}.
 absl::StatusOr<std::unique_ptr<EvaluatorTableIterator>>
 Table::CreateEvaluatorTableIteratorFromColumns(
     absl::Span<const Column* const> column_list) const {
+  if (!HasColumnList()) {
+    // The default implementation below builds a list of column indexes and
+    // calls `CreateEvaluatorTableIterator`. This depends on Table APIs which
+    // require default ColumnListMode. Table implementations with non-default
+    // ColumnListMode will need to override this implementation.
+    return googlesql_base::UnimplementedErrorBuilder()
+           << "Table " << FullName()
+           << " does not support the API in evaluator.h";
+  }
+
   // Build a map from Column to its idx.
   absl::flat_hash_map<const Column*, int> column_to_idx_map;
   for (int idx = 0; idx < NumColumns(); ++idx) {

@@ -523,7 +523,8 @@ absl::Status AnalyzeType(const std::string& type_name,
 
 static absl::Status ExtractTableNamesFromStatementImpl(
     absl::string_view sql, const AnalyzerOptions& options,
-    TableNamesSet* table_names, TableNamesSet* tvf_names) {
+    TableNamesSet* table_names, TableNamesSet* tvf_names,
+    StringLiteralTableNamesSet* string_literal_table_names) {
   GOOGLESQL_RETURN_IF_ERROR(ValidateAnalyzerOptions(options));
   GOOGLESQL_VLOG(3) << "Extracting table names from statement:\n" << sql;
   std::unique_ptr<ParserOutput> parser_output;
@@ -532,7 +533,8 @@ static absl::Status ExtractTableNamesFromStatementImpl(
   GOOGLESQL_VLOG(5) << "Parsed AST:\n" << parser_output->statement()->DebugString();
 
   return table_name_resolver::FindTables(sql, *parser_output->statement(),
-                                         options, table_names, tvf_names);
+                                         options, table_names, tvf_names,
+                                         string_literal_table_names);
 }
 
 static absl::Status ExtractTableResolutionTimeFromStatementImpl(
@@ -561,12 +563,13 @@ static absl::Status ExtractTableResolutionTimeFromStatementImpl(
 absl::Status ExtractTableNamesFromStatement(
     absl::string_view sql, const AnalyzerOptions& options_in,
     TableNamesSet* /*absl_nonnull*/ table_names,
-    TableNamesSet* /*absl_nullable*/ tvf_names) {
+    TableNamesSet* /*absl_nullable*/ tvf_names,
+    StringLiteralTableNamesSet* /*absl_nullable*/ string_literal_table_names) {
   std::unique_ptr<AnalyzerOptions> copy;
   const AnalyzerOptions& options = GetOptionsWithArenas(&options_in, &copy);
 
-  const absl::Status status =
-      ExtractTableNamesFromStatementImpl(sql, options, table_names, tvf_names);
+  const absl::Status status = ExtractTableNamesFromStatementImpl(
+      sql, options, table_names, tvf_names, string_literal_table_names);
   return ConvertInternalErrorLocationAndAdjustErrorString(
       options.error_message_options(), sql, status);
 }
@@ -589,8 +592,8 @@ absl::Status ExtractTableResolutionTimeFromStatement(
 
 static absl::Status ExtractTableNamesFromNextStatementImpl(
     ParseResumeLocation* resume_location, const AnalyzerOptions& options,
-    TableNamesSet* table_names, bool* at_end_of_input,
-    TableNamesSet* tvf_names) {
+    TableNamesSet* table_names, bool* at_end_of_input, TableNamesSet* tvf_names,
+    StringLiteralTableNamesSet* string_literal_table_names) {
   GOOGLESQL_RETURN_IF_ERROR(ValidateAnalyzerOptions(options));
 
   GOOGLESQL_VLOG(2) << "Extracting table names from next statement at position "
@@ -601,20 +604,21 @@ static absl::Status ExtractTableNamesFromNextStatementImpl(
                                      at_end_of_input));
   GOOGLESQL_VLOG(5) << "Parsed AST:\n" << parser_output->statement()->DebugString();
 
-  return table_name_resolver::FindTables(resume_location->input(),
-                                         *parser_output->statement(), options,
-                                         table_names, tvf_names);
+  return table_name_resolver::FindTables(
+      resume_location->input(), *parser_output->statement(), options,
+      table_names, tvf_names, string_literal_table_names);
 }
 
 absl::Status ExtractTableNamesFromNextStatement(
     ParseResumeLocation* /*absl_nonnull*/ resume_location,
     const AnalyzerOptions& options_in, TableNamesSet* /*absl_nonnull*/ table_names,
-    bool* /*absl_nonnull*/ at_end_of_input,
-    TableNamesSet* /*absl_nullable*/ tvf_names) {
+    bool* /*absl_nonnull*/ at_end_of_input, TableNamesSet* /*absl_nullable*/ tvf_names,
+    StringLiteralTableNamesSet* /*absl_nullable*/ string_literal_table_names) {
   std::unique_ptr<AnalyzerOptions> copy;
   const AnalyzerOptions& options = GetOptionsWithArenas(&options_in, &copy);
   const absl::Status status = ExtractTableNamesFromNextStatementImpl(
-      resume_location, options, table_names, at_end_of_input, tvf_names);
+      resume_location, options, table_names, at_end_of_input, tvf_names,
+      string_literal_table_names);
   return ConvertInternalErrorLocationAndAdjustErrorString(
       options.error_message_options(), resume_location->input(), status);
 }
@@ -622,11 +626,13 @@ absl::Status ExtractTableNamesFromNextStatement(
 absl::Status ExtractTableNamesFromASTStatement(
     const ASTStatement& ast_statement, const AnalyzerOptions& options_in,
     absl::string_view sql, TableNamesSet* /*absl_nonnull*/ table_names,
-    TableNamesSet* /*absl_nullable*/ tvf_names) {
+    TableNamesSet* /*absl_nullable*/ tvf_names,
+    StringLiteralTableNamesSet* /*absl_nullable*/ string_literal_table_names) {
   std::unique_ptr<AnalyzerOptions> copy;
   const AnalyzerOptions& options = GetOptionsWithArenas(&options_in, &copy);
-  const absl::Status status = table_name_resolver::FindTables(
-      sql, ast_statement, options, table_names, tvf_names);
+  const absl::Status status =
+      table_name_resolver::FindTables(sql, ast_statement, options, table_names,
+                                      tvf_names, string_literal_table_names);
   return ConvertInternalErrorLocationAndAdjustErrorString(
       options.error_message_options(), sql, status);
 }
@@ -671,7 +677,8 @@ absl::Status ExtractTableResolutionTimeFromASTStatement(
 absl::Status ExtractTableNamesFromScript(
     absl::string_view sql, const AnalyzerOptions& options_in,
     TableNamesSet* /*absl_nonnull*/ table_names,
-    TableNamesSet* /*absl_nullable*/ tvf_names) {
+    TableNamesSet* /*absl_nullable*/ tvf_names,
+    StringLiteralTableNamesSet* /*absl_nullable*/ string_literal_table_names) {
   GOOGLESQL_RETURN_IF_ERROR(ValidateAnalyzerOptions(options_in));
   GOOGLESQL_VLOG(3) << "Extracting table names from script:\n" << sql;
   std::unique_ptr<AnalyzerOptions> copy;
@@ -686,7 +693,8 @@ absl::Status ExtractTableNamesFromScript(
   GOOGLESQL_VLOG(5) << "Parsed AST:\n" << parser_output->script()->DebugString();
 
   absl::Status status = table_name_resolver::FindTableNamesInScript(
-      sql, *(parser_output->script()), options, table_names, tvf_names);
+      sql, *(parser_output->script()), options, table_names, tvf_names,
+      string_literal_table_names);
   return ConvertInternalErrorLocationAndAdjustErrorString(
       options.error_message_options(), sql, status);
 }
@@ -694,11 +702,13 @@ absl::Status ExtractTableNamesFromScript(
 absl::Status ExtractTableNamesFromASTScript(
     const ASTScript& ast_script, const AnalyzerOptions& options_in,
     absl::string_view sql, TableNamesSet* /*absl_nonnull*/ table_names,
-    TableNamesSet* /*absl_nullable*/ tvf_names) {
+    TableNamesSet* /*absl_nullable*/ tvf_names,
+    StringLiteralTableNamesSet* /*absl_nullable*/ string_literal_table_names) {
   std::unique_ptr<AnalyzerOptions> copy;
   const AnalyzerOptions& options = GetOptionsWithArenas(&options_in, &copy);
   const absl::Status status = table_name_resolver::FindTableNamesInScript(
-      sql, ast_script, options, table_names, tvf_names);
+      sql, ast_script, options, table_names, tvf_names,
+      string_literal_table_names);
   return ConvertInternalErrorLocationAndAdjustErrorString(
       options.error_message_options(), sql, status);
 }

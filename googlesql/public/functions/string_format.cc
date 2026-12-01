@@ -58,6 +58,7 @@
 #include "absl/types/span.h"
 #include "googlesql/base/status_builder.h"
 #include "unicode/utf8.h"
+#include "unicode/utypes.h"
 #include "google/protobuf/descriptor.h"
 #include "google/protobuf/dynamic_message.h"
 #include "google/protobuf/message.h"
@@ -110,6 +111,22 @@ static absl::Status ValidatePrecisionValue(int64_t precision, char specifier) {
   return absl::OkStatus();
 }
 
+namespace {
+
+bool ContainsVariantType(const Type* type) {
+  if (type->IsVariant()) {
+    return true;
+  }
+  for (const Type* component_type : type->ComponentTypes()) {
+    if (ContainsVariantType(component_type)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
 bool StringFormatEvaluator::ValueAsString(const Value& value,
                                           int64_t var_index) {
   if (value.is_null()) {
@@ -130,6 +147,7 @@ bool StringFormatEvaluator::ValueAsString(const Value& value,
     case TYPE_DATETIME:
     case TYPE_INTERVAL:
     case TYPE_RANGE:
+    case TYPE_UUID:
       cord_buffer_.Append(value.DebugString());
       break;
     case TYPE_ARRAY: {
@@ -862,6 +880,7 @@ FormatPart::SetterFn StringFormatEvaluator::MakeValueAsStringSetter(
     case TYPE_NUMERIC:
     case TYPE_JSON:
     case TYPE_RANGE:
+    case TYPE_UUID:
     case TYPE_DECLARATIVE:
       return &StringFormatEvaluator::ValueAsStringSetter;
     default:
@@ -878,6 +897,12 @@ FormatPart::SetterFn StringFormatEvaluator::MakeValueAsStringSetter(
 FormatPart::SetterFn StringFormatEvaluator::MakeValueLiteralSetter(
     int64_t index) {
   const Type* t = arg_types_[index];
+  if (ContainsVariantType(t)) {
+    status_.Update(absl::UnimplementedError(absl::StrCat(
+        "Unsupported type for argument ", index + 2,
+        " to FORMAT: ", types::VariantType()->ShortTypeName(product_mode_))));
+    return &StringFormatEvaluator::NoopSetter;
+  }
   switch (t->kind()) {
     case TYPE_INT32:
     case TYPE_UINT32:
@@ -901,6 +926,7 @@ FormatPart::SetterFn StringFormatEvaluator::MakeValueLiteralSetter(
     case TYPE_NUMERIC:
     case TYPE_JSON:
     case TYPE_RANGE:
+    case TYPE_UUID:
     case TYPE_DECLARATIVE:
       return &StringFormatEvaluator::ValueLiteralSetter;
 

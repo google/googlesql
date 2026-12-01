@@ -1779,6 +1779,8 @@ void InsertCreatedFunction(NameToFunctionMap* functions,
     }
 
     std::vector<FunctionSignature> new_signatures;
+    new_signatures.reserve(function->signatures().size() -
+                           signatures_to_remove.size());
     for (int idx = 0; idx < function->signatures().size(); ++idx) {
       const FunctionSignature& signature = function->signatures()[idx];
       if (!signatures_to_remove.contains(idx)) {
@@ -1804,19 +1806,19 @@ static absl::StatusOr<bool> InsertFunctionImpl(
   if (FunctionIsDisabled(options, function_options)) {
     return false;
   }
-  std::vector<FunctionSignature> signatures;
-  signatures.reserve(signature_list.size());
+  // Count enabled signatures before reserving so disabled signatures do not
+  // allocate or retain unused capacity in the resulting Function.
+  auto num_enabled = signature_list.size();
   for (const auto& signature : signature_list) {
     if (FunctionSignatureIsDisabled(options, signature)) {
-      continue;
+      --num_enabled;
     }
-    signatures.emplace_back(ToFunctionSignature(signature));
   }
   if (signature_list.size() != 0) {
     // When a function has signatures but none of them are enabled via options,
     // then we do not insert the function into the map (it is as if the function
     // does not exist).
-    if (signatures.empty()) {
+    if (num_enabled == 0) {
       return false;
     }
   } else if (!options.include_function_ids.empty()) {
@@ -1829,6 +1831,14 @@ static absl::StatusOr<bool> InsertFunctionImpl(
     // Note, however, that we do not insert the function into the map if the
     // <include_function_ids> list is present.
     return false;
+  }
+
+  std::vector<FunctionSignature> signatures;
+  signatures.reserve(num_enabled);
+  for (const auto& signature : signature_list) {
+    if (!FunctionSignatureIsDisabled(options, signature)) {
+      signatures.emplace_back(ToFunctionSignature(signature));
+    }
   }
 
   GOOGLESQL_RETURN_IF_ERROR(InsertCheckedFunction(
@@ -2003,20 +2013,28 @@ static absl::StatusOr<bool> InsertTableValuedFunctionImpl(
   if (TableValuedFunctionIsDisabled(options, table_valued_function_options)) {
     return false;
   }
-  std::vector<FunctionSignature> enabled_signatures;
-  enabled_signatures.reserve(signatures.size());
+  // Count enabled signatures before reserving so disabled signatures do not
+  // retain unused capacity in the resulting TableValuedFunction.
+  auto num_enabled = signatures.size();
   for (const auto& signature : signatures) {
     if (FunctionSignatureIsDisabled(options, signature)) {
-      continue;
+      --num_enabled;
     }
-    enabled_signatures.emplace_back(ToFunctionSignature(signature));
   }
 
   // When TVF doesn't have signatures or none of signatures are enabled via
   // options, then we do not insert the TVF into the map (it is as if the TVF
   // does not exist).
-  if (enabled_signatures.empty()) {
+  if (num_enabled == 0) {
     return false;
+  }
+
+  std::vector<FunctionSignature> enabled_signatures;
+  enabled_signatures.reserve(num_enabled);
+  for (const auto& signature : signatures) {
+    if (!FunctionSignatureIsDisabled(options, signature)) {
+      enabled_signatures.emplace_back(ToFunctionSignature(signature));
+    }
   }
 
   auto tvf = std::make_unique<TableValuedFunction>(

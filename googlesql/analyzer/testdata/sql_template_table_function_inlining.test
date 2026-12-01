@@ -261,10 +261,10 @@ QueryStmt
                 |   +-with_query_name="$inlined_UnaryAbTableArgWithScalarArgsTempl_scalar_args"
                 |   +-with_subquery=
                 |     +-ProjectScan
-                |       +-column_list=$inlined_UnaryAbTableArgWithScalarArgsTempl.[x#9, y#10]
+                |       +-column_list=$inlined_UnaryAbTableArgWithScalarArgsTempl.[x#8, y#9]
                 |       +-expr_list=
-                |       | +-x#9 := Literal(type=INT64, value=1)
-                |       | +-y#10 := Literal(type=STRING, value="b")
+                |       | +-x#8 := Literal(type=INT64, value=1)
+                |       | +-y#9 := Literal(type=STRING, value="b")
                 |       +-input_scan=
                 |         +-SingleRowScan
                 +-query=
@@ -284,9 +284,9 @@ QueryStmt
                             |   +-subquery_type=SCALAR
                             |   +-subquery=
                             |     +-ProjectScan
-                            |       +-column_list=[$inlined_UnaryAbTableArgWithScalarArgsTempl.x#11]
+                            |       +-column_list=[$inlined_UnaryAbTableArgWithScalarArgsTempl.x#10]
                             |       +-input_scan=
-                            |         +-WithRefScan(column_list=$inlined_UnaryAbTableArgWithScalarArgsTempl.[x#11, y#12], with_query_name="$inlined_UnaryAbTableArgWithScalarArgsTempl_scalar_args")
+                            |         +-WithRefScan(column_list=$inlined_UnaryAbTableArgWithScalarArgsTempl.[x#10, y#11], with_query_name="$inlined_UnaryAbTableArgWithScalarArgsTempl_scalar_args")
                             +-FunctionCall(GoogleSQL:$equal(STRING, STRING) -> BOOL)
                               +-ColumnRef(type=STRING, column=CallsUnaryAbTableArgWithScalarArgsTempl.b#2)
                               +-SubqueryExpr
@@ -294,9 +294,9 @@ QueryStmt
                                 +-subquery_type=SCALAR
                                 +-subquery=
                                   +-ProjectScan
-                                    +-column_list=[$inlined_UnaryAbTableArgWithScalarArgsTempl.y#14]
+                                    +-column_list=[$inlined_UnaryAbTableArgWithScalarArgsTempl.y#13]
                                     +-input_scan=
-                                      +-WithRefScan(column_list=$inlined_UnaryAbTableArgWithScalarArgsTempl.[x#13, y#14], with_query_name="$inlined_UnaryAbTableArgWithScalarArgsTempl_scalar_args")
+                                      +-WithRefScan(column_list=$inlined_UnaryAbTableArgWithScalarArgsTempl.[x#12, y#13], with_query_name="$inlined_UnaryAbTableArgWithScalarArgsTempl_scalar_args")
 ==
 
 [no_run_sqlbuilder]

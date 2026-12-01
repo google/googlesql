@@ -121,7 +121,7 @@ message LanguageFeatureOptions {
 //
 // It's deprecated to use an enum ID which corresponds to a version. All new
 // enum names should use the next available ID starting from 0.
-// Next ID: 199
+// Next ID: 202
 enum LanguageFeature {
   reserved 3 to 4, 36 to 39, 44 to 46, 48, 54, 55, 74, 99, 107, 108, 110, 124,
       132, 134, 140, 163, 169, 13003, 13046, 14001, 14012, 14022, 14024, 14040,
@@ -1011,6 +1011,10 @@ enum LanguageFeature {
   // Enables the ARRAY_REDUCE function. See (broken link) for
   // details.
   FEATURE_ARRAY_REDUCE = 197 [(language_feature_options).in_development = true];
+
+  // Enables ARRAY_SORT function.
+  // (broken link)
+  FEATURE_ARRAY_SORT = 200 [(language_feature_options).in_development = true];
 
   // -> Add more cross-version features here.
   // -> DO NOT add more versioned features into versions that are frozen.
@@ -2334,6 +2338,7 @@ enum LanguageFeature {
 
   // Allows constant STRING literals as table references, such as:
   //   SELECT * FROM '/path/to/data/*.csv'
+  //   TABLE '/path/to/data/*.csv'
   // Catalog::FindTableFromString resolves the literal.
   // TODO: b/568351814 - Before this leaves in_development, make the Resolved
   // AST deserializer use ResolvedTableScan.name_string, so it doesn't look the
@@ -2341,6 +2346,22 @@ enum LanguageFeature {
   // See (broken link).
   FEATURE_STRING_LITERAL_TABLE_REFERENCES = 198
       [(language_feature_options).in_development = true];
+
+  // Enables support for per-column USING clauses in INSERT OR UPDATE
+  // statements.
+  FEATURE_INSERT_OR_UPDATE_USING = 199 [
+    (language_feature_options).language_version = VERSION_1_5,
+    (language_feature_options).in_development = true
+  ];
+
+  // Enables context-shifting syntax `AT (<expr>)` and `IS ANY` on aggregate
+  // function calls (e.g. `AGG(m) AT (shifted.year = year - 1)` or
+  // `AGG(m) AT (shifted.region IS ANY)`).
+  // See (broken link).
+  FEATURE_MEASURE_CONTEXT_SHIFT = 201 [
+    (language_feature_options).language_version = VERSION_1_5,
+    (language_feature_options).in_development = true
+  ];
 
   // User code that switches on this enum must have a default case so
   // builds won't break if new enums get added.
@@ -2414,15 +2435,23 @@ enum ResolvedASTRewrite {
   // Functions that are added to the Catalog that are subtypes of
   // SQLFunctionBase will be inlined. That removes the ResolvedFunctionCall and
   // replaces it with an expression that evaluates the function body.
-  // Currently, not all shapes of functions and function calls are supported:
-  // * Argument references inside WITH subqueries will result in an
-  //   kUnimplemented error.
-  //   TODO Fix this case before removing in_development
-  // * Correlated subqueries cannot be used as arguments to TABLE parameters.
-  //   TODO Fix this case before removing in_development
-  // * TVFs with SQL bodies that reference a relational arg but does not access
-  //   its columns currently produces an invalid AST post rewrite.
-  //   TODO: b/404355265 Fix this case before removing in_development
+  //
+  // Currently, not all shapes of functions and function calls are supported.
+  //
+  // The implementation has some outstanding bugs, which should be fixed or
+  // evaluated/documented before removing in_development=true, including:
+  // * TODO: Argument references inside WITH subqueries will result
+  //   in a kUnimplemented error.
+  // * TODO: Correlated subqueries cannot be used as arguments to
+  //   TABLE parameters.
+  // * TODO: TVFs with SQL bodies that reference a relational arg
+  //   but does not access its columns currently produces an invalid AST post
+  //   rewrite.
+  // * TODO: CTEs created by the rewriter have a fixed name based
+  //   on the function argument name, which can violate CTE name uniqueness,
+  //   leading to invalid Resolved ASTs and potential wrong results.
+  // * TODO: Type annotations are not propagated for remapped
+  //   scalar arguments.
   REWRITE_INLINE_SQL_TVFS = 11 [
     (rewrite_options).default_enabled = false,
     (rewrite_options).in_development = true
@@ -2631,6 +2660,7 @@ enum ResolvedASTRewrite {
     (rewrite_options).default_enabled = true,
     (rewrite_options).in_development = true
   ];
+
   // These are not real rewriters. They are just for unit testing.
   REWRITE_TEST_DEFAULT_DISABLED = 999991
       [(rewrite_options).default_enabled = false];

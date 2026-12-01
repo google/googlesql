@@ -68,6 +68,7 @@ import com.google.googlesql.TableValuedFunction;
 import com.google.googlesql.TableValuedFunctionRefProto;
 import com.google.googlesql.Type;
 import com.google.googlesql.TypeFactory;
+import com.google.googlesql.TypeModifiers;
 import com.google.googlesql.TypeParameters;
 import com.google.googlesql.Value;
 import com.google.googlesql.ValueWithTypeProto;

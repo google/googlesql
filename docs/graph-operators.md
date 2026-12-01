@@ -46,6 +46,12 @@ including the following GQL-specific operators:
 </tr>
 
 <tr>
+  <td><a href="#element_definition_name_is_predicate"><code>ELEMENT_DEFINITION_NAME_IS</code> predicate</a>
+</td>
+  <td>In a graph, checks if an element corresponds to a specified element table definition.</td>
+</tr>
+
+<tr>
   <td><a href="#is_destination_predicate"><code>IS DESTINATION</code> predicate</a>
 </td>
   <td>In a graph, checks to see if a node is or isn't the destination of an edge.</td>
@@ -238,6 +244,7 @@ GoogleSQL supports the following logical operators in
 GoogleSQL supports the following graph-specific predicates in
 graph expressions. A predicate can produce `TRUE`, `FALSE`, or `NULL`.
 
++ [`ELEMENT_DEFINITION_NAME_IS` predicate][element-definition-name-is-predicate]
 + [`PROPERTY_EXISTS` predicate][property-exists-predicate]
 +   [`IS SOURCE` predicate][is-source-predicate]
 +   [`IS DESTINATION` predicate][is-destination-predicate]
@@ -245,6 +252,8 @@ graph expressions. A predicate can produce `TRUE`, `FALSE`, or `NULL`.
 +   [`SAME` predicate][same-predicate]
 
 [all-different-predicate]: #all_different_predicate
+
+[element-definition-name-is-predicate]: #element_definition_name_is_predicate
 
 [property-exists-predicate]: #property_exists_predicate
 
@@ -255,6 +264,44 @@ graph expressions. A predicate can produce `TRUE`, `FALSE`, or `NULL`.
 [is-labeled-predicate]: #is_labeled_predicate
 
 [same-predicate]: #same_predicate
+
+## `ELEMENT_DEFINITION_NAME_IS` predicate 
+<a id="element_definition_name_is_predicate"></a>
+
+```googlesql
+ELEMENT_DEFINITION_NAME_IS(element, element_table_name)
+```
+
+**Description**
+
+In a graph, checks if an element corresponds to a specified element table
+definition. Can produce `TRUE`, `FALSE`, or `NULL`. Returns `NULL` if `element`
+is `NULL`.
+
+Arguments:
+
++ `element`: The graph pattern variable or `GRAPH_ELEMENT` expression for a
+  node or edge element.
++ `element_table_name`: An identifier that specifies an element table
+  definition in the graph. If `element_table_name` doesn't exist in the graph,
+  or if its kind (node or edge) doesn't match `element`, an error is produced.
+  `element_table_name` is resolved in a case-insensitive manner.
+
+**Example**
+
+```googlesql
+GRAPH FinGraph
+MATCH (n:Person|Account WHERE ELEMENT_DEFINITION_NAME_IS(n, Person))
+RETURN n.name
+
+/*------+
+ | name |
+ +------+
+ | Alex |
+ | Dana |
+ | Lee  |
+ +------*/
+```
 
 ## `IS DESTINATION` predicate 
 <a id="is_destination_predicate"></a>

@@ -1662,3 +1662,127 @@ ARRAY<STRUCT<
    true,
    2020-01-01 00:01:00+00
  }]
+==
+
+[name=align_first_value_and_last_value_estimators]
+[required_features=ALIGN_OPERATOR,INTERVAL_TYPE,ANALYTIC_FUNCTIONS]
+SELECT * FROM TimeseriesData ALIGN (
+  TIMESTAMP ts
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  PARTITION BY borg_job
+  METRICS
+    FIRST_VALUE(requests) WITHIN (1 PERIOD PRECEDING) AS first_req,
+    LAST_VALUE(requests) WITHIN (1 PERIOD PRECEDING) AS last_req,
+    FIRST_VALUE(gcu) WITHIN (UNBOUNDED PRECEDING) AS first_gcu_unbounded,
+    LAST_VALUE(gcu) WITHIN (UNBOUNDED PRECEDING) AS last_gcu_unbounded,
+    FIRST_VALUE(TIMESTAMP_DIFF(aligned_timestamp, timestamp, SECOND)) WITHIN (1 PERIOD PRECEDING) AS first_diff_sec,
+    LAST_VALUE(TIMESTAMP_DIFF(aligned_timestamp, timestamp, SECOND)) WITHIN (1 PERIOD PRECEDING) AS last_diff_sec
+);
+--
+ARRAY<STRUCT<
+        borg_job STRING,
+        first_req INT64,
+        last_req INT64,
+        first_gcu_unbounded DOUBLE,
+        last_gcu_unbounded DOUBLE,
+        first_diff_sec INT64,
+        last_diff_sec INT64,
+        ts TIMESTAMP
+      >>
+[unknown order:{
+                 "job_A",
+                 1000,
+                 1000,
+                 1,
+                 8,
+                 30,
+                 30,
+                 2020-01-01 00:02:00+00
+               },
+               {
+                 "job_B",
+                 100000,
+                 100000,
+                 10,
+                 20,
+                 20,
+                 20,
+                 2020-01-01 00:03:00+00
+               },
+               {
+                 "job_A",
+                 1,
+                 100,
+                 1,
+                 4,
+                 40,
+                 0,
+                 2020-01-01 00:01:00+00
+               },
+               {
+                 "job_B",
+                 10000,
+                 10000,
+                 10,
+                 10,
+                 0,
+                 0,
+                 2020-01-01 00:02:00+00
+               }]
+==
+
+# FIRST_VALUE and LAST_VALUE respect NULL values at the first/last position in
+# the window, and return NULL when the window is empty.
+[name=align_first_value_and_last_value_with_nulls]
+[required_features=ALIGN_OPERATOR,INTERVAL_TYPE,ANALYTIC_FUNCTIONS]
+WITH TimeseriesWithNulls AS (
+  SELECT TIMESTAMP '2020-01-01 00:00:30+00' AS ts, 10 AS val, 'job_A' AS borg_job
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:01:50+00' AS ts, NULL AS val, 'job_A' AS borg_job
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:00:10+00' AS ts, NULL AS val, 'job_A' AS borg_job
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:01:10+00' AS ts, 30 AS val, 'job_A' AS borg_job
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:00:50+00' AS ts, 20 AS val, 'job_A' AS borg_job
+)
+SELECT * FROM TimeseriesWithNulls ALIGN (
+  TIMESTAMP ts
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  PARTITION BY borg_job
+  METRICS
+    FIRST_VALUE(val) WITHIN (1 PERIOD PRECEDING) AS first_val,
+    LAST_VALUE(val) WITHIN (1 PERIOD PRECEDING) AS last_val,
+    COUNT(*) WITHIN (2 PERIOD PRECEDING) AS count_two_period
+);
+--
+ARRAY<STRUCT<
+        borg_job STRING,
+        first_val INT64,
+        last_val INT64,
+        count_two_period INT64,
+        ts TIMESTAMP
+      >>
+[unknown order:{
+                 "job_A",
+                 30,
+                 NULL,
+                 5,
+                 2020-01-01 00:02:00+00
+               },
+               {
+                 "job_A",
+                 NULL,
+                 20,
+                 3,
+                 2020-01-01 00:01:00+00
+               },
+               {
+                 "job_A",
+                 NULL,
+                 NULL,
+                 2,
+                 2020-01-01 00:03:00+00
+               }]

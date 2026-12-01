@@ -334,11 +334,24 @@ class ScriptExecutorImpl : public ScriptExecutor {
   // new StackFrame to execute the procedure.
   absl::Status ExecuteCallStatement();
 
-  // Loads parameters specified in an EXECUTE IMMEDIATE USING clause
+  // Loads parameters specified in an EXECUTE IMMEDIATE USING clause. The size
+  // of each parameter is added to <variable_sizes_map>; positional parameters
+  // are tracked under names allocated from <id_string_pool>.
   absl::StatusOr<
       std::optional<std::variant<ParameterValueList, ParameterValueMap>>>
   EvaluateDynamicParams(const ASTExecuteUsingClause* using_clause,
+                        IdStringPool* id_string_pool,
                         VariableSizesMap* variable_sizes_map);
+
+  // Adds the sizes of the EXECUTE IMMEDIATE USING parameters in <parameters>
+  // to <variable_sizes>, tracked under the same names as in
+  // EvaluateDynamicParams(). Used to restore a dynamic SQL stack frame in
+  // SetState().
+  absl::Status AddParameterSizes(
+      const ASTNode* node,
+      const std::optional<std::variant<ParameterValueList, ParameterValueMap>>&
+          parameters,
+      IdStringPool* id_string_pool, VariableSizesMap* variable_sizes);
 
   // Completes execution of an EXECUTE IMMEDIATE statement containing an INTO
   // clause. This should only be called once a dynamic SQL stack frame has been

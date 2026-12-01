@@ -285,6 +285,15 @@ absl::StatusOr<bool> EnumType::IsSupported(
         FEATURE_BIT_CAST_BYTES_FUNCTIONS);
   }
 
+  GOOGLESQL_ASSIGN_OR_RETURN(const EnumType* sort_order_enum_type,
+                   types::SortOrderEnumType());
+  GOOGLESQL_ASSIGN_OR_RETURN(const EnumType* null_order_enum_type,
+                   types::NullOrderEnumType());
+  if (is_opaque_ &&
+      (Equivalent(sort_order_enum_type) || Equivalent(null_order_enum_type))) {
+    return language_options.LanguageFeatureEnabled(FEATURE_ARRAY_SORT);
+  }
+
   if (Equivalent(types::RangeSessionizeModeEnumType())) {
     return language_options.LanguageFeatureEnabled(FEATURE_RANGE_TYPE);
   }

@@ -360,6 +360,20 @@ class StrictJSONPathToken {
     return std::get_if<std::string>(&token_);
   }
 
+  // Same as MaybeGetObjectKey(), except escaped double quotes (`\"`) are
+  // unescaped to `"` (matching ParseJsonPath / JSON_QUERY).
+  // TODO: b/587655605 - Unify with MaybeGetObjectKey() once
+  // StrictJSONPathIterator::Create unescapes quoted keys directly.
+  std::optional<std::string> MaybeGetUnescapedObjectKey() const {
+    const std::string* key = MaybeGetObjectKey();
+    if (key == nullptr) {
+      return std::nullopt;
+    }
+    std::string unescaped_key = *key;
+    RemoveBackSlashFollowedByChar(&unescaped_key, '"');
+    return unescaped_key;
+  }
+
   const int64_t* MaybeGetArrayIndex() const {
     return std::get_if<int64_t>(&token_);
   }

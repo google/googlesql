@@ -49,6 +49,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "googlesql/base/ret_check.h"
 #include "googlesql/base/status_builder.h"
 
@@ -56,7 +57,7 @@ namespace googlesql {
 
 namespace {
 
-class MeasureAggregateExtractor : public ResolvedASTDeepCopyVisitor {
+class MeasureAggregateExtractor : public ResolvedASTRewriteVisitor {
  public:
   static absl::StatusOr<std::unique_ptr<const ResolvedExpr>>
   ExtractTopLevelAggregates(
@@ -66,9 +67,10 @@ class MeasureAggregateExtractor : public ResolvedASTDeepCopyVisitor {
       ColumnFactory& column_factory) {
     GOOGLESQL_RET_CHECK(extracted_aggregates.empty());
     MeasureAggregateExtractor extractor(column_factory);
-    GOOGLESQL_RETURN_IF_ERROR(measure_expr->Accept(&extractor));
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedExpr> rewritten_expr,
+                     extractor.VisitAll<ResolvedExpr>(std::move(measure_expr)));
     extracted_aggregates = extractor.GetExtractedAggregates();
-    return extractor.ConsumeRootNode<ResolvedExpr>();
+    return rewritten_expr;
   }
 
   std::vector<std::unique_ptr<const ResolvedComputedColumnBase>>
@@ -77,58 +79,47 @@ class MeasureAggregateExtractor : public ResolvedASTDeepCopyVisitor {
   }
 
  protected:
-  absl::Status VisitResolvedSubqueryExpr(
-      const ResolvedSubqueryExpr* subquery) override {
-    // First, process the `in_expr` field. The `in_expr` may contain top-level
-    // aggregates, so we need to extract them.
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedExpr> rewritten_in_expr,
-                     ProcessNode(subquery->in_expr()));
-    // Other child nodes cannot contain top-level aggregates, so don't process
-    // them. Copy the subquery using the deep copy visitor, replace the
-    // `in_expr` and push it to the top of the stack.
-    GOOGLESQL_ASSIGN_OR_RETURN(
-        std::unique_ptr<const ResolvedSubqueryExpr> copied_subquery,
-        ResolvedASTDeepCopyVisitor::Copy(subquery));
-    auto subquery_builder = ToBuilder(std::move(copied_subquery));
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ResolvedSubqueryExpr> rewritten_subquery,
-                     std::move(subquery_builder)
-                         .set_in_expr(std::move(rewritten_in_expr))
-                         .BuildMutable());
-    PushNodeToStack(std::move(rewritten_subquery));
+  absl::Status EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list)
+      override {
+    ++correlation_scope_depth_;
     return absl::OkStatus();
   }
 
-  absl::Status VisitResolvedInlineLambda(
-      const ResolvedInlineLambda* lambda) override {
-    // A lambda cannot contain top-level aggregates, so we don't need to
-    // process it. Copy the lambda and push it to the top of the stack.
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedInlineLambda> lambda_copy,
-                     ResolvedASTDeepCopyVisitor::Copy(lambda));
-    auto lambda_builder = ToBuilder(std::move(lambda_copy));
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ResolvedInlineLambda> lambda_mutable,
-                     std::move(lambda_builder).BuildMutable());
-    PushNodeToStack(std::move(lambda_mutable));
+  absl::Status ExitCorrelationScope(
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
+      override {
+    GOOGLESQL_RET_CHECK_GT(correlation_scope_depth_, 0);
+    --correlation_scope_depth_;
     return absl::OkStatus();
   }
 
-  absl::Status VisitResolvedAggregateFunctionCall(
-      const ResolvedAggregateFunctionCall* agg) override {
-    // This is a top-level aggregate function call not nested within a subquery.
-    // Create a `ResolvedComputedColumn` for the aggregate function call and add
-    // it to `extracted_aggregates_`.
-    GOOGLESQL_ASSIGN_OR_RETURN(
-        std::unique_ptr<const ResolvedAggregateFunctionCall> agg_copy,
-        ResolvedASTDeepCopyVisitor::Copy(agg));
+  absl::Status PreVisitResolvedAggregateFunctionCall(
+      const ResolvedAggregateFunctionCall&) override {
+    ++aggregate_function_depth_;
+    return absl::OkStatus();
+  }
+
+  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+  PostVisitResolvedAggregateFunctionCall(
+      std::unique_ptr<const ResolvedAggregateFunctionCall> agg) override {
+    GOOGLESQL_RET_CHECK_GT(aggregate_function_depth_, 0);
+    --aggregate_function_depth_;
+    if (correlation_scope_depth_ > 0 || aggregate_function_depth_ > 0) {
+      return agg;
+    }
+    // This is a top-level aggregate function call not nested within a
+    // correlation scope or another aggregate function call. Create a
+    // `ResolvedComputedColumn` for the aggregate function call and add it to
+    // `extracted_aggregates_`.
     ResolvedColumn column = column_factory_.MakeCol(
         "$aggregate",
         absl::StrCat("constituent_aggregate_", ++columns_allocated_),
-        agg_copy->type());
+        agg->annotated_type());
     extracted_aggregates_.push_back(
-        MakeResolvedComputedColumn(column, std::move(agg_copy)));
+        MakeResolvedComputedColumn(column, std::move(agg)));
     // Then, return a `ResolvedColumnRef` to the resolved column.
-    PushNodeToStack(
-        MakeResolvedColumnRef(column.type(), column, /*is_correlated=*/false));
-    return absl::OkStatus();
+    return MakeResolvedColumnRef(column, /*is_correlated=*/false);
   }
 
  private:
@@ -139,12 +130,11 @@ class MeasureAggregateExtractor : public ResolvedASTDeepCopyVisitor {
       delete;
 
   int columns_allocated_ = 0;
-  absl::flat_hash_set<const ResolvedAggregateFunctionCall*>
-      seen_aggregate_function_calls_;
+  int correlation_scope_depth_ = 0;
+  int aggregate_function_depth_ = 0;
   ColumnFactory& column_factory_;
   std::vector<std::unique_ptr<const ResolvedComputedColumnBase>>
       extracted_aggregates_;
-  absl::flat_hash_set<const ResolvedSubqueryExpr*> seen_subquery_exprs_;
 };
 
 // Validates the measure expression. A measure expression is (typically) an

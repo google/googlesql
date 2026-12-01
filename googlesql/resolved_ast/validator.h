@@ -283,6 +283,9 @@ class Validator {
       const std::set<ResolvedColumn>* outer_visible_columns = nullptr,
       const ResolvedColumn* array_element_column = nullptr,
       const std::set<ResolvedColumn>& pipe_visible_parameters = {});
+  absl::Status ValidateResolvedInsertColumnUsingItem(
+      const ResolvedInsertColumnUsingItem* item,
+      const ResolvedColumn& target_column, const ResolvedColumn& input_column);
   absl::Status ValidateResolvedDeleteStmt(
       const ResolvedDeleteStmt* stmt,
       const std::set<ResolvedColumn>* outer_visible_columns = nullptr,

@@ -54,7 +54,6 @@ import com.google.googlesql.GoogleSQLType.ProtoTypeProto;
 import com.google.googlesql.GoogleSQLType.TypeProto;
 import com.google.googlesql.GoogleSQLTypeModifiers.TypeModifiersProto;
 import com.google.googlesql.GoogleSQLTypeParameters.TypeParametersProto;
-import com.google.googlesql.GoogleSQLCollation.CollationProto;
 import com.google.googlesql.GraphElementLabel;
 import com.google.googlesql.GraphElementLabelRefProto;
 import com.google.googlesql.GraphElementTable;
@@ -79,6 +78,7 @@ import com.google.googlesql.TableValuedFunctionRefProto;
 import com.google.googlesql.TVFSignature;
 import com.google.googlesql.Type;
 import com.google.googlesql.TypeAnnotationProto.FieldFormat;
+import com.google.googlesql.TypeModifiers;
 import com.google.googlesql.TypeParameters;
 import com.google.googlesql.Value;
 import com.google.googlesql.ValueWithTypeProto;
@@ -161,96 +161,6 @@ final class ResolvedCollation {
   }
 }
 
-/**
- * This is a dummy implementation of TypeModifiers and currently only support
- * type_parameters.
- * TODO: implement TypeModifiers in
- *   package com.google.googlesql
- */
-final class TypeModifiers{
-  private TypeParameters type_parameters;
-  private CollationProto collation;
-
-  public TypeModifiers() {
-    type_parameters = new TypeParameters();
-    collation = CollationProto.getDefaultInstance();
-  }
-
-  public TypeModifiers(TypeParameters type_parameters, CollationProto collation) {
-    this.type_parameters = Preconditions.checkNotNull(type_parameters);
-    this.collation = Preconditions.checkNotNull(collation);
-  }
-
-  private static boolean isCollationEmpty(CollationProto proto) {
-    if (proto.hasCollationName() && !proto.getCollationName().isEmpty()) {
-      return false;
-    }
-    for (CollationProto child : proto.getChildListList()) {
-      if (!isCollationEmpty(child)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  private static String collationDebugString(CollationProto proto) {
-    if (proto.getChildListCount() == 0) {
-      String name = proto.getCollationName();
-      return name.isEmpty() ? "_" : name;
-    } else {
-      StringBuilder sb = new StringBuilder();
-      sb.append(proto.getCollationName()).append("[");
-      for (int i = 0; i < proto.getChildListCount(); i++) {
-        if (i > 0) {
-          sb.append(",");
-        }
-        sb.append(collationDebugString(proto.getChildList(i)));
-      }
-      sb.append("]");
-      return sb.toString();
-    }
-  }
-
-  public boolean isEmpty() {
-    return type_parameters.isEmpty() && isCollationEmpty(collation);
-  }
-
-  public TypeModifiersProto serialize() {
-    TypeModifiersProto.Builder builder = TypeModifiersProto.newBuilder();
-    builder.setTypeParameters(this.type_parameters.serialize());
-    builder.setCollation(this.collation);
-    return builder.build();
-  }
-
-  public static TypeModifiers deserialize(TypeModifiersProto proto) {
-    TypeParameters typeParameters = new TypeParameters();
-    CollationProto collation = CollationProto.getDefaultInstance();
-    if (proto.hasTypeParameters()) {
-      typeParameters = TypeParameters.deserialize(proto.getTypeParameters());
-    }
-    if (proto.hasCollation()) {
-      collation = proto.getCollation();
-    }
-    return new TypeModifiers(typeParameters, collation);
-  }
-
-  public String debugString() {
-    if (isEmpty()) {
-      return "null";
-    }
-    StringBuilder sb = new StringBuilder();
-    if (!type_parameters.isEmpty()) {
-      sb.append("type_parameters:").append(this.type_parameters.debugString());
-    }
-    if (!isCollationEmpty(this.collation)) {
-      if (sb.length() > 0) {
-        sb.append(", ");
-      }
-      sb.append("collation:").append(collationDebugString(this.collation));
-    }
-    return sb.toString();
-  }
-}
 
 /**
  * This class is a container for all subclasses of {@link ResolvedNode}.

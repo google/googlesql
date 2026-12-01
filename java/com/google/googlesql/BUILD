@@ -48,6 +48,7 @@ TYPES_SRCS = [
     "Type.java",
     "TypeFactory.java",
     "TypeParameters.java",
+    "TypeModifiers.java",
     "TVFRelation.java",
     "Value.java",
     "SimpleValue.java",
@@ -61,6 +62,7 @@ TYPES_SRCS = [
 BUILTIN_PROTO_DEPS = [
     "//googlesql/proto:anon_output_with_report_java_proto",
     "//googlesql/public/functions:array_find_mode_java_proto",
+    "//googlesql/public/functions:array_sort_enums_java_proto",
     "//googlesql/public/functions:array_zip_mode_java_proto",
     "//googlesql/public/functions:rank_type_java_proto",
     "//googlesql/public/functions:bitwise_agg_mode_java_proto",
@@ -112,8 +114,10 @@ java_library(
     ],
     deps = BUILTIN_PROTO_DEPS + [
         "//googlesql/public:annotation_java_proto",
+        "//googlesql/public:collation_java_proto",
         "//googlesql/public:options_java_proto",
         "//googlesql/public:simple_value_java_proto",
+        "//googlesql/public:type_modifiers_java_proto",
         "//googlesql/public:type_parameters_java_proto",
         "//googlesql/public/proto:type_annotation_java_proto",
         "//googlesql/public/proto:vector_encoding_id_java_proto",

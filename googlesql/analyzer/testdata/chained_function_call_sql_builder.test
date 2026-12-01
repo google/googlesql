@@ -117,6 +117,50 @@ SELECT
   ARRAY_ZIP(ARRAY< INT64 >[1] AS x, ARRAY< INT64 >[2] AS y, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_2;
 ==
 
+# Chained ARRAY_ZIP with an unaliased path receiver wraps the receiver in
+# CASE WHEN TRUE THEN ... END to prevent an implicit alias.
+SELECT ARRAY_ZIP(CAST(a AS ARRAY<INT64>), [2] AS y)
+FROM (SELECT [1] AS a)
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2 AS `$col1` [ARRAY<STRUCT<INT64, y INT64>>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#2]
+    +-expr_list=
+    | +-$col1#2 :=
+    |   +-FunctionCall(GoogleSQL:array_zip(ARRAY<INT64> input_array_1, ARRAY<INT64> input_array_2, optional(1) ENUM<ARRAY_ZIP_MODE> mode) -> ARRAY<STRUCT<INT64, y INT64>>)
+    |     +-FunctionArgument
+    |     | +-expr=
+    |     |   +-ColumnRef(type=ARRAY<INT64>, column=$subquery1.a#1)
+    |     +-FunctionArgument
+    |     | +-expr=
+    |     | | +-Literal(type=ARRAY<INT64>, value=[2])
+    |     | +-argument_alias="y"
+    |     +-FunctionArgument
+    |       +-expr=
+    |         +-Literal(type=ENUM<ARRAY_ZIP_MODE>, value=STRICT)
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$subquery1.a#1]
+        +-expr_list=
+        | +-a#1 := Literal(type=ARRAY<INT64>, value=[1])
+        +-input_scan=
+          +-SingleRowScan
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  CASE
+    WHEN TRUE THEN projectscan_2.a_1
+  END.ARRAY_ZIP(ARRAY< INT64 >[2] AS y, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_3
+FROM
+  (
+    SELECT
+      ARRAY< INT64 >[1] AS a_1
+  ) AS projectscan_2;
+==
+
 # Don't generate 5.coalesce(), which is invalid.
 # But parentheses are always added on the input, regardless of type.
 SELECT (5).coalesce()

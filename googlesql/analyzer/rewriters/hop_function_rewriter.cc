@@ -451,13 +451,10 @@ class HopRewriteVisitor : public ResolvedASTRewriteVisitor {
   //       -- Calculate window_from using GENERATE_TIMESTAMP_ARRAY
   //       GENERATE_TIMESTAMP_ARRAY(
   //         -- starting point
-  //         TIMESTAMP_ADD(
-  //           TIMESTAMP_BUCKET(
-  //             TIMESTAMP_SUB(t.ts, p.window_size),
-  //             p.step_size,
-  //             p.origin
-  //           ),
-  //           p.step_size
+  //         TIMESTAMP_BUCKET(
+  //           TIMESTAMP_SUB(t.ts, p.window_size - p.step_size),
+  //           p.step_size,
+  //           p.origin
   //         ),
   //         -- end point
   //         TIMESTAMP_BUCKET(
@@ -508,13 +505,10 @@ class HopRewriteVisitor : public ResolvedASTRewriteVisitor {
     };
 
     // Creates the starting point expression for GENERATE_TIMESTAMP_ARRAY:
-    // TIMESTAMP_ADD(
-    //   TIMESTAMP_BUCKET(
-    //     TIMESTAMP_SUB(t.ts, <window_size>),
-    //     <step_size>,
-    //     <origin>
-    //   ),
-    //   <step_size>
+    // TIMESTAMP_BUCKET(
+    //   TIMESTAMP_SUB(t.ts, <window_size> - <step_size>),
+    //   <step_size>,
+    //   <origin>
     // )
     auto make_start_gen_array_expr =
         [&]() -> absl::StatusOr<std::unique_ptr<const ResolvedExpr>> {
@@ -525,21 +519,22 @@ class HopRewriteVisitor : public ResolvedASTRewriteVisitor {
               args.argument_column_list[args.timestamp_column.column_index],
               fn_builder_));
       GOOGLESQL_ASSIGN_OR_RETURN(auto window_interval_expr, get_window_interval_expr());
-      GOOGLESQL_ASSIGN_OR_RETURN(auto ts_minus_window,
+      GOOGLESQL_ASSIGN_OR_RETURN(auto step_interval_expr_for_diff,
+                       get_step_interval_expr());
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          auto window_minus_step,
+          fn_builder_.Subtract(std::move(window_interval_expr),
+                               std::move(step_interval_expr_for_diff)));
+      GOOGLESQL_ASSIGN_OR_RETURN(auto ts_minus_diff,
                        fn_builder_.Subtract(std::move(ts_col_ref),
-                                            std::move(window_interval_expr)));
+                                            std::move(window_minus_step)));
       std::vector<std::unique_ptr<const ResolvedExpr>> bucket_args;
-      bucket_args.push_back(std::move(ts_minus_window));
+      bucket_args.push_back(std::move(ts_minus_diff));
       GOOGLESQL_ASSIGN_OR_RETURN(auto step_interval_expr, get_step_interval_expr());
       bucket_args.push_back(std::move(step_interval_expr));
       GOOGLESQL_ASSIGN_OR_RETURN(auto origin_expr, get_origin_expr());
       bucket_args.push_back(std::move(origin_expr));
-      GOOGLESQL_ASSIGN_OR_RETURN(auto bucket,
-                       fn_builder_.TimestampBucket(std::move(bucket_args)));
-
-      GOOGLESQL_ASSIGN_OR_RETURN(auto step_interval_expr_2, get_step_interval_expr());
-      return fn_builder_.Add(std::move(bucket),
-                             std::move(step_interval_expr_2));
+      return fn_builder_.TimestampBucket(std::move(bucket_args));
     };
 
     // Creates the end point expression for GENERATE_TIMESTAMP_ARRAY:

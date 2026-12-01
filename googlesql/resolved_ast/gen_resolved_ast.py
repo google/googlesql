@@ -596,7 +596,12 @@ SCALAR_UPDATE_FIELD_ITEM_OP = EnumScalarType(
 #     A ColumnRef list doesn't introduce any columns: each ColumnRef in it is
 #     checked in the parent's environment like any other reference. The
 #     parameter_list selects which of the parent's columns cross a correlation
-#     boundary (subquery, lambda, LATERAL join) as correlated columns.
+#     boundary (subquery, lambda, LATERAL join) as correlated columns. Fields
+#     whose `outer_scope` replaces `OUTER` with `parameter_list` (either
+#     `['parameter_list']` or `[IF('<bool_field>', 'parameter_list',
+#     else_=OUTER)]`) also automatically bracket traversal with
+#     EnterCorrelationScope() / ExitCorrelationScope() in ResolvedASTVisitor
+#     and ResolvedASTRewriteVisitor.
 #
 #     Default: [OUTER]. The same columns can be referenced as correlated
 #     columns in the child node.
@@ -710,6 +715,76 @@ COLUMN_SCOPE_CONTEXT_NAMES = (
     # which a ResolvedGraphRefScan returns.
     'graph_ref_input',
 )
+
+
+def _MentionsParameterList(sources):
+  """Returns True if `sources` references `parameter_list`, even inside IF()."""
+  for source in sources:
+    if source == 'parameter_list':
+      return True
+    if isinstance(source, IF):
+      for branch in (source.source, source.else_):
+        if branch is None:
+          continue
+        branch_list = branch if isinstance(branch, list) else [branch]
+        if _MentionsParameterList(branch_list):
+          return True
+  return False
+
+
+def _DeriveCorrelationScope(
+    name,
+    is_node_type,
+    vector,
+    outer_scope,
+):
+  """Derives correlation-scope hook metadata from a field's `outer_scope`.
+
+  A field enters a correlation scope when its `outer_scope` replaces the
+  enclosing `OUTER` set with `parameter_list`:
+  - `outer_scope=['parameter_list']`: unconditionally enters a correlation
+    scope.
+  - `outer_scope=[IF('<bool_field>', 'parameter_list', else_=OUTER)]`: enters a
+    correlation scope when `<bool_field>` is true.
+
+  Args:
+    name: The field name (used in error messages).
+    is_node_type: Whether the field holds ResolvedNode(s).
+    vector: Whether the field is a vector.
+    outer_scope: The field's `outer_scope` annotation, or None if unset.
+
+  Returns:
+    A `(enters_correlation_scope, condition_field)` tuple, where
+    `condition_field` is the sibling boolean field name (e.g. `'is_lateral'`),
+    or None if unconditional (or when `enters_correlation_scope` is False).
+  """
+  if not outer_scope:
+    return False, None
+
+  enters = False
+  condition_field = None
+  if outer_scope == ['parameter_list']:
+    enters = True
+  elif (
+      len(outer_scope) == 1
+      and isinstance(outer_scope[0], IF)
+      and outer_scope[0].source == 'parameter_list'
+      and outer_scope[0].else_ is OUTER
+  ):
+    enters = True
+    condition_field = outer_scope[0].field
+  else:
+    assert not _MentionsParameterList(outer_scope), (
+        'Unsupported outer_scope pattern referencing parameter_list on %s: %r'
+        % (name, outer_scope)
+    )
+
+  if enters:
+    assert is_node_type and not vector, (
+        'Correlation scope hooks are only supported on non-vector node'
+        ' fields: %s' % name
+    )
+  return enters, condition_field
 
 
 def Field(
@@ -981,6 +1056,9 @@ def Field(
         ' annotations: %s' % name
     )
   assert context is None or isinstance(context, dict), name
+  enters_correlation_scope, enters_correlation_scope_condition = (
+      _DeriveCorrelationScope(name, is_node_type, vector, outer_scope)
+  )
 
   return {
       'ctype': ctype,
@@ -1035,12 +1113,14 @@ def Field(
       'outer_scope': outer_scope,
       'expr_must_be_constant': expr_must_be_constant,
       'context': context or {},
+      'enters_correlation_scope': enters_correlation_scope,
+      'enters_correlation_scope_condition': enters_correlation_scope_condition,
   }
 
 
 # You can use `tag_id=GetTempTagId()` until doing the final submit.
 # That will avoid merge conflicts when syncing in other changes.
-NEXT_NODE_TAG_ID = 349
+NEXT_NODE_TAG_ID = 350
 
 
 def GetTempTagId():
@@ -1173,6 +1253,14 @@ class TreeGenerator():
           + self.node_map[parent]['fields']
       )
 
+    if inherited_field_scopes:
+      for field_name, override in inherited_field_scopes.items():
+        if override.get('outer_scope'):
+          assert not _MentionsParameterList(override['outer_scope']), (
+              'Correlation scope via inherited_field_scopes is not supported on'
+              ' %s.%s' % (name, field_name)
+          )
+
     # Add position-related field members.
     is_not_ignorable_bitmap = 0
     is_ignorable_default_bitmap = 0
@@ -1267,6 +1355,17 @@ class TreeGenerator():
         separator = '\n'
       return a + separator + b
 
+    # Compute field visitation order for ResolvedASTRewriteVisitor::DefaultVisit
+    # so that on correlation-boundary nodes (nodes with an
+    # `enters_correlation_scope` field), `parameter_list` is visited *after* the
+    # inner correlation-scope field and ExitCorrelationScope(parameter_list).
+    # Enclosing scopes therefore observe the post-ExitCorrelationScope
+    # `parameter_list` (pruned entries are not visited in the outer scope, while
+    # added/rewritten entries are).
+    rewrite_visit_fields = list(fields + inherited_fields)
+    if any(f['enters_correlation_scope'] for f in rewrite_visit_fields):
+      rewrite_visit_fields.sort(key=lambda f: f['name'] == 'parameter_list')
+
     node_dict = {
         'name': name,
         'builder_name': name + 'Builder' if not is_abstract else '',
@@ -1291,6 +1390,7 @@ class TreeGenerator():
         'javadoc': JavaDoc(comment, indent=2),
         'fields': fields,
         'inherited_fields': inherited_fields,
+        'rewrite_visit_fields': rewrite_visit_fields,
         'is_not_ignorable_bitmap': '%#x' % is_not_ignorable_bitmap,
         'is_ignorable_default_bitmap': '%#x' % is_ignorable_default_bitmap,
         'extra_enum_defs': extra_enum_defs,
@@ -3754,8 +3854,9 @@ value.
               is_constructor_arg=False,
               comment="""
               If non-empty, the table was referenced with a STRING literal,
-              such as `FROM '/path/to/file.csv'`, and this is the literal's
-              value (after unescaping and concatenation) that was passed to
+              such as `FROM '/path/to/file.csv'` or `TABLE '/path/to/file.csv'`,
+              and this is the literal's value (after unescaping and
+              concatenation) that was passed to
               `Catalog::FindTableFromString`. Empty for tables referenced by
               identifier paths. SQLBuilder uses this to print the reference
               back as a STRING literal.
@@ -8206,6 +8307,56 @@ value.
   )
 
   gen.AddNode(
+      name='ResolvedInsertColumnUsingItem',
+      tag_id=349,
+      parent='ResolvedArgument',
+      comment="""
+      Represents the modification function of a column in an INSERT OR UPDATE
+      column list.
+      Enabled by FEATURE_INSERT_OR_UPDATE_USING.
+      See (broken link) for more
+      details.
+      """,
+      fields=[
+          Field(
+              'using_expr',
+              'ResolvedExpr',
+              tag_id=2,
+              ignorable=IGNORABLE_DEFAULT,
+              comment="""
+              Represents the expression used to compute the new column value in
+              an INSERT OR UPDATE statement. The expression produces an
+              insertion value based on an input value representing an existing
+              or default value, and the incoming new value from the insert
+              source clause.
+              If not set, this column does not have a USING clause.
+              """,
+          ),
+          Field(
+              'default_expr',
+              'ResolvedExpr',
+              tag_id=3,
+              ignorable=IGNORABLE_DEFAULT,
+              comment="""
+              Optional inline DEFAULT expression from
+              `USING FUNCTION <fn> DEFAULT <expr>`, coerced to the target
+              column type. Can only be set when <using_expr> is present.
+              When inserting a new row, this expression initializes the first
+              argument of <using_expr> (taking precedence over any DDL column
+              DEFAULT or NULL). When updating an existing row on conflict, if
+              the existing column value is NULL, it is replaced with this
+              expression before evaluating <using_expr> (unlike a DDL column
+              DEFAULT, which is not substituted on update).
+              """,
+              # DEFAULT expressions cannot reference target, input, or outer
+              # columns; uncorrelated subqueries are allowed.
+              scope=[],
+              outer_scope=[],
+          ),
+      ],
+  )
+
+  gen.AddNode(
       name='ResolvedInsertStmt',
       tag_id=63,
       parent='ResolvedStatement',
@@ -8293,9 +8444,10 @@ value.
       specified SET clauses and the optional WHERE clause.
 
       If <timestamp_version_column> is present, it represents the read-only
-      timestamp pseudo-column introduced by the `WITH TIMESTAMP [AS alias]` clause.
-      It is a ResolvedColumnHolder and is system-generated unless an explicit alias
-      is provided.
+      timestamp pseudo-column introduced by the `WITH TIMESTAMP [AS alias]`
+      clause. It is a ResolvedColumnHolder and is system-generated unless an
+      explicit alias is provided. Values in <row_list> corresponding to
+      <timestamp_version_column> cannot be ResolvedDMLDefault.
 
       If <temporal_at> is present, it represents the target write time or read
       time expression specified in the `AT(timestamp => expression)` clause. Its
@@ -8464,6 +8616,53 @@ value.
               tag_id=18,
               ignorable=IGNORABLE_DEFAULT,
               is_optional_constructor_arg=True,
+          ),
+          Field(
+              'insert_column_using_list',
+              'ResolvedInsertColumnUsingItem',
+              tag_id=19,
+              vector=True,
+              ignorable=IGNORABLE_DEFAULT,
+              is_optional_constructor_arg=True,
+              comment="""
+              If empty, no columns have a USING clause.
+              If non-empty, <insert_mode> must be OR_UPDATE, this list
+              corresponds positionally with <insert_column_list> (and must have
+              the same size), and at least one item must have <using_expr>
+              present.
+              Enabled by FEATURE_INSERT_OR_UPDATE_USING.
+              """,
+              # USING expressions see the target table columns and the incoming
+              # row columns (from `query` or `insert_row_column_list`), and
+              # cannot be correlated.
+              scope=['table_scan', 'query', 'insert_row_column_list'],
+              outer_scope=[],
+          ),
+          Field(
+              'insert_row_column_list',
+              SCALAR_RESOLVED_COLUMN,
+              tag_id=20,
+              vector=True,
+              column_is_created=True,
+              ignorable=IGNORABLE_DEFAULT,
+              is_optional_constructor_arg=True,
+              comment="""
+              A list of ResolvedColumn corresponding positionally to the columns
+              of `row_list`.
+
+              Present only when both `insert_column_using_list` and `row_list`
+              are non-empty, empty otherwise.
+
+              Defines a ResolvedColumn for each column in `row_list`, so that
+              `insert_column_using_list` can reference the incoming VALUES
+              expression for that column (analogous to the relationship between
+              `query_output_column_list` and `query`).
+
+              When present, this list must have the same size as
+              `insert_column_list`, and the i-th column's type must match the
+              type of the i-th expression in every row of `row_list`.
+              Enabled by FEATURE_INSERT_OR_UPDATE_USING.
+              """,
           ),
       ],
       extra_defs="""

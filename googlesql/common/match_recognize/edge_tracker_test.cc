@@ -19,6 +19,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "googlesql/common/match_recognize/compiled_nfa.h"
@@ -28,9 +29,11 @@
 #include "googlesql/base/testing/status_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/status/status.h"
 
 namespace googlesql::functions::match_recognize {
 namespace {
+using ::absl_testing::StatusIs;
 using ::testing::ElementsAre;
 using ::testing::IsEmpty;
 using ::testing::IsNull;
@@ -69,7 +72,7 @@ class EdgeTrackerTest : public testing::Test {
   static std::unique_ptr<const RowEdgeList> ProcessRow(
       EdgeTracker& tracker, std::initializer_list<PatternVariableId> vars,
       bool disallow_new_match = false) {
-    return tracker.ProcessRow(
+    auto result = tracker.ProcessRow(
         [vars](const Edge& edge) -> bool {
           if (edge.consumed == std::nullopt) {
             return true;
@@ -82,6 +85,9 @@ class EdgeTrackerTest : public testing::Test {
           return false;
         },
         disallow_new_match);
+    GOOGLESQL_EXPECT_OK(result);
+    if (!result.ok()) return nullptr;
+    return *std::move(result);
   }
 
   static std::vector<Edge> GetMarkedEdges(const CompiledNFA& nfa,
@@ -246,6 +252,41 @@ TEST_F(EdgeTrackerTest, EmptyMatch) {
   ASSERT_THAT(result, NotNull());
   EXPECT_EQ(result->num_rows(), 1);
   EXPECT_THAT(GetMarkedEdges(*compiled_nfa, *result, 0), IsEmpty());
+}
+
+TEST_F(EdgeTrackerTest, CancellationCheckInFinalizeMarkedEdges) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<NFA> nfa, NFA::Create(1));
+  NFAState start = nfa->NewState();
+  NFAState loop = nfa->NewState();
+  NFAState end = nfa->NewState();
+  PatternVariableId a_var(0);
+  nfa->SetAsStartState(start);
+  nfa->SetAsFinalState(end);
+  GOOGLESQL_ASSERT_OK(nfa->AddEdge(start, a_var, loop));
+  GOOGLESQL_ASSERT_OK(nfa->AddEdge(loop, a_var, loop));
+  GOOGLESQL_ASSERT_OK(nfa->AddEdge(loop, end));
+  GOOGLESQL_ASSERT_OK(nfa->Validate(NFA::ValidationMode::kForMatching));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<CompiledNFA> compiled_nfa,
+                       CompiledNFA::Create(*nfa));
+  EdgeTracker tracker(compiled_nfa.get());
+
+  for (int i = 0; i < 2048; ++i) {
+    ASSERT_THAT(ProcessRow(tracker, {a_var}), IsNull());
+  }
+
+  int check_count = 0;
+  auto status_or_list = tracker.ProcessRow(
+      [](const Edge& edge) { return edge.consumed == std::nullopt; },
+      /*disallow_match_start=*/true,
+      [&check_count]() -> absl::Status {
+        if (++check_count >= 2) {
+          return absl::CancelledError("cancelled");
+        }
+        return absl::OkStatus();
+      });
+  EXPECT_THAT(status_or_list, StatusIs(absl::StatusCode::kCancelled));
+  EXPECT_EQ(check_count, 2);
 }
 
 }  // namespace

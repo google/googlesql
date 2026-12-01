@@ -20,11 +20,11 @@
 #include <optional>
 #include <vector>
 
+#include "googlesql/common/sql_function_utils.h"
 #include "googlesql/public/builtin_function.pb.h"
 #include "googlesql/public/function.h"
 #include "googlesql/public/function_signature.h"
 #include "googlesql/public/options.pb.h"
-#include "googlesql/public/sql_function.h"
 #include "googlesql/public/sql_tvf.h"
 #include "googlesql/public/sql_view.h"
 #include "googlesql/public/templated_sql_function.h"
@@ -40,12 +40,6 @@
 #include "googlesql/base/ret_check.h"
 
 namespace googlesql {
-
-// Returns true if the function body is SQL-defined.
-static bool IsSqlDefined(const googlesql::Function* function) {
-  return function->Is<SQLFunctionInterface>() ||
-         function->Is<TemplatedSQLFunction>();
-}
 
 // Returns true if the aggregate function (or any of its nested aggregate
 // function calls) are eligible for inlining via the SqlUdaInliner.
@@ -178,8 +172,7 @@ class RewriteApplicabilityChecker : public ResolvedASTVisitor {
 
     RegisterRewritesDeclaredOnFunctionCall(node);
 
-    if (node->function()->Is<SQLFunctionInterface>() ||
-        node->function()->Is<TemplatedSQLFunction>()) {
+    if (IsSqlDefined(node->function())) {
       applicable_rewrites_->insert(REWRITE_INLINE_SQL_FUNCTIONS);
     }
 

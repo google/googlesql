@@ -146,6 +146,7 @@ Additional non-generated classes that are documented separately:
     <a id="ResolvedIdentityColumnInfo-toc" href="#ResolvedIdentityColumnInfo">ResolvedIdentityColumnInfo</a>
     <a id="ResolvedIndexItem-toc" href="#ResolvedIndexItem">ResolvedIndexItem</a>
     <a id="ResolvedInlineLambda-toc" href="#ResolvedInlineLambda">ResolvedInlineLambda</a>
+    <a id="ResolvedInsertColumnUsingItem-toc" href="#ResolvedInsertColumnUsingItem">ResolvedInsertColumnUsingItem</a>
     <a id="ResolvedInsertRow-toc" href="#ResolvedInsertRow">ResolvedInsertRow</a>
     <a id="ResolvedLockMode-toc" href="#ResolvedLockMode">ResolvedLockMode</a>
     <a id="ResolvedMakeMapEntry-toc" href="#ResolvedMakeMapEntry">ResolvedMakeMapEntry</a>
@@ -2007,8 +2008,9 @@ class ResolvedTableScan : public <a href="#ResolvedScan">ResolvedScan</a> {
   const Column* table_column_list(int i) const;
 
 <font color="brown">  // If non-empty, the table was referenced with a STRING literal,
-  // such as `FROM &#39;/path/to/file.csv&#39;`, and this is the literal&#39;s
-  // value (after unescaping and concatenation) that was passed to
+  // such as `FROM &#39;/path/to/file.csv&#39;` or `TABLE &#39;/path/to/file.csv&#39;`,
+  // and this is the literal&#39;s value (after unescaping and
+  // concatenation) that was passed to
   // `Catalog::FindTableFromString`. Empty for tables referenced by
   // identifier paths. SQLBuilder uses this to print the reference
   // back as a STRING literal.
@@ -5796,6 +5798,41 @@ class ResolvedInsertRow : public <a href="#ResolvedArgument">ResolvedArgument</a
 };
 </code></pre></p>
 
+### ResolvedInsertColumnUsingItem
+<a id="ResolvedInsertColumnUsingItem"></a>
+
+<a href="#ResolvedNode">ResolvedNode</a> &rsaquo; <a href="#ResolvedArgument">ResolvedArgument</a>  &rsaquo; ResolvedInsertColumnUsingItem
+ &nbsp;(<a href="#ResolvedInsertColumnUsingItem-toc">tree</a>)
+
+<p><pre><code class="lang-c++"><font color="brown">// Represents the modification function of a column in an INSERT OR UPDATE
+// column list.
+// Enabled by FEATURE_INSERT_OR_UPDATE_USING.
+// See (broken link) for more
+// details.</font>
+class ResolvedInsertColumnUsingItem : public <a href="#ResolvedArgument">ResolvedArgument</a> {
+  static const ResolvedNodeKind TYPE = RESOLVED_INSERT_COLUMN_USING_ITEM;
+
+<font color="brown">  // Represents the expression used to compute the new column value in
+  // an INSERT OR UPDATE statement. The expression produces an
+  // insertion value based on an input value representing an existing
+  // or default value, and the incoming new value from the insert
+  // source clause.
+  // If not set, this column does not have a USING clause.</font>
+  const <a href="#ResolvedExpr">ResolvedExpr</a>* using_expr() const;
+
+<font color="brown">  // Optional inline DEFAULT expression from
+  // `USING FUNCTION &lt;fn&gt; DEFAULT &lt;expr&gt;`, coerced to the target
+  // column type. Can only be set when &lt;using_expr&gt; is present.
+  // When inserting a new row, this expression initializes the first
+  // argument of &lt;using_expr&gt; (taking precedence over any DDL column
+  // DEFAULT or NULL). When updating an existing row on conflict, if
+  // the existing column value is NULL, it is replaced with this
+  // expression before evaluating &lt;using_expr&gt; (unlike a DDL column
+  // DEFAULT, which is not substituted on update).</font>
+  const <a href="#ResolvedExpr">ResolvedExpr</a>* default_expr() const;
+};
+</code></pre></p>
+
 ### ResolvedInsertStmt
 <a id="ResolvedInsertStmt"></a>
 
@@ -5877,9 +5914,10 @@ class ResolvedInsertRow : public <a href="#ResolvedArgument">ResolvedArgument</a
 // specified SET clauses and the optional WHERE clause.
 //
 // If &lt;timestamp_version_column&gt; is present, it represents the read-only
-// timestamp pseudo-column introduced by the `WITH TIMESTAMP [AS alias]` clause.
-// It is a <a href="#ResolvedColumnHolder">ResolvedColumnHolder</a> and is system-generated unless an explicit alias
-// is provided.
+// timestamp pseudo-column introduced by the `WITH TIMESTAMP [AS alias]`
+// clause. It is a <a href="#ResolvedColumnHolder">ResolvedColumnHolder</a> and is system-generated unless an
+// explicit alias is provided. Values in &lt;row_list&gt; corresponding to
+// &lt;timestamp_version_column&gt; cannot be <a href="#ResolvedDMLDefault">ResolvedDMLDefault</a>.
 //
 // If &lt;temporal_at&gt; is present, it represents the target write time or read
 // time expression specified in the `AT(timestamp =&gt; expression)` clause. Its
@@ -5970,6 +6008,35 @@ class ResolvedInsertStmt : public <a href="#ResolvedStatement">ResolvedStatement
   const <a href="#ResolvedColumnHolder">ResolvedColumnHolder</a>* timestamp_version_column() const;
 
   const <a href="#ResolvedExpr">ResolvedExpr</a>* temporal_at() const;
+
+<font color="brown">  // If empty, no columns have a USING clause.
+  // If non-empty, &lt;insert_mode&gt; must be OR_UPDATE, this list
+  // corresponds positionally with &lt;insert_column_list&gt; (and must have
+  // the same size), and at least one item must have &lt;using_expr&gt;
+  // present.
+  // Enabled by FEATURE_INSERT_OR_UPDATE_USING.</font>
+  const std::vector&lt;std::unique_ptr&lt;const <a href="#ResolvedInsertColumnUsingItem">ResolvedInsertColumnUsingItem</a>&gt;&gt;&amp; insert_column_using_list() const;
+  int insert_column_using_list_size() const;
+  const <a href="#ResolvedInsertColumnUsingItem">ResolvedInsertColumnUsingItem</a>* insert_column_using_list(int i) const;
+
+<font color="brown">  // A list of <a href="#ResolvedColumn">ResolvedColumn</a> corresponding positionally to the columns
+  // of `row_list`.
+  //
+  // Present only when both `insert_column_using_list` and `row_list`
+  // are non-empty, empty otherwise.
+  //
+  // Defines a <a href="#ResolvedColumn">ResolvedColumn</a> for each column in `row_list`, so that
+  // `insert_column_using_list` can reference the incoming VALUES
+  // expression for that column (analogous to the relationship between
+  // `query_output_column_list` and `query`).
+  //
+  // When present, this list must have the same size as
+  // `insert_column_list`, and the i-th column&#39;s type must match the
+  // type of the i-th expression in every row of `row_list`.
+  // Enabled by FEATURE_INSERT_OR_UPDATE_USING.</font>
+  const std::vector&lt;<a href="#ResolvedColumn">ResolvedColumn</a>&gt;&amp; insert_row_column_list() const;
+  int insert_row_column_list_size() const;
+  <a href="#ResolvedColumn">ResolvedColumn</a> insert_row_column_list(int i) const;
 };
 </code></pre></p>
 

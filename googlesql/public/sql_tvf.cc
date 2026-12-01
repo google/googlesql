@@ -55,7 +55,6 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
-#include "googlesql/base/map_util.h"
 #include "googlesql/base/ret_check.h"
 
 namespace googlesql {
@@ -269,9 +268,8 @@ absl::Status SQLTableValuedFunctionInterface::ResolveInternal(
   // TODO: Attach proper error locations to the returned Status.
   GOOGLESQL_RETURN_IF_ERROR(object.DetectCycle("table function"));
 
-  // Build maps for scalar and table-valued function arguments.
-  IdStringHashMapCase<std::unique_ptr<ResolvedArgumentRef>> function_arguments;
-  IdStringHashMapCase<TVFRelation> function_table_arguments;
+  // Build FunctionArgumentInfo for scalar and table-valued function arguments.
+  auto function_arguments = std::make_unique<FunctionArgumentInfo>();
   // TODO: Attach proper error locations to the returned Status.
   GOOGLESQL_RET_CHECK_EQ(GetArgumentNames().size(), input_arguments.size())
       << DebugString();
@@ -280,23 +278,30 @@ absl::Status SQLTableValuedFunctionInterface::ResolveInternal(
         analyzer_options->id_string_pool()->Make(GetArgumentNames()[i]);
     const TVFInputArgumentType& tvf_arg_type = input_arguments[i];
     if (tvf_arg_type.is_relation()) {
+      // The 'extra_relation_input_columns_allowed' argument value does not
+      // matter in this case. It is used when matching TVF function signatures
+      // while this code is invoked only after a signature is matched.
+      FunctionArgumentTypeOptions argument_type_options(
+          tvf_arg_type.relation(),
+          /*extra_relation_input_columns_allowed=*/true);
+      FunctionArgumentType arg_type(ARG_KIND_RELATION, argument_type_options);
       // TODO: Attach proper error locations to the returned Status.
-      GOOGLESQL_RET_CHECK(googlesql_base::InsertIfNotPresent(&function_table_arguments, tvf_arg_name,
-                                        tvf_arg_type.relation()));
+      GOOGLESQL_RET_CHECK(!function_arguments->HasArg(tvf_arg_name)) << tvf_arg_name;
+      GOOGLESQL_RETURN_IF_ERROR(
+          function_arguments->AddRelationArg(tvf_arg_name, arg_type));
     } else {
       // TODO: Attach proper error locations to the returned Status.
       GOOGLESQL_ASSIGN_OR_RETURN(AnnotatedType annotated_type,
                        tvf_arg_type.GetScalarArgAnnotatedType());
-      if (function_arguments.contains(tvf_arg_name)) {
+      if (function_arguments->FindScalarArg(tvf_arg_name) != nullptr) {
         // TODO: Attach proper error locations to the returned Status.
         return MakeTVFQueryAnalysisError(
             absl::StrCat("Duplicate argument name ", tvf_arg_name.ToString()));
       }
-      auto arg_ref =
-          MakeResolvedArgumentRef(annotated_type.type, tvf_arg_name.ToString(),
-                                  ResolvedArgumentDefEnums::SCALAR);
-      arg_ref->set_type_annotation_map(annotated_type.annotation_map);
-      function_arguments[tvf_arg_name] = std::move(arg_ref);
+      GOOGLESQL_RETURN_IF_ERROR(function_arguments->AddScalarArg(
+          tvf_arg_name, ResolvedArgumentDefEnums::SCALAR,
+          FunctionArgumentType(annotated_type.type),
+          annotated_type.annotation_map));
     }
   }
 
@@ -342,7 +347,7 @@ absl::Status SQLTableValuedFunctionInterface::ResolveInternal(
           GetParseResumeLocation().input(),
           static_cast<const ASTQueryStatement*>(parser_output->statement()),
           specified_output_schema, allow_query_parameters(),
-          &function_arguments, &function_table_arguments, &resolved_sql_body,
+          std::move(function_arguments), &resolved_sql_body,
           &tvf_body_name_list),
       analyzer_options->error_message_options()));
   // TODO: Attach proper error locations to the returned Status.

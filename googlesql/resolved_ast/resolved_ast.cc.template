@@ -32,12 +32,15 @@
 #include "absl/flags/flag.h"
 #include "absl/functional/function_ref.h"
 #include "absl/memory/memory.h"
+#include "absl/status/status.h"
+#include "googlesql/base/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "googlesql/base/source_location.h"
 #include "absl/types/span.h"
-#include "googlesql/base/status.h"
+#include "googlesql/base/status_builder.h"
 
 namespace googlesql {
 
@@ -1410,6 +1413,18 @@ static std::string ToStringImpl(ResolvedUpdateFieldItemEnums::Operation operatio
   return absl::StrCat("INVALID_OPERATION(", operation, ")");
 }
 
+absl::Status AcceptCorrelationChild(
+    bool enters_scope, const ResolvedNode* child,
+    absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list,
+    ResolvedASTVisitor* visitor) {
+  if (!enters_scope) {
+    return child->Accept(visitor);
+  }
+  GOOGLESQL_RETURN_IF_ERROR(visitor->EnterCorrelationScope(parameter_list));
+  GOOGLESQL_RETURN_IF_ERROR(child->Accept(visitor));
+  return visitor->ExitCorrelationScope(parameter_list);
+}
+
 }  // anonymous namespace
 
 {#
@@ -1682,7 +1697,13 @@ absl::Status {{node.name}}::ChildrenAccept(ResolvedASTVisitor* visitor) const {
  # for field in node.fields
   # if field.is_node_ptr
   if ({{field.member_name}} != nullptr) {
+   # if field.enters_correlation_scope
+    GOOGLESQL_RETURN_IF_ERROR(AcceptCorrelationChild(
+        {{field.enters_correlation_scope_condition + '_untracked()' if field.enters_correlation_scope_condition else 'true'}},
+        {{field.member_accessor}}, parameter_list_untracked(), visitor));
+   # else
     GOOGLESQL_RETURN_IF_ERROR({{field.member_accessor}}->Accept(visitor));
+   # endif
   }
   # elif field.is_node_vector
   for (const auto& elem : {{field.member_name}}) {

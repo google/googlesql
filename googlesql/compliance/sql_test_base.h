@@ -804,6 +804,11 @@ class SQLTestBase : public ::testing::TestWithParam<std::string> {
   // [prepare_database] step as defined by
   // [prepare_database_additional_features] tag.
   std::set<LanguageFeature> prepare_database_additional_features_cache_;
+  // The reservable keywords that were requested during a [prepare_database]
+  // step by [reserve_*] tags. They are enabled again while the test database
+  // is created, since the cached CREATE TABLE FUNCTION statements are
+  // re-analyzed then.
+  std::set<std::string> prepare_database_reserved_keywords_cache_;
 
   // Code-based label set. Use a vector since labels might be added multiple
   // times.
@@ -925,6 +930,10 @@ class SQLTestBase : public ::testing::TestWithParam<std::string> {
   // Apply the current CREATE TABLE FUNCTION statement and add the function to
   // the Database.
   void AddTVF();
+
+  // Returns the reservable keywords requested by the test case options
+  // ([reserve_match_recognize], [reserve_graph_table], [reserve_align]).
+  std::set<std::string> RequestedReservedKeywords() const;
 
   // Add and remove labels to the code-based label set. Duplicated labels are
   // allowed. Labels will be added in the specified order, and be removed in

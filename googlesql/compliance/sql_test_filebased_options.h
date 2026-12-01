@@ -109,6 +109,13 @@ class FilebasedSQLTestCaseOptions {
   // functions.
   bool prepare_database() const { return prepare_database_; }
 
+  // If true, the table created by a [prepare_database] CREATE TABLE statement
+  // should be registered as a lazy resolution table (with
+  // Table::ColumnListMode::LAZY).
+  bool prepare_database_lazy_resolution_table() const {
+    return prepare_database_lazy_resolution_table_;
+  }
+
   bool reserve_match_recognize() const { return reserve_match_recognize_; }
 
   // Whether to reserve the keyword GRAPH_TABLE
@@ -154,6 +161,7 @@ class FilebasedSQLTestCaseOptions {
   PrimaryKeyMode primary_key_mode_ = PrimaryKeyMode::DEFAULT;
   bool extract_labels_ = false;
   bool prepare_database_ = false;
+  bool prepare_database_lazy_resolution_table_ = false;
   bool reserve_match_recognize_ = false;
   bool reserve_graph_table_ = false;
   bool reserve_align_ = false;

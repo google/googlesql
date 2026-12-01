@@ -188,6 +188,7 @@ struct ResolveTimestampColumnPathTestCase {
     VALUE_TABLE_SCALAR,
     VALUE_TABLE_PROTO,
     VALUE_TABLE_NESTED_STRUCT,
+    SQL_TABLE_WITH_PASSTHROUGH,
   };
   RelationKind relation_kind = SQL_TABLE;
 };
@@ -270,6 +271,15 @@ class ResolveTimestampColumnPathTest
     relations_[ResolveTimestampColumnPathTestCase::VALUE_TABLE_NESTED_STRUCT] =
         std::make_unique<TVFRelation>(
             TVFRelation::ValueTable(struct_col_type_));
+
+    // SQL Table Relation with passthrough columns.
+    relations_[ResolveTimestampColumnPathTestCase::SQL_TABLE_WITH_PASSTHROUGH] =
+        std::make_unique<TVFRelation>(TVFRelation::ColumnList{
+            {"shadowed_col", ts_type_},
+            {"passthrough_only_col", ts_type_, /*is_pseudo_column_in=*/false,
+             /*is_passthrough_column_in=*/true},
+            {"shadowed_col", ts_type_, /*is_pseudo_column_in=*/false,
+             /*is_passthrough_column_in=*/true}});
   }
 
   const TVFRelation* GetRelation(
@@ -335,7 +345,7 @@ TEST_P(ResolveTimestampColumnPathTest, ResolveTimestampColumnPath) {
   }
 }
 
-// The test cases in ResolveTimestampColumnPathTests run against 5 distinct
+// The test cases in ResolveTimestampColumnPathTests run against 6 distinct
 // test relations set up in ResolveTimestampColumnPathTest::SetUp():
 //
 // 1. SQL_TABLE:
@@ -361,6 +371,12 @@ TEST_P(ResolveTimestampColumnPathTest, ResolveTimestampColumnPath) {
 // 4. VALUE_TABLE_PROTO (PROTO<Proto3KitchenSink>):
 //
 // 5. VALUE_TABLE_NESTED_STRUCT (struct_col's type):
+//
+// 6. SQL_TABLE_WITH_PASSTHROUGH:
+//    Columns:
+//      - {"shadowed_col", ts_type}
+//      - {"passthrough_only_col", ts_type}  // passthrough
+//      - {"shadowed_col", ts_type}          // passthrough
 INSTANTIATE_TEST_SUITE_P(
     ResolveTimestampColumnPathTests, ResolveTimestampColumnPathTest,
     ::testing::ValuesIn(std::vector<ResolveTimestampColumnPathTestCase>{
@@ -552,6 +568,30 @@ INSTANTIATE_TEST_SUITE_P(
          .expected_steps = {},
          .expected_error = "invalid character '('",
          .relation_kind = ResolveTimestampColumnPathTestCase::SQL_TABLE},
+
+        // =====================================================================
+        // SQL Table with passthrough columns
+        // =====================================================================
+
+        // A visible column is not ambiguous with a passthrough column of the
+        // same name.
+        {.name = "SqlPassthroughDoesNotCauseAmbiguity",
+         .path = "shadowed_col",
+         .expected_column_index = 0,
+         .expected_steps = {},
+         .expected_error = "",
+         .relation_kind =
+             ResolveTimestampColumnPathTestCase::SQL_TABLE_WITH_PASSTHROUGH},
+
+        // A passthrough column cannot be referenced.
+        {.name = "SqlPassthroughColNotFound",
+         .path = "passthrough_only_col",
+         .expected_column_index = -1,
+         .expected_steps = {},
+         .expected_error = "Unable to resolve 'passthrough_only_col' (path "
+                           "component #1): Column not found",
+         .relation_kind =
+             ResolveTimestampColumnPathTestCase::SQL_TABLE_WITH_PASSTHROUGH},
 
         // =====================================================================
         // Value Table: Success Cases

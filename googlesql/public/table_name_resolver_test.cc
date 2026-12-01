@@ -37,6 +37,7 @@
 #include "absl/status/status.h"
 
 namespace googlesql {
+namespace {
 
 using ::testing::ContainerEq;
 using ::testing::ElementsAre;
@@ -788,4 +789,825 @@ TEST(TableNameResolver, ExtractTableResolutionTimeFromCloneDataStatement) {
   EXPECT_THAT(source2_info.exprs, IsEmpty());
 }
 
+TEST(TableNameResolver, ExtractTableNamesFromInsertOrUpdateUsingDefault) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->AddSupportedStatementKind(
+      RESOLVED_INSERT_STMT);
+  analyzer_options.mutable_language()->EnableLanguageFeature(
+      FEATURE_INSERT_OR_UPDATE_USING);
+
+  {
+    std::set<std::vector<std::string>> table_names;
+    std::set<std::vector<std::string>> tvf_names;
+    std::string sql = R"sql(
+        INSERT OR UPDATE INTO TargetTable (
+          k,
+          v USING FUNCTION CONCAT DEFAULT (SELECT x FROM DefaultTable),
+          w USING FUNCTION CONCAT DEFAULT (SELECT y FROM MyTvf(1)),
+          u USING FUNCTION CONCAT
+            DEFAULT (SELECT z FROM TargetTable.CatalogTable)
+        )
+        VALUES (1, "a", "b", "c")
+    )sql";
+    GOOGLESQL_ASSERT_OK(ExtractTableNamesFromStatement(sql, analyzer_options,
+                                             &table_names, &tvf_names));
+    EXPECT_THAT(table_names,
+                UnorderedElementsAre(
+                    ElementsAre("TargetTable"), ElementsAre("DefaultTable"),
+                    ElementsAre("TargetTable", "CatalogTable")));
+    EXPECT_THAT(tvf_names, UnorderedElementsAre(ElementsAre("MyTvf")));
+  }
+
+  {
+    analyzer_options.mutable_language()->AddSupportedStatementKind(
+        RESOLVED_GENERALIZED_QUERY_STMT);
+    analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_PIPES);
+    analyzer_options.mutable_language()->EnableLanguageFeature(
+        FEATURE_PIPE_INSERT);
+    std::set<std::vector<std::string>> table_names;
+    std::string sql = R"sql(
+        WITH cte AS (SELECT "x" AS v)
+        FROM SourceTable AS src
+        |> INSERT OR UPDATE INTO TargetTable (
+             k,
+             v USING FUNCTION CONCAT
+               DEFAULT (SELECT v FROM cte UNION ALL SELECT v FROM DefaultTable),
+             u USING FUNCTION CONCAT
+               DEFAULT (SELECT z FROM src.CatalogTable)
+           )
+    )sql";
+    GOOGLESQL_ASSERT_OK(
+        ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+    EXPECT_THAT(table_names,
+                UnorderedElementsAre(ElementsAre("SourceTable"),
+                                     ElementsAre("TargetTable"),
+                                     ElementsAre("DefaultTable"),
+                                     ElementsAre("src", "CatalogTable")));
+  }
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromQualifyWithTvf) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_QUALIFY);
+  std::set<std::vector<std::string>> table_names;
+  std::set<std::vector<std::string>> tvf_names;
+  std::string sql = R"sql(
+      SELECT a.x
+      FROM TableA AS a
+      WHERE true
+      QUALIFY ROW_NUMBER() OVER () = (
+        SELECT COUNT(*) FROM MyTvf(TABLE TableB), a.correlated_array
+      )
+  )sql";
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromStatement(sql, analyzer_options, &table_names,
+                                           &tvf_names));
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("TableA"),
+                                                ElementsAre("TableB")));
+  EXPECT_THAT(tvf_names, UnorderedElementsAre(ElementsAre("MyTvf")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromPipeIfBranchesAndScoping) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_PIPES);
+  analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_PIPE_IF);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      FROM BaseTable AS b
+      |> IF true THEN (
+           |> WITH LocalCte AS (SELECT 1 AS k FROM ThenCteTable)
+           |> JOIN LocalCte USING (k)
+           |> CROSS JOIN b.correlated_arr
+         )
+         ELSEIF false THEN (
+           |> JOIN LocalCte USING (k)
+           |> JOIN ElseIfTable USING (k)
+         )
+         ELSE (
+           |> JOIN ElseTable USING (k)
+         )
+      |> JOIN AfterIfTable USING (k)
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  // LocalCte defined in the THEN branch does not hide LocalCte in ELSEIF.
+  EXPECT_THAT(table_names,
+              UnorderedElementsAre(
+                  ElementsAre("BaseTable"), ElementsAre("ThenCteTable"),
+                  ElementsAre("LocalCte"), ElementsAre("ElseIfTable"),
+                  ElementsAre("ElseTable"), ElementsAre("AfterIfTable")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromNestedDml) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->AddSupportedStatementKind(
+      RESOLVED_UPDATE_STMT);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      UPDATE OuterTable AS o
+      SET (
+        UPDATE o.arr AS elem
+        SET x = (SELECT MAX(x) FROM SubTable1)
+        WHERE EXISTS(SELECT 1 FROM elem.sub_arr)
+          AND EXISTS(SELECT 1 FROM o.other_arr)
+      ),
+      (
+        DELETE FROM o.arr2
+        WHERE EXISTS(SELECT 1 FROM SubTable2)
+      ),
+      (
+        INSERT INTO o.arr3
+        SELECT * FROM SubTable3
+      )
+      WHERE true
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(
+      table_names,
+      UnorderedElementsAre(ElementsAre("OuterTable"), ElementsAre("SubTable1"),
+                           ElementsAre("SubTable2"), ElementsAre("SubTable3")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromScriptForIn) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_FOR_IN);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      FOR x IN (SELECT * FROM LoopTable)
+      DO
+        SELECT * FROM BodyTable;
+      END FOR;
+  )sql";
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromScript(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("LoopTable"),
+                                                ElementsAre("BodyTable")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromGraphTableAlias) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.CreateDefaultArenasIfNotSet();
+  analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_SQL_GRAPH);
+  GOOGLESQL_ASSERT_OK(analyzer_options.mutable_language()->EnableReservableKeyword(
+      "GRAPH_TABLE"));
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      SELECT *
+      FROM GRAPH_TABLE(gph1
+        MATCH (p) WHERE p.id IN (SELECT id FROM TableA)
+        COLUMNS(p.arr)
+      ) AS g,
+      g.arr
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("TableA")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromInsertOnConflict) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->AddSupportedStatementKind(
+      RESOLVED_INSERT_STMT);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      INSERT INTO TargetTable (k, v)
+      VALUES (1, 'a')
+      ON CONFLICT(k) DO UPDATE
+      SET v = (SELECT MAX(v) FROM LookupTable)
+      WHERE EXISTS(SELECT 1 FROM FilterTable)
+        AND EXISTS(SELECT 1 FROM TargetTable.arr)
+        AND EXISTS(SELECT 1 FROM excluded.arr)
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("TargetTable"),
+                                                ElementsAre("LookupTable"),
+                                                ElementsAre("FilterTable")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromInsertSelectNotShadowedByTarget) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->AddSupportedStatementKind(
+      RESOLVED_INSERT_STMT);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      INSERT INTO TargetTable (k, v)
+      SELECT k, v FROM TargetTable.SourceTable
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names,
+              UnorderedElementsAre(ElementsAre("TargetTable"),
+                                   ElementsAre("TargetTable", "SourceTable")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromAlterTableColumnForeignKey) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->AddSupportedStatementKind(
+      RESOLVED_ALTER_TABLE_STMT);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      ALTER TABLE AlteredTable
+      ADD COLUMN ref_id INT64 REFERENCES RefTable(id)
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("RefTable")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromLateralSubquery) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->EnableLanguageFeature(
+      FEATURE_LATERAL_JOIN);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      SELECT *
+      FROM ArrayTypes AS a
+      CROSS JOIN LATERAL (SELECT * FROM a.Int32Array, OtherTable)
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("ArrayTypes"),
+                                                ElementsAre("OtherTable")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromLateralTvf) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->EnableLanguageFeature(
+      FEATURE_LATERAL_JOIN);
+  std::set<std::vector<std::string>> table_names;
+  std::set<std::vector<std::string>> tvf_names;
+  std::string sql = R"sql(
+      SELECT *
+      FROM ArrayTypes AS a
+      CROSS JOIN LATERAL MyTvf(TABLE a.Int32Array)
+  )sql";
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromStatement(sql, analyzer_options, &table_names,
+                                           &tvf_names));
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("ArrayTypes")));
+  EXPECT_THAT(tvf_names, UnorderedElementsAre(ElementsAre("MyTvf")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromNonLateralSubquery) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->EnableLanguageFeature(
+      FEATURE_LATERAL_JOIN);
+  // Non-lateral table subquery cannot correlate with preceding FROM aliases.
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      SELECT *
+      FROM ArrayTypes AS a
+      CROSS JOIN (SELECT * FROM a.CatalogTable)
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names,
+              UnorderedElementsAre(ElementsAre("ArrayTypes"),
+                                   ElementsAre("a", "CatalogTable")));
+}
+
+struct DmlSourceScopingTestCase {
+  std::string name;
+  ResolvedNodeKind statement_kind;
+  std::string sql;
+};
+
+class DmlSourceNotShadowedByTargetTest
+    : public ::testing::TestWithParam<DmlSourceScopingTestCase> {};
+
+TEST_P(DmlSourceNotShadowedByTargetTest, ExtractsSourceTable) {
+  const DmlSourceScopingTestCase& test_case = GetParam();
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->AddSupportedStatementKind(
+      test_case.statement_kind);
+  std::set<std::vector<std::string>> table_names;
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromStatement(test_case.sql, analyzer_options,
+                                           &table_names));
+  EXPECT_THAT(table_names,
+              UnorderedElementsAre(ElementsAre("MySchema"),
+                                   ElementsAre("MySchema", "SourceTable")));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    TableNameResolver, DmlSourceNotShadowedByTargetTest,
+    ::testing::Values(
+        DmlSourceScopingTestCase{
+            .name = "Merge",
+            .statement_kind = RESOLVED_MERGE_STMT,
+            .sql = R"sql(
+                MERGE MySchema
+                USING MySchema.SourceTable AS src
+                ON false
+                WHEN MATCHED THEN DELETE
+            )sql",
+        },
+        DmlSourceScopingTestCase{
+            .name = "Update",
+            .statement_kind = RESOLVED_UPDATE_STMT,
+            .sql = R"sql(
+                UPDATE MySchema
+                SET x = 1
+                FROM MySchema.SourceTable AS src
+                WHERE true
+            )sql",
+        },
+        DmlSourceScopingTestCase{
+            .name = "Delete",
+            .statement_kind = RESOLVED_DELETE_STMT,
+            .sql = R"sql(
+                DELETE FROM MySchema
+                USING MySchema.SourceTable AS src
+                WHERE true
+            )sql",
+        }),
+    [](const ::testing::TestParamInfo<DmlSourceScopingTestCase>& info) {
+      return info.param.name;
+    });
+
+TEST(TableNameResolver, ExtractTableNamesFromSubpipelineExternalScope) {
+  SimpleTable default_table("MySchema");
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->AddSupportedStatementKind(
+      RESOLVED_SUBPIPELINE_STMT);
+  analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_PIPES);
+  analyzer_options.set_default_table_for_subpipeline_stmt(&default_table);
+
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      |> WITH cte AS (SELECT * FROM MySchema.CteTable)
+      |> JOIN cte USING (k)
+      |> JOIN (SELECT * FROM MySchema.JoinTable) USING (k)
+      |> WHERE EXISTS(SELECT 1 FROM MySchema.arr)
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names,
+              UnorderedElementsAre(ElementsAre("MySchema"),
+                                   ElementsAre("MySchema", "CteTable"),
+                                   ElementsAre("MySchema", "JoinTable")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesSkipsCreateProcedureBody) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->AddSupportedStatementKind(
+      RESOLVED_CREATE_PROCEDURE_STMT);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      CREATE PROCEDURE p()
+      OPTIONS (x = (SELECT 1 FROM OptTable))
+      BEGIN
+        SELECT * FROM BodyTable;
+      END
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("OptTable")));
+}
+
+TEST(TableNameResolver,
+     ExtractTableNamesSkipsStatementWithPipeOperatorsSuffix) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->AddSupportedStatementKind(
+      RESOLVED_STATEMENT_WITH_PIPE_OPERATORS_STMT);
+  analyzer_options.mutable_language()->AddSupportedStatementKind(
+      RESOLVED_SHOW_STMT);
+  analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_PIPES);
+  analyzer_options.mutable_language()->EnableLanguageFeature(
+      FEATURE_STATEMENT_WITH_PIPE_OPERATORS);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = "SHOW TABLES |> JOIN SuffixTable USING (k)";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names, ::testing::IsEmpty());
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromCreateModelAliasedQueryDisabled) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->AddSupportedStatementKind(
+      RESOLVED_CREATE_MODEL_STMT);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      CREATE MODEL m AS (
+        training_data AS (SELECT * FROM T1)
+      )
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names, ::testing::IsEmpty());
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromCreateModelAliasedQueryEnabled) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->AddSupportedStatementKind(
+      RESOLVED_CREATE_MODEL_STMT);
+  analyzer_options.mutable_language()->EnableLanguageFeature(
+      FEATURE_CREATE_MODEL_WITH_ALIASED_QUERY_LIST);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      CREATE MODEL m AS (
+        training_data AS (SELECT * FROM T1)
+      )
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("T1")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromNonLateralTvfArgs) {
+  AnalyzerOptions analyzer_options;
+  std::set<std::vector<std::string>> table_names;
+  std::set<std::vector<std::string>> tvf_names;
+  std::string sql = R"sql(
+      SELECT *
+      FROM MySchema,
+           MyTvf((SELECT * FROM MySchema.CatalogTable),
+                 arg => TABLE MySchema.NamedTable)
+  )sql";
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromStatement(sql, analyzer_options, &table_names,
+                                           &tvf_names));
+  EXPECT_THAT(table_names,
+              UnorderedElementsAre(ElementsAre("MySchema"),
+                                   ElementsAre("MySchema", "CatalogTable"),
+                                   ElementsAre("MySchema", "NamedTable")));
+  EXPECT_THAT(tvf_names, UnorderedElementsAre(ElementsAre("MyTvf")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromPipeCallArgs) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_PIPES);
+  std::set<std::vector<std::string>> table_names;
+  std::set<std::vector<std::string>> tvf_names;
+  std::string sql = R"sql(
+      FROM MySchema
+      |> CALL MyTvf((SELECT * FROM MySchema.CatalogTable))
+  )sql";
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromStatement(sql, analyzer_options, &table_names,
+                                           &tvf_names));
+  EXPECT_THAT(table_names,
+              UnorderedElementsAre(ElementsAre("MySchema"),
+                                   ElementsAre("MySchema", "CatalogTable")));
+  EXPECT_THAT(tvf_names, UnorderedElementsAre(ElementsAre("MyTvf")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromPipeRecursiveUnionSubpipeline) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_PIPES);
+  analyzer_options.mutable_language()->EnableLanguageFeature(
+      FEATURE_PIPE_RECURSIVE_UNION);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      FROM MySchema
+      |> RECURSIVE UNION ALL (
+           |> JOIN MySchema.OtherTable USING (k)
+           |> WHERE EXISTS(SELECT 1 FROM r.Int32Array)
+         ) AS r
+      |> WHERE EXISTS(SELECT 1 FROM r.Int32Array)
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names,
+              UnorderedElementsAre(ElementsAre("MySchema"),
+                                   ElementsAre("MySchema", "OtherTable")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromPipeRecursiveUnionSubquery) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_PIPES);
+  analyzer_options.mutable_language()->EnableLanguageFeature(
+      FEATURE_PIPE_RECURSIVE_UNION);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      FROM MySchema
+      |> RECURSIVE UNION ALL (
+           SELECT * FROM r JOIN MySchema.OtherTable USING (k)
+         ) AS r
+      |> WHERE EXISTS(SELECT 1 FROM r.Int32Array)
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names,
+              UnorderedElementsAre(ElementsAre("MySchema"),
+                                   ElementsAre("MySchema", "OtherTable")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromPipeSetOperation) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_PIPES);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      FROM MySchema
+      |> UNION ALL (SELECT * FROM MySchema.OtherTable)
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names,
+              UnorderedElementsAre(ElementsAre("MySchema"),
+                                   ElementsAre("MySchema", "OtherTable")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromPipeIfPropagatesBranchAlias) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_PIPES);
+  analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_PIPE_IF);
+  std::set<std::vector<std::string>> table_names;
+  std::string sql = R"sql(
+      FROM ArrayTypes
+      |> IF true THEN (|> AS a) ELSE (|> AS b)
+      |> WHERE EXISTS(SELECT 1 FROM a.Int32Array)
+           AND EXISTS(SELECT 1 FROM b.Int32Array)
+  )sql";
+  GOOGLESQL_ASSERT_OK(
+      ExtractTableNamesFromStatement(sql, analyzer_options, &table_names));
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("ArrayTypes")));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromVersioningClauses) {
+  AnalyzerOptions analyzer_options;
+  std::set<std::vector<std::string>> table_names;
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromStatement(
+      "SELECT * "
+      "FROM TableA AT (version => 1) AS a, "
+      "     MyTvf(TABLE TableB AT (version => 1)), "
+      "     MyTvf2(arg => TABLE TableC AT (version => 1))",
+      analyzer_options, &table_names));
+  EXPECT_THAT(table_names,
+              UnorderedElementsAre(ElementsAre("TableA"), ElementsAre("TableB"),
+                                   ElementsAre("TableC")));
+
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromStatement("TABLE TableD AT (version => 1)",
+                                           analyzer_options, &table_names));
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("TableD")));
+}
+
+TEST(TableNameResolver, ExtractTableResolutionTimeUnsupportedVersionClauses) {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.CreateDefaultArenasIfNotSet();
+  analyzer_options.mutable_language()->EnableLanguageFeature(
+      FEATURE_FOR_SYSTEM_TIME_AS_OF);
+  TypeFactory type_factory;
+  SimpleCatalog empty_catalog("empty_catalog", &type_factory);
+  TableResolutionTimeInfoMap time_info_map;
+  std::unique_ptr<ParserOutput> parser_output;
+
+  EXPECT_THAT(ExtractTableResolutionTimeFromStatement(
+                  "SELECT * FROM t FOR TIMESTAMP AS OF CURRENT_TIMESTAMP()",
+                  analyzer_options, &type_factory, &empty_catalog,
+                  &time_info_map, &parser_output),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("FOR TIMESTAMP AS OF is not supported")));
+
+  EXPECT_THAT(
+      ExtractTableResolutionTimeFromStatement(
+          "SELECT * FROM t FOR VERSION AS OF 'v1'", analyzer_options,
+          &type_factory, &empty_catalog, &time_info_map, &parser_output),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("FOR VERSION AS OF is not supported")));
+
+  EXPECT_THAT(
+      ExtractTableResolutionTimeFromStatement(
+          "SELECT * FROM t AT (version => 'v1')", analyzer_options,
+          &type_factory, &empty_catalog, &time_info_map, &parser_output),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("AT versioning clause on tables is not supported")));
+
+  EXPECT_THAT(
+      ExtractTableResolutionTimeFromStatement(
+          "TABLE t AT (version => 'v1')", analyzer_options, &type_factory,
+          &empty_catalog, &time_info_map, &parser_output),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("AT versioning clause on tables is not supported")));
+
+  EXPECT_THAT(
+      ExtractTableResolutionTimeFromStatement(
+          "SELECT * FROM tvf(TABLE t AT (version => 'v1'))", analyzer_options,
+          &type_factory, &empty_catalog, &time_info_map, &parser_output),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("AT versioning clause on tables is not supported")));
+}
+
+// Returns options that enable STRING literal table references (FROM 'path'),
+// pipe syntax, and FOR SYSTEM_TIME AS OF.
+AnalyzerOptions StringLiteralTableReferencesOptions() {
+  AnalyzerOptions analyzer_options;
+  analyzer_options.mutable_language()->EnableLanguageFeature(FEATURE_PIPES);
+  analyzer_options.mutable_language()->EnableLanguageFeature(
+      FEATURE_STRING_LITERAL_TABLE_REFERENCES);
+  analyzer_options.mutable_language()->EnableLanguageFeature(
+      FEATURE_FOR_SYSTEM_TIME_AS_OF);
+  return analyzer_options;
+}
+
+TEST(TableNameResolver, ExtractStringLiteralTableNamesFromStatement) {
+  TableNamesSet table_names;
+  StringLiteralTableNamesSet string_literal_table_names = {"stale.csv"};
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromStatement(
+      "SELECT * FROM 'a.csv' AS a, a.arr, T JOIN 'b.csv' USING (k), 'a.csv'",
+      StringLiteralTableReferencesOptions(), &table_names,
+      /*tvf_names=*/nullptr, &string_literal_table_names));
+  // `a.arr` is a correlated reference through the literal's alias.
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("T")));
+  // The output is cleared first, and has no duplicates.
+  EXPECT_THAT(string_literal_table_names,
+              UnorderedElementsAre("a.csv", "b.csv"));
+}
+
+TEST(TableNameResolver, ExtractStringLiteralTableNamesFromScript) {
+  TableNamesSet table_names;
+  StringLiteralTableNamesSet string_literal_table_names = {"stale.csv"};
+  std::string sql = R"sql(
+      DECLARE x INT64 DEFAULT (SELECT COUNT(*) FROM 'logs/*.csv');
+      SELECT MAX(k) FROM 'data.csv' AS d, d.arr;
+      FROM T |> JOIN 'Data.csv' USING (k);
+      TABLE 'table.csv';
+      SELECT * FROM tvf(TABLE 'tvf_arg.csv');
+  )sql";
+
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromScript(
+      sql, StringLiteralTableReferencesOptions(), &table_names,
+      /*tvf_names=*/nullptr, &string_literal_table_names));
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("T")));
+  // Literals are compared exactly, including case.
+  EXPECT_THAT(string_literal_table_names,
+              UnorderedElementsAre("logs/*.csv", "data.csv", "Data.csv",
+                                   "table.csv", "tvf_arg.csv"));
+
+  std::unique_ptr<ParserOutput> parser_output;
+  GOOGLESQL_ASSERT_OK(ParseScript(
+      sql, ParserOptions(StringLiteralTableReferencesOptions().language()),
+      {.mode = ERROR_MESSAGE_MULTI_LINE_WITH_CARET,
+       .attach_error_location_payload = false,
+       .stability = GetDefaultErrorMessageStability()},
+      &parser_output));
+  StringLiteralTableNamesSet from_ast_script;
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromASTScript(
+      *parser_output->script(), StringLiteralTableReferencesOptions(), sql,
+      &table_names, /*tvf_names=*/nullptr, &from_ast_script));
+  EXPECT_THAT(from_ast_script, ContainerEq(string_literal_table_names));
+}
+
+TEST(TableNameResolver, ExtractStringLiteralTableNamesFromNextStatement) {
+  std::string sql =
+      "SELECT * FROM 'a.csv'; SELECT * FROM T, 'b.csv'; TABLE 'c.csv'";
+  ParseResumeLocation parse_location = ParseResumeLocation::FromStringView(sql);
+  std::vector<StringLiteralTableNamesSet> actual;
+  bool at_end_of_input = false;
+  while (!at_end_of_input) {
+    TableNamesSet table_names;
+    StringLiteralTableNamesSet string_literal_table_names;
+    GOOGLESQL_ASSERT_OK(ExtractTableNamesFromNextStatement(
+        &parse_location, StringLiteralTableReferencesOptions(), &table_names,
+        &at_end_of_input, /*tvf_names=*/nullptr, &string_literal_table_names));
+    actual.push_back(string_literal_table_names);
+  }
+  EXPECT_THAT(actual, ElementsAre(UnorderedElementsAre("a.csv"),
+                                  UnorderedElementsAre("b.csv"),
+                                  UnorderedElementsAre("c.csv")));
+}
+
+TEST(TableNameResolver, ExtractStringLiteralTableNamesWithoutAlias) {
+  // A literal with no implicit alias defines no range variable, so a later
+  // multi-part path is a table name.
+  TableNamesSet table_names;
+  StringLiteralTableNamesSet string_literal_table_names;
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromStatement(
+      "SELECT * FROM 'sales.csv,returns.csv', sales.arr",
+      StringLiteralTableReferencesOptions(), &table_names,
+      /*tvf_names=*/nullptr, &string_literal_table_names));
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("sales", "arr")));
+  EXPECT_THAT(string_literal_table_names,
+              UnorderedElementsAre("sales.csv,returns.csv"));
+}
+
+TEST(TableNameResolver, StringLiteralTablePostfixOperatorScope) {
+  // Postfix operators on a literal see the enclosing scope plus the literal's
+  // own alias, not earlier items in the same FROM clause. So `src.CatalogTable`
+  // is a table name, while `u.arr` is a correlated reference.
+  TableNamesSet table_names;
+  StringLiteralTableNamesSet string_literal_table_names;
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromStatement(
+      "SELECT * FROM T AS src, 'users.csv' AS u "
+      "PIVOT(COUNTIF(user_id IN (SELECT Key FROM src.CatalogTable, u.arr)) "
+      "FOR name IN ('a'))",
+      StringLiteralTableReferencesOptions(), &table_names,
+      /*tvf_names=*/nullptr, &string_literal_table_names));
+  EXPECT_THAT(table_names,
+              UnorderedElementsAre(ElementsAre("T"),
+                                   ElementsAre("src", "CatalogTable")));
+  EXPECT_THAT(string_literal_table_names, UnorderedElementsAre("users.csv"));
+}
+
+TEST(TableNameResolver, ExtractTableNamesFromForSystemTimeSubquery) {
+  // Tables and literals in a FOR SYSTEM_TIME AS OF subquery are extracted.
+  TableNamesSet table_names;
+  StringLiteralTableNamesSet string_literal_table_names;
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromStatement(
+      "SELECT * FROM T FOR SYSTEM_TIME AS OF "
+      "(SELECT MAX(ts) FROM 'ts.csv' AS u, u.arr, U)",
+      StringLiteralTableReferencesOptions(), &table_names,
+      /*tvf_names=*/nullptr, &string_literal_table_names));
+  EXPECT_THAT(table_names,
+              UnorderedElementsAre(ElementsAre("T"), ElementsAre("U")));
+  EXPECT_THAT(string_literal_table_names, UnorderedElementsAre("ts.csv"));
+
+  GOOGLESQL_ASSERT_OK(ExtractTableNamesFromStatement(
+      "SELECT * FROM 'a.csv' AS a FOR SYSTEM_TIME AS OF "
+      "(SELECT MAX(ts) FROM a.arr)",
+      StringLiteralTableReferencesOptions(), &table_names,
+      /*tvf_names=*/nullptr, &string_literal_table_names));
+  // The literal's alias isn't visible in the subquery.
+  EXPECT_THAT(table_names, UnorderedElementsAre(ElementsAre("a", "arr")));
+  EXPECT_THAT(string_literal_table_names, UnorderedElementsAre("a.csv"));
+}
+
+TEST(TableNameResolver, StringLiteralTableNamesNotRequested) {
+  // A caller that doesn't take the STRING literal output gets an error rather
+  // than table names that leave the literal's table out.
+  TableNamesSet table_names;
+  EXPECT_THAT(
+      ExtractTableNamesFromStatement("SELECT * FROM T, 'a.csv'",
+                                     StringLiteralTableReferencesOptions(),
+                                     &table_names),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Extracting table names is not supported for string "
+                         "literal table references")));
+  EXPECT_THAT(
+      ExtractTableNamesFromScript("SELECT * FROM 'a.csv'",
+                                  StringLiteralTableReferencesOptions(),
+                                  &table_names),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Extracting table names is not supported for string "
+                         "literal table references")));
+
+  // That includes TABLE clauses.
+  for (const char* sql :
+       {"TABLE 'a.csv'", "SELECT * FROM tvf(TABLE 'a.csv')"}) {
+    EXPECT_THAT(
+        ExtractTableNamesFromStatement(
+            sql, StringLiteralTableReferencesOptions(), &table_names),
+        StatusIs(absl::StatusCode::kInvalidArgument,
+                 HasSubstr("Extracting table names is not supported for "
+                           "string literal table references")))
+        << sql;
+    EXPECT_THAT(
+        ExtractTableNamesFromScript(sql, StringLiteralTableReferencesOptions(),
+                                    &table_names),
+        StatusIs(absl::StatusCode::kInvalidArgument,
+                 HasSubstr("Extracting table names is not supported for "
+                           "string literal table references")))
+        << sql;
+  }
+
+  // That includes a literal in a FOR SYSTEM_TIME AS OF subquery.
+  EXPECT_THAT(
+      ExtractTableNamesFromStatement(
+          "SELECT * FROM T FOR SYSTEM_TIME AS OF "
+          "(SELECT CURRENT_TIMESTAMP() FROM 'a.csv')",
+          StringLiteralTableReferencesOptions(), &table_names),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Extracting table names is not supported for string "
+                         "literal table references")));
+
+  // And a literal in a subquery of a CLONE source's WHERE clause.
+  AnalyzerOptions create_table_options = StringLiteralTableReferencesOptions();
+  create_table_options.mutable_language()->AddSupportedStatementKind(
+      RESOLVED_CREATE_TABLE_STMT);
+  EXPECT_THAT(
+      ExtractTableNamesFromStatement(
+          "CREATE TABLE t CLONE T WHERE EXISTS(SELECT 1 FROM 'a.csv')",
+          create_table_options, &table_names),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Extracting table names is not supported for string "
+                         "literal table references")));
+
+  // ExtractTableResolutionTime* has no STRING literal output, so it's an error.
+  TableResolutionTimeInfoMap time_info_map;
+  std::unique_ptr<ParserOutput> parser_output;
+  for (const char* sql : {"SELECT * FROM 'a.csv'", "TABLE 'a.csv'",
+                          "SELECT * FROM tvf(TABLE 'a.csv')"}) {
+    EXPECT_THAT(
+        ExtractTableResolutionTimeFromStatement(
+            sql, StringLiteralTableReferencesOptions(),
+            /*type_factory=*/nullptr, /*catalog=*/nullptr, &time_info_map,
+            &parser_output),
+        StatusIs(absl::StatusCode::kInvalidArgument,
+                 HasSubstr("Extracting table names is not supported for "
+                           "string literal table references")))
+        << sql;
+  }
+
+  // Without the language feature, it's an error either way.
+  EXPECT_THAT(ExtractTableNamesFromStatement("SELECT * FROM 'a.csv'",
+                                             AnalyzerOptions(), &table_names),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("String literal table references are not "
+                                 "supported")));
+  StringLiteralTableNamesSet string_literal_table_names;
+  EXPECT_THAT(ExtractTableNamesFromStatement(
+                  "SELECT * FROM 'a.csv'", AnalyzerOptions(), &table_names,
+                  /*tvf_names=*/nullptr, &string_literal_table_names),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("String literal table references are not "
+                                 "supported")));
+}
+
+}  // namespace
 }  // namespace googlesql

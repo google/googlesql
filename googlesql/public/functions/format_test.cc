@@ -14,27 +14,33 @@
 // limitations under the License.
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
-#include "googlesql/base/logging.h"
 #include "googlesql/base/testing/status_matchers.h"
 #include "googlesql/compliance/functions_testlib.h"
 #include "googlesql/public/civil_time.h"
 #include "googlesql/public/functions/format_max_output_width.h"
 #include "googlesql/public/functions/string_format.h"
+#include "googlesql/public/json_value.h"
 #include "googlesql/public/language_options.h"
+#include "googlesql/public/numeric_value.h"
 #include "googlesql/public/types/array_type.h"
 #include "googlesql/public/types/declarative_type.h"
 #include "googlesql/public/types/graph_element_type.h"
+#include "googlesql/public/types/struct_type.h"
 #include "googlesql/public/types/type.h"
 #include "googlesql/public/types/type_factory.h"
 #include "googlesql/public/types/vector_type_util.h"
+#include "googlesql/public/uuid_value.h"
 #include "googlesql/public/value.h"
 #include "googlesql/testdata/test_schema.pb.h"
 #include "googlesql/testing/test_function.h"
@@ -45,9 +51,13 @@
 #include "absl/cleanup/cleanup.h"
 #include "absl/flags/flag.h"
 #include "absl/functional/bind_front.h"
+#include "googlesql/base/check.h"
+#include "absl/log/log.h"
 #include "absl/random/random.h"
 #include "absl/status/status.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "absl/status/statusor.h"
 #include "googlesql/base/map_util.h"
@@ -475,12 +485,14 @@ TEST_P(FormatFunctionTests, Test) {
   EXPECT_EQ("x NULL", TestFormat("x %t", {values::NullTimestamp()}));
   EXPECT_EQ("x NULL",
             TestFormat("x %t", {values::Null(types::DateRangeType())}));
+  EXPECT_EQ("x NULL", TestFormat("x %t", {values::NullUuid()}));
   EXPECT_EQ("x NULL", TestFormat("x %T", {values::NullInt64()}));
   EXPECT_EQ("x NULL", TestFormat("x %T", {values::NullString()}));
   EXPECT_EQ("x NULL", TestFormat("x %T", {values::NullBytes()}));
   EXPECT_EQ("x NULL", TestFormat("x %T", {values::NullTimestamp()}));
   EXPECT_EQ("x NULL",
             TestFormat("x %T", {values::Null(types::DateRangeType())}));
+  EXPECT_EQ("x NULL", TestFormat("x %T", {values::NullUuid()}));
 
   const Value date = values::Date(12345);
   const Value timestamp =
@@ -557,6 +569,86 @@ TEST_P(FormatFunctionTests, Test) {
   EXPECT_EQ("([1970-01-02, 1970-01-11), [1970-01-02, 1970-01-11))",
             TestFormat("%t", {struct_range_date}));
   EXPECT_EQ("NULL", TestFormat("%t", {Value::Null(range_date_type)}));
+
+  // UUID values (scalar, high-bit, nil, max, ARRAY<UUID>, and STRUCT<...,
+  // UUID>)
+  const Value nil_uuid = values::Uuid(UuidValue::MinValue());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      UuidValue parsed_sample_uuid,
+      UuidValue::FromString("A0EEBC99-9c0b-4ef8-BB6D-6bb9bd380a11"));
+  const Value sample_uuid = values::Uuid(parsed_sample_uuid);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      UuidValue parsed_high_bit_uuid,
+      UuidValue::FromString("80000000-0000-0000-0000-000000000000"));
+  const Value high_bit_uuid = values::Uuid(parsed_high_bit_uuid);
+  const Value max_uuid = values::Uuid(UuidValue::MaxValue());
+
+  const ArrayType* array_uuid_type = types::UuidArrayType();
+  const Value array_uuid =
+      Value::Array(array_uuid_type,
+                   {sample_uuid, high_bit_uuid, max_uuid, values::NullUuid()});
+  const Value empty_array_uuid = Value::EmptyArray(array_uuid_type);
+
+  const StructType* struct_uuid_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory.MakeStructType(
+      {{"id", types::Int64Type()}, {"u", types::UuidType()}},
+      &struct_uuid_type));
+  const Value struct_uuid =
+      Value::Struct(struct_uuid_type, {values::Int64(42), sample_uuid});
+  const Value struct_null_uuid =
+      Value::Struct(struct_uuid_type, {values::Int64(7), values::NullUuid()});
+
+  EXPECT_EQ("00000000-0000-0000-0000-000000000000",
+            TestFormat("%t", {nil_uuid}));
+  EXPECT_EQ("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+            TestFormat("%t", {sample_uuid}));
+  EXPECT_EQ("80000000-0000-0000-0000-000000000000",
+            TestFormat("%t", {high_bit_uuid}));
+  EXPECT_EQ("ffffffff-ffff-ffff-ffff-ffffffffffff",
+            TestFormat("%t", {max_uuid}));
+  EXPECT_EQ("NULL", TestFormat("%t", {values::NullUuid()}));
+  EXPECT_EQ("    a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+            TestFormat("%40t", {sample_uuid}));
+  EXPECT_EQ("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11    ",
+            TestFormat("%-40t", {sample_uuid}));
+  EXPECT_EQ("a0eebc99", TestFormat("%.8t", {sample_uuid}));
+  EXPECT_EQ("  NULL", TestFormat("%6t", {values::NullUuid()}));
+  EXPECT_EQ(
+      "[a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11, "
+      "80000000-0000-0000-0000-000000000000, "
+      "ffffffff-ffff-ffff-ffff-ffffffffffff, NULL]",
+      TestFormat("%t", {array_uuid}));
+  EXPECT_EQ("[]", TestFormat("%t", {empty_array_uuid}));
+  EXPECT_EQ("NULL", TestFormat("%t", {Value::Null(array_uuid_type)}));
+  EXPECT_EQ("(42, a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11)",
+            TestFormat("%t", {struct_uuid}));
+  EXPECT_EQ("(7, NULL)", TestFormat("%t", {struct_null_uuid}));
+  EXPECT_EQ("NULL", TestFormat("%t", {Value::Null(struct_uuid_type)}));
+
+  EXPECT_EQ("CAST('00000000-0000-0000-0000-000000000000' AS UUID)",
+            TestFormat("%T", {nil_uuid}));
+  EXPECT_EQ("CAST('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' AS UUID)",
+            TestFormat("%T", {sample_uuid}));
+  EXPECT_EQ("CAST('80000000-0000-0000-0000-000000000000' AS UUID)",
+            TestFormat("%T", {high_bit_uuid}));
+  EXPECT_EQ("CAST('ffffffff-ffff-ffff-ffff-ffffffffffff' AS UUID)",
+            TestFormat("%T", {max_uuid}));
+  EXPECT_EQ("NULL", TestFormat("%T", {values::NullUuid()}));
+  EXPECT_EQ(
+      "[CAST('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' AS UUID), "
+      "CAST('80000000-0000-0000-0000-000000000000' AS UUID), "
+      "CAST('ffffffff-ffff-ffff-ffff-ffffffffffff' AS UUID), NULL]",
+      TestFormat("%T", {array_uuid}));
+  EXPECT_EQ("[]", TestFormat("%T", {empty_array_uuid}));
+  EXPECT_EQ("NULL", TestFormat("%T", {Value::Null(array_uuid_type)}));
+  EXPECT_EQ("(42, CAST('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' AS UUID))",
+            TestFormat("%T", {struct_uuid}));
+  EXPECT_EQ("(7, NULL)", TestFormat("%T", {struct_null_uuid}));
+  EXPECT_EQ("NULL", TestFormat("%T", {Value::Null(struct_uuid_type)}));
+
+  EXPECT_THAT(TestFormat("%s", {sample_uuid}), HasSubstr("ERROR:"));
+  EXPECT_THAT(TestFormat("%d", {sample_uuid}), HasSubstr("ERROR:"));
+  EXPECT_THAT(TestFormat("%x", {sample_uuid}), HasSubstr("ERROR:"));
 
   EXPECT_EQ("-5", TestFormat("%T", {values::Int64(-5)}));
   EXPECT_EQ("-5", TestFormat("%T", {values::Int32(-5)}));
@@ -1181,6 +1273,113 @@ TEST_P(FormatFunctionTests, BigNumericFormat_Errors) {
   EXPECT_THAT(TestFormat("%.9e", {BigNumericFromString("3.141592653")}),
               HasSubstr("Output string too long while evaluating FORMAT"));
 }
+
+// Returns a gtest-safe name for a `FormatFunctionParam`.
+std::string FormatFunctionTestName(const FormatFunctionParam& param) {
+  std::string name = param.scope_label;
+  for (char& c : name) {
+    if (!absl::ascii_isalnum(c)) c = '_';
+  }
+  return name;
+}
+
+struct SignedPaddingCase {
+  std::string name;
+  std::string pattern;
+  std::vector<Value> args;
+};
+
+// Cases that fit exactly at the default limit (1MB = 1048576).
+std::vector<SignedPaddingCase> GetSignedPaddingAtLimitCases() {
+  return {
+      // DoAppendSignedHexOctal: sign flag or negative value.
+      {"PlusHex", "%+*x", {values::Int32(1048576), values::Int64(1)}},
+      {"NegativeHex", "%*X", {values::Int32(1048576), values::Int64(-1)}},
+      // DoAppendUintSpecial: %d with an unsigned argument and a sign flag.
+      {"PlusUint", "%+*d", {values::Int32(1048576), values::Uint64(1)}},
+      // After some previous characters in the pattern.
+      {"AfterLiteral", "xx%+*x", {values::Int32(1048574), values::Int64(1)}},
+  };
+}
+
+// Cases that exceed the default limit (1MB = 1048576) and must fail.
+std::vector<SignedPaddingCase> GetSignedPaddingOverLimitCases() {
+  const Value kMaxWidth = values::Int32(std::numeric_limits<int32_t>::max());
+  return {
+      // DoAppendSignedHexOctal: sign flag, space flag, or negative value.
+      {"PlusHex", "%+*x", {values::Int32(1048577), values::Int64(1)}},
+      {"NegativeHex", "%*X", {values::Int32(1048577), values::Int64(-1)}},
+      {"SpaceOctal", "% *o", {values::Int32(1048577), values::Int64(5)}},
+      {"LeftAlignHex", "%-+*x", {values::Int32(1048577), values::Int64(1)}},
+      {"ZeroPadHex", "%+0*x", {values::Int32(1048577), values::Int64(1)}},
+      {"AlternateZeroPadHex",
+       "%+#0*x",
+       {values::Int32(1048577), values::Int64(1)}},
+      {"PlusHexMaxWidth", "%+*x", {kMaxWidth, values::Int64(1)}},
+      // DoAppendUintSpecial: %d with an unsigned argument and a sign/space
+      // flag.
+      {"PlusUint", "%+*d", {values::Int32(1048577), values::Uint64(1)}},
+      {"SpaceUint32", "% *d", {values::Int32(1048577), values::Uint32(1)}},
+      {"LeftAlignUint", "%-+*d", {values::Int32(1048577), values::Uint64(1)}},
+      {"ZeroPadUint", "%+0*d", {values::Int32(1048577), values::Uint64(1)}},
+      {"PlusUintMaxWidth", "%+*d", {kMaxWidth, values::Uint64(1)}},
+      // After some previous characters in the pattern.
+      {"AfterLiteral", "xx%+*x", {values::Int32(1048575), values::Int64(1)}},
+      // Each part fits on its own, but the accumulated output does not.
+      {"AccumulatedHex",
+       "%+*x%+*x",
+       {values::Int32(600000), values::Int64(1), values::Int32(600000),
+        values::Int64(1)}},
+      {"AccumulatedUint",
+       "%+*d%+*d",
+       {values::Int32(600000), values::Uint64(1), values::Int32(600000),
+        values::Uint64(1)}},
+  };
+}
+
+using SignedPaddingParam = std::tuple<FormatFunctionParam, SignedPaddingCase>;
+
+std::string SignedPaddingTestName(
+    const testing::TestParamInfo<SignedPaddingParam>& info) {
+  return absl::StrCat(std::get<1>(info.param).name, "_",
+                      FormatFunctionTestName(std::get<0>(info.param)));
+}
+
+class SignedPaddingAtLimitTest
+    : public ::testing::TestWithParam<SignedPaddingParam> {};
+
+TEST_P(SignedPaddingAtLimitTest, FillsTheLimit) {
+  const auto& [format_function, test_case] = GetParam();
+  SCOPED_TRACE(format_function.ScopeLabel());
+  TestFormatF TestFormat = format_function.WrapTestFormat(
+      PRODUCT_INTERNAL, /*use_external_float32=*/false);
+  EXPECT_EQ(TestFormat(test_case.pattern, test_case.args).size(), 1048576);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SignedPadding, SignedPaddingAtLimitTest,
+    testing::Combine(testing::ValuesIn(GetFormatFunctionParams()),
+                     testing::ValuesIn(GetSignedPaddingAtLimitCases())),
+    SignedPaddingTestName);
+
+class SignedPaddingOverLimitTest
+    : public ::testing::TestWithParam<SignedPaddingParam> {};
+
+TEST_P(SignedPaddingOverLimitTest, IsRejected) {
+  const auto& [format_function, test_case] = GetParam();
+  SCOPED_TRACE(format_function.ScopeLabel());
+  TestFormatF TestFormat = format_function.WrapTestFormat(
+      PRODUCT_INTERNAL, /*use_external_float32=*/false);
+  EXPECT_EQ(TestFormat(test_case.pattern, test_case.args),
+            "ERROR: Output string too long while evaluating FORMAT; limit "
+            "1048576");
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SignedPadding, SignedPaddingOverLimitTest,
+    testing::Combine(testing::ValuesIn(GetFormatFunctionParams()),
+                     testing::ValuesIn(GetSignedPaddingOverLimitCases())),
+    SignedPaddingTestName);
 
 INSTANTIATE_TEST_SUITE_P(FormatTests, FormatFunctionTests,
                          testing::ValuesIn(GetFormatFunctionParams()));

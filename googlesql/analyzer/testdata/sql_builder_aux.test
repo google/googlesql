@@ -719,7 +719,6 @@ RETURNS STRING LANGUAGE testlang AS "return 'hi';";
 
 # Create SQL function with type modifiers (feature enabled).
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+NUMERIC_TYPE]
-[no_java]
 create function foo.fn( x numeric(10, 2) )
 returns numeric(10, 3)
 as ( x );
@@ -742,7 +741,6 @@ RETURNS NUMERIC(10, 3) AS (
 # Create SQL function with struct containing type modifiers and collation (feature enabled, standard syntax, non-templated).
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+NUMERIC_TYPE,+COLLATION_SUPPORT,+COLLATION_IN_EXPLICIT_CAST]
 [sql_builder_target_syntax_mode=standard]
-[no_java]
 create function foo.fn_struct_std( x struct<a string(10) collate 'und:ci', b numeric(10, 2)> )
 returns struct<a string(5) collate 'und:ci', b numeric(10, 3)>
 as ( x );
@@ -757,7 +755,6 @@ RETURNS STRUCT< a STRING(5) COLLATE 'und:ci', b NUMERIC(10, 3) > AS (
 # Create SQL function with struct containing type modifiers and collation (feature enabled, pipe syntax, non-templated).
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+NUMERIC_TYPE,+COLLATION_SUPPORT,+COLLATION_IN_EXPLICIT_CAST]
 [sql_builder_target_syntax_mode=pipe]
-[no_java]
 create function foo.fn_struct_pipe( x struct<a string(10) collate 'und:ci', b numeric(10, 2)> )
 returns struct<a string(5) collate 'und:ci', b numeric(10, 3)>
 as ( x );
@@ -772,7 +769,6 @@ RETURNS STRUCT< a STRING(5) COLLATE 'und:ci', b NUMERIC(10, 3) > AS (
 # Create SQL function with struct containing type modifiers and collation (feature enabled, standard syntax, templated).
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+NUMERIC_TYPE,+COLLATION_SUPPORT,+COLLATION_IN_EXPLICIT_CAST]
 [sql_builder_target_syntax_mode=standard]
-[no_java]
 create function foo.fn_struct_templated_std( x struct<a string(10) collate 'und:ci', b numeric(10, 2)>, y any type )
 returns struct<a string(5) collate 'und:ci', b numeric(10, 3)>
 as ( x );
@@ -788,7 +784,6 @@ RETURNS STRUCT< a STRING(5) COLLATE 'und:ci', b NUMERIC(10, 3) > AS (
 # Create SQL function with struct containing type modifiers and collation (feature enabled, pipe syntax, templated).
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+NUMERIC_TYPE,+COLLATION_SUPPORT,+COLLATION_IN_EXPLICIT_CAST]
 [sql_builder_target_syntax_mode=pipe]
-[no_java]
 create function foo.fn_struct_templated_pipe( x struct<a string(10) collate 'und:ci', b numeric(10, 2)>, y any type )
 returns struct<a string(5) collate 'und:ci', b numeric(10, 3)>
 as ( x );
@@ -1525,6 +1520,20 @@ EXECUTE IMMEDIATE CONCAT("select", " 1") INTO x, y USING 4 AS x, 5 AS y;
 [SQLBUILDER_OUTPUT]
 EXECUTE IMMEDIATE CONCAT("select", " 1") INTO x, y USING 4 AS x, 5 AS y;
 
+==
+
+# INTO variables and USING aliases that are not valid unquoted identifiers are
+# quoted in the generated SQL.
+EXECUTE IMMEDIATE "select 1" INTO `my var`, `select`, `a, b`, `c\`d`
+USING 4 AS `from`, 5 AS `x y`;
+--
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+EXECUTE IMMEDIATE "select 1" INTO `my var`, `select`, `a, b`, `c\`d` USING 4 AS `from`, 5 AS `x y`;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+EXECUTE IMMEDIATE "select 1" INTO `my var`, `select`, `a, b`, `c\`d` USING 4 AS `from`, 5 AS `x y`;
 ==
 
 analyze OPTIONS(p1=a1,p2=a2) SimpleTypes(int32,int64,double)

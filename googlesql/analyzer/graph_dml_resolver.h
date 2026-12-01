@@ -171,10 +171,15 @@ class GraphDmlResolver {
   // with new computed columns produced by `delete_item_list`.
   //
   // Rules:
-  //  * Target variable must be in scope and evaluate to a graph node or edge.
+  //  * Target delete variables must be in scope and evaluate to a graph node or
+  //    edge.
+  //  * Each candidate element table of a target delete variable must be
+  //    updatable.
   //  * Deleting the same variable multiple times in a single DELETE operator
   //    (e.g., `DELETE a, a`) is idempotent. These repeated references are
   //    deduplicated during resolution.
+  //  * In DETACH mode, every edge table whose source and/or destination node
+  //    table is a candidate element table of a deleted node must be updatable.
   // See (broken link):dml-delete for more details.
   absl::StatusOr<ResolvedGraphWithNameList<const ResolvedScan>>
   ResolveGqlDelete(const ASTGqlDelete& ast_delete, const NameScope* input_scope,

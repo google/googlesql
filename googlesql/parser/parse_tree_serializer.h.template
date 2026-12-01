@@ -20,7 +20,8 @@
 #include "googlesql/parser/parse_tree.h"
 #include "googlesql/parser/parse_tree.pb.h"
 #include "googlesql/parser/parser.h"
-#include "googlesql/base/status.h"
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
 
 // NOLINTBEGIN(whitespace/line_length)
 

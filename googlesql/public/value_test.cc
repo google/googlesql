@@ -8206,6 +8206,10 @@ TEST_F(ValueTest, ColumnListSpec) {
   EXPECT_EQ(2, columns.size());
   EXPECT_EQ("a", columns[0].string_value());
   EXPECT_EQ("b", columns[1].string_value());
+  EXPECT_EQ(column_list_spec.DebugString(), R"(COLUMNS(["a", "b"]))");
+  EXPECT_EQ(column_list_spec.FullDebugString(),
+            R"(ColumnListSpec(COLUMNS(["a", "b"])))");
+  EXPECT_EQ(Value::Null(types::ColumnListSpecType()).DebugString(), "NULL");
 }
 
 TEST_F(ValueTest, ColumnListSpecEmpty) {
@@ -8216,6 +8220,7 @@ TEST_F(ValueTest, ColumnListSpecEmpty) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto columns,
                        column_list_spec.column_list_spec_columns());
   EXPECT_EQ(0, columns.size());
+  EXPECT_EQ(column_list_spec.DebugString(), "COLUMNS([])");
 }
 
 TEST_F(ValueTest, ColumnListSpecEmptyString) {

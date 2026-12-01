@@ -696,3 +696,22 @@ ALTERNATION GROUP: Key
 ERROR: An aggregate function that has both DISTINCT and ORDER BY arguments can only ORDER BY expressions that are arguments to the function [at 1:42]
 SELECT ARRAY_AGG(DISTINCT Value ORDER BY **COLUMNS(['Key']))
                                          ^
+==
+
+# An alias of an earlier SELECT list item is not visible to `**` in an
+# aggregate's ORDER BY, just as it is not to an explicit reference.
+SELECT Key AS k, ARRAY_AGG(Value ORDER BY {{**COLUMNS(['k'])|k}})
+FROM KeyValue
+GROUP BY Key
+--
+ALTERNATION GROUP: **COLUMNS(['k'])
+--
+ERROR: Name k not found in the current scope [at 1:45]
+SELECT Key AS k, ARRAY_AGG(Value ORDER BY **COLUMNS(['k']))
+                                            ^
+--
+ALTERNATION GROUP: k
+--
+ERROR: Unrecognized name: k [at 1:43]
+SELECT Key AS k, ARRAY_AGG(Value ORDER BY k)
+                                          ^

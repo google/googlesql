@@ -1,0 +1,60 @@
+//
+// Copyright 2019 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+syntax = "proto2";
+
+package googlesql.functions;
+
+import "googlesql/public/type.proto";
+
+option java_package = "com.google.googlesql.functions";
+option java_outer_classname = "GoogleSQLArraySortEnums";
+
+// Enums that define sorting behavior in ARRAY_SORT.
+// SORT_ORDER and NULL_ORDER can only be used as specific function call
+// arguments, instead of standalone expressions.
+// See (broken link).
+message ArraySortEnums {
+  // Defines the sort direction (ascending or descending) of an array.
+  enum SortOrder {
+    option (opaque_enum_type_options).sql_opaque_enum_name = "SORT_ORDER";
+
+    // Invalid in GoogleSQL.
+    SORT_ORDER_INVALID = 0
+        [(opaque_enum_value_options).invalid_enum_value = true];
+
+    // Ascending order.
+    ASC = 1;
+
+    // Descending order.
+    DESC = 2;
+  }
+
+  // Defines how NULL elements are ordered relative to non-NULL elements.
+  enum NullOrder {
+    option (opaque_enum_type_options).sql_opaque_enum_name = "NULL_ORDER";
+
+    // Invalid in GoogleSQL.
+    NULL_ORDER_INVALID = 0
+        [(opaque_enum_value_options).invalid_enum_value = true];
+
+    // Nulls are sorted first.
+    NULLS_FIRST = 1;
+
+    // Nulls are sorted last.
+    NULLS_LAST = 2;
+  }
+}

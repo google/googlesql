@@ -674,6 +674,7 @@ GetUserFacingImagesForSpecialKeywordsMap() {
             {"FLOATING_POINT_LITERAL", "floating point literal"},
             {"IDENTIFIER", "identifier"},
             {"INTEGER_LITERAL", "integer literal"},
+            {"KW_AT_IN_AT_TIME_ZONE", "AT"},
             {"KW_DEFINE_FOR_MACROS", "DEFINE for macros"},
             {"KW_EXCEPT_IN_SET_OP", "EXCEPT"},
             {"KW_FULL_IN_SET_OP", "FULL"},

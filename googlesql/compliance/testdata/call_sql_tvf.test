@@ -113,6 +113,20 @@ AS (
 );
 ==
 
+[required_features=TABLE_VALUED_FUNCTIONS,CREATE_TABLE_FUNCTION,TEMPLATE_FUNCTIONS,FUNCTION_ARGUMENTS_WITH_DEFAULTS,COLUMN_LIST_SPEC]
+[prepare_database_additional_features=COLUMN_LIST_SPEC]
+[prepare_database]
+# The default value is an analysis constant but not a literal, so resolving
+# this statement requires a constant evaluator to be set in the AnalyzerOptions
+# used to create the test database.
+CREATE TABLE FUNCTION tvf_with_evaluated_default_arg(
+    arg_t ANY TABLE,
+    cols COLUMN_LIST_SPEC DEFAULT COLUMNS(STRUCT(['x', 'y'] AS c).c))
+AS (
+  SELECT * FROM arg_t
+);
+==
+
 [name=tvf_call_nullary]
 SELECT rowid, x, y, z FROM tvf_nullary() ORDER BY rowid;
 --
@@ -265,3 +279,10 @@ ARRAY<STRUCT<rowid INT64, rowid INT64>>[known order:
 SELECT * FROM tvf_with_cte_shadowing_arg_table((SELECT 1 AS rowid))
 --
 ARRAY<STRUCT<str_from_body_cte STRING>>[{"a"}]
+==
+
+[required_features=TABLE_VALUED_FUNCTIONS,COLUMN_LIST_SPEC]
+[name=tvf_call_with_evaluated_default_arg]
+SELECT * FROM tvf_with_evaluated_default_arg((SELECT 1 AS x, 2 AS y))
+--
+ARRAY<STRUCT<x INT64, y INT64>>[{1, 2}]

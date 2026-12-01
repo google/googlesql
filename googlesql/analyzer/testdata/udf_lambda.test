@@ -1020,7 +1020,6 @@ ERROR: Collation "und:ci" in return type of user-defined function body is not al
 
 [prepare_database=udf_db_collation]
 [language_features=NONE,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+ANNOTATION_FRAMEWORK,+COLLATION_SUPPORT,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS]
-[no_java]
 
 # Lambda called with a collation parameter, with type annotation on function argument enabled.
 # TODO b/512814252 - Add test for lambda returning a collation
@@ -1043,9 +1042,26 @@ CreateFunctionStmt
       +-Literal(type=STRING, value="und:ci", preserve_in_literal_remover=TRUE)
 ==
 
+# Concrete UDF whose result annotations come from its STRING argument.
+[prepare_database=udf_db_collation]
+[language_features=NONE,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+ANNOTATION_FRAMEWORK,+COLLATION_SUPPORT,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS]
+create function f_apply_to_arg(p FUNCTION<STRING -> STRING>,
+                               s STRING) AS (p(s));
+--
+CreateFunctionStmt
++-name_path=f_apply_to_arg
++-return_type=STRING
++-argument_name_list=[p, s]
++-signature=(FUNCTION<STRING->STRING> p, STRING s) -> STRING
++-language="SQL"
++-code="p(s)"
++-function_expression=
+  +-FunctionCall(FUNCTION_TYPED_PARAMETER:p(STRING) -> STRING)
+    +-ArgumentRef(type=STRING, name="s")
+==
+
 [use_database=udf_db_collation]
 [language_features=NONE,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+ANNOTATION_FRAMEWORK,+COLLATION_SUPPORT]
-[no_java]
 
 # Lambda returns collated string
 SELECT 'abc' = f_with_collation(s -> COLLATE(s, 'und:ci'), 'abc');
@@ -1077,6 +1093,42 @@ QueryStmt
     |     +-collation_list=[und:ci]
     +-input_scan=
       +-SingleRowScan
+==
+
+# A concrete UDF called with both a lambda argument and an annotated argument is
+# re-resolved with the argument annotation. Collation itself is dropped from
+# concrete STRING parameters, so this uses the test-only SampleAnnotation.
+[use_database=udf_db_collation]
+[enable_sample_annotation]
+[language_features=NONE,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+ANNOTATION_FRAMEWORK,+COLLATION_SUPPORT,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS,+ALL_TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS]
+SELECT f_apply_to_arg(s -> s, string) FROM AnnotatedTable;
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#9 AS `$col1` [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#9]
+    +-expr_list=
+    | +-$col1#9 :=
+    |   +-FunctionCall(Lazy_resolution_function:f_apply_to_arg(FUNCTION<STRING->STRING> p, STRING s) -> STRING)
+    |     +-FunctionArgument
+    |     | +-inline_lambda=
+    |     |   +-InlineLambda
+    |     |     +-argument_list=[$lambda_arg.s#8]
+    |     |     +-body=
+    |     |       +-ColumnRef(type=STRING, column=$lambda_arg.s#8)
+    |     +-FunctionArgument
+    |       +-expr=
+    |         +-ColumnRef(type=STRING, type_annotation_map={SampleAnnotation:0}, column=AnnotatedTable.string#1{SampleAnnotation:0})
+    +-input_scan=
+      +-TableScan(column_list=[AnnotatedTable.string#1{SampleAnnotation:0}], table=AnnotatedTable, column_index_list=[0])
+
+With Templated SQL function call:
+  Lazy_resolution_function:f_apply_to_arg(FUNCTION<STRING->STRING> p, STRING s) -> STRING
+containing resolved templated expression:
+FunctionCall(FUNCTION_TYPED_PARAMETER:p(STRING) -> STRING)
++-ArgumentRef(type=STRING, type_annotation_map={SampleAnnotation:0}, name="s")
 ==
 
 #####

@@ -57,7 +57,7 @@ struct LoadInstruction {
 // If proto_file_name is not found in descriptor_pool, then fetch it from the
 // descriptor_database and add it to the stack. Returns false if there was an
 // error.
-bool AddToStackIfMissing(const std::string& proto_file_name,
+bool AddToStackIfMissing(absl::string_view proto_file_name,
                          google::protobuf::DescriptorPool* descriptor_pool,
                          google::protobuf::DescriptorDatabase* descriptor_database,
                          std::stack<LoadInstruction>& output_stack) {

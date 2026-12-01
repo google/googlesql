@@ -17,6 +17,7 @@
 // Tests of relational operators that don't warrant their own files.
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -29,8 +30,10 @@
 
 #include "googlesql/base/logging.h"
 #include "googlesql/common/evaluator_test_table.h"
+#include "googlesql/common/internal_value.h"
 #include "googlesql/base/testing/status_matchers.h"
 #include "googlesql/common/thread_stack.h"
+#include "googlesql/public/collator.h"
 #include "googlesql/public/evaluator_table_iterator.h"
 #include "googlesql/public/function_signature.h"
 #include "googlesql/public/functions/array_zip_mode.pb.h"
@@ -80,11 +83,13 @@ using ::testing::Eq;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 using ::testing::IsNull;
+using ::testing::Pair;
 using ::testing::Pointee;
 using ::testing::PrintToString;
 using ::testing::SizeIs;
 using ::testing::StrEq;
 using ::testing::UnorderedElementsAre;
+using ::testing::UnorderedElementsAreArray;
 using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
 
@@ -4975,6 +4980,529 @@ TEST_F(CreateIteratorTest, LimitOp_UnorderedInput) {
   ASSERT_EQ(data.size(), 1);
   EXPECT_EQ(Tuple(&iter->Schema(), &data[0]).DebugString(), "<a:1,b:10>");
   EXPECT_TRUE(context->IsDeterministicOutput());
+
+  // Error while peeking at the second row of an unordered input (after the
+  // first row succeeded) marks the output as non-deterministic. Tested here
+  // rather than in a file-based compliance .test file because compliance tests
+  // only report non-determinism when the statement succeeds, which would
+  // require wrapping in IFERROR/NULLIFERROR (unsupported without per-engine
+  // known_errors exclusions).
+  VariableId div_out("div_out");
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto deref_a, DerefExpr::Create(a, Int64Type()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto one_expr, ConstExpr::Create(Int64(1)));
+  std::vector<std::unique_ptr<ValueExpr>> div_args;
+  div_args.push_back(std::move(one_expr));
+  div_args.push_back(std::move(deref_a));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto div_call,
+                       ScalarFunctionCallExpr::Create(
+                           CreateFunction(FunctionKind::kDiv, Int64Type()),
+                           std::move(div_args)));
+  std::vector<std::unique_ptr<ExprArg>> compute_map;
+  compute_map.push_back(
+      std::make_unique<ExprArg>(div_out, std::move(div_call)));
+  // TestTupleIterator reverses values when preserves_order is false, so row 1
+  // has a = 1 (succeeds) and row 2 has a = 0 (fails with division by zero).
+  const std::vector<TupleData> one_then_error =
+      CreateTestTupleDatas({{Int64(0)}, {Int64(1)}});
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto compute_op,
+      ComputeOp::Create(std::move(compute_map),
+                        absl::WrapUnique(new TestRelationalOp(
+                            {a}, one_then_error, /*preserves_order=*/false))));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto deref_row_count4,
+                       DerefExpr::Create(row_count, Int64Type()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto deref_offset4,
+                       DerefExpr::Create(offset, Int64Type()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      limit_op,
+      LimitOp::Create(std::move(deref_row_count4), std::move(deref_offset4),
+                      std::move(compute_op), /*is_order_preserving=*/false));
+  GOOGLESQL_ASSERT_OK(limit_op->SetSchemasForEvaluation({&params_schema}));
+  set_params_and_context(Int64(1), Int64(0));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      iter, limit_op->CreateIterator({&params_data}, /*num_extra_slots=*/0,
+                                     context.get()));
+  EXPECT_THAT(ReadFromTupleIterator(iter.get()),
+              StatusIs(absl::StatusCode::kOutOfRange));
+  EXPECT_FALSE(context->IsDeterministicOutput());
+}
+
+TEST_F(CreateIteratorTest, LimitOpUnorderedEarlyStop) {
+  VariableId a("a"), div_out("div_out");
+  auto wrap_with_div = [&a, &div_out](std::unique_ptr<RelationalOp> input)
+      -> absl::StatusOr<std::unique_ptr<RelationalOp>> {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<DerefExpr> deref_a,
+                     DerefExpr::Create(a, Int64Type()));
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ConstExpr> one_expr,
+                     ConstExpr::Create(Int64(1)));
+    std::vector<std::unique_ptr<ValueExpr>> div_args;
+    div_args.push_back(std::move(one_expr));
+    div_args.push_back(std::move(deref_a));
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ScalarFunctionCallExpr> div_call,
+                     ScalarFunctionCallExpr::Create(
+                         CreateFunction(FunctionKind::kDiv, Int64Type()),
+                         std::move(div_args)));
+    std::vector<std::unique_ptr<ExprArg>> compute_map;
+    compute_map.push_back(
+        std::make_unique<ExprArg>(div_out, std::move(div_call)));
+    return ComputeOp::Create(std::move(compute_map), std::move(input));
+  };
+
+  auto make_limit_op =
+      [&](Value row_count_val, Value offset_val,
+          std::vector<std::vector<Value>> rows, bool input_preserves_order,
+          bool with_div) -> absl::StatusOr<std::unique_ptr<LimitOp>> {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ConstExpr> count_expr,
+                     ConstExpr::Create(std::move(row_count_val)));
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ConstExpr> offset_expr,
+                     ConstExpr::Create(std::move(offset_val)));
+    std::unique_ptr<RelationalOp> input = std::make_unique<TestRelationalOp>(
+        std::vector<VariableId>{a}, CreateTestTupleDatas(rows),
+        input_preserves_order);
+    if (with_div) {
+      GOOGLESQL_ASSIGN_OR_RETURN(input, wrap_with_div(std::move(input)));
+    }
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<LimitOp> limit_op,
+        LimitOp::Create(std::move(count_expr), std::move(offset_expr),
+                        std::move(input), /*is_order_preserving=*/false));
+    GOOGLESQL_RETURN_IF_ERROR(limit_op->SetSchemasForEvaluation({}));
+    return limit_op;
+  };
+
+  auto pull_one_row_deterministic =
+      [&](Value row_count_val, Value offset_val,
+          std::vector<std::vector<Value>> rows, bool input_preserves_order,
+          bool with_div,
+          const EvaluationOptions& options) -> absl::StatusOr<bool> {
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<LimitOp> limit_op,
+        make_limit_op(std::move(row_count_val), std::move(offset_val),
+                      std::move(rows), input_preserves_order, with_div));
+    EvaluationContext context(options);
+    LanguageOptions lang_options;
+    lang_options.EnableLanguageFeature(FEATURE_LIMIT_ALL);
+    context.SetLanguageOptions(lang_options);
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<TupleIterator> iter,
+        limit_op->CreateIterator({}, /*num_extra_slots=*/0, &context));
+    if (iter->Next() == nullptr) {
+      GOOGLESQL_RETURN_IF_ERROR(iter->Status());
+      return absl::InternalError("Expected at least one row from LimitOp");
+    }
+    return context.IsDeterministicOutput();
+  };
+
+  const EvaluationOptions default_options;
+
+  // Bounded unordered LIMIT stops early after 1 row: buffering still detects
+  // extra rows even without draining the iterator.
+  EXPECT_THAT(
+      pull_one_row_deterministic(Int64(1), Int64(0), {{Int64(1)}, {Int64(2)}},
+                                 /*input_preserves_order=*/false,
+                                 /*with_div=*/false, default_options),
+      IsOkAndHolds(false));
+  EXPECT_THAT(pull_one_row_deterministic(Int64(2), Int64(0),
+                                         {{Int64(1)}, {Int64(2)}, {Int64(3)}},
+                                         /*input_preserves_order=*/false,
+                                         /*with_div=*/false, default_options),
+              IsOkAndHolds(false));
+  EXPECT_THAT(
+      pull_one_row_deterministic(Int64(2), Int64(0), {{Int64(1)}, {Int64(2)}},
+                                 /*input_preserves_order=*/false,
+                                 /*with_div=*/false, default_options),
+      IsOkAndHolds(true));
+
+  // Unordered OFFSET > 0 (both bounded and LIMIT ALL) marks non-deterministic
+  // on row 1, while LIMIT ALL OFFSET 0 streams deterministically.
+  EXPECT_THAT(
+      pull_one_row_deterministic(Int64(1), Int64(1), {{Int64(1)}, {Int64(2)}},
+                                 /*input_preserves_order=*/false,
+                                 /*with_div=*/false, default_options),
+      IsOkAndHolds(false));
+  EXPECT_THAT(pull_one_row_deterministic(NullInt64(), Int64(1),
+                                         {{Int64(1)}, {Int64(2)}},
+                                         /*input_preserves_order=*/false,
+                                         /*with_div=*/false, default_options),
+              IsOkAndHolds(false));
+  EXPECT_THAT(pull_one_row_deterministic(NullInt64(), Int64(0),
+                                         {{Int64(1)}, {Int64(2)}},
+                                         /*input_preserves_order=*/false,
+                                         /*with_div=*/false, default_options),
+              IsOkAndHolds(true));
+
+  // Upper expression error on row 1 (such as 1/a) still records
+  // non-determinism because LimitTupleIterator buffered before yielding row 1.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<LimitOp> limit_op,
+        make_limit_op(Int64(1), Int64(0), {{Int64(1)}, {Int64(0)}},
+                      /*input_preserves_order=*/false, /*with_div=*/false));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<RelationalOp> upper_compute,
+                         wrap_with_div(std::move(limit_op)));
+    GOOGLESQL_ASSERT_OK(upper_compute->SetSchemasForEvaluation({}));
+
+    EvaluationContext context(default_options);
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<TupleIterator> iter,
+        upper_compute->CreateIterator({}, /*num_extra_slots=*/0, &context));
+    EXPECT_THAT(ReadFromTupleIterator(iter.get()),
+                StatusIs(absl::StatusCode::kOutOfRange));
+    EXPECT_FALSE(context.IsDeterministicOutput());
+  }
+
+  // Deferred error on row 2 of LIMIT 2 is emitted after row 1, while
+  // non-determinism is already recorded when row 1 is yielded.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<LimitOp> limit_op,
+        make_limit_op(Int64(2), Int64(0), {{Int64(0)}, {Int64(1)}},
+                      /*input_preserves_order=*/false, /*with_div=*/true));
+    EvaluationContext context(default_options);
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<TupleIterator> iter,
+        limit_op->CreateIterator({}, /*num_extra_slots=*/0, &context));
+    EXPECT_NE(iter->Next(), nullptr);
+    GOOGLESQL_EXPECT_OK(iter->Status());
+    EXPECT_FALSE(context.IsDeterministicOutput());
+    EXPECT_EQ(iter->Next(), nullptr);
+    EXPECT_THAT(iter->Status(), StatusIs(absl::StatusCode::kOutOfRange));
+  }
+
+  // Error while skipping unordered OFFSET in FillBuffer() produces 0 output
+  // rows and keeps the output deterministic.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<LimitOp> limit_op,
+        make_limit_op(Int64(1), Int64(1), {{Int64(1)}, {Int64(0)}},
+                      /*input_preserves_order=*/false, /*with_div=*/true));
+    EvaluationContext context(default_options);
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<TupleIterator> iter,
+        limit_op->CreateIterator({}, /*num_extra_slots=*/0, &context));
+    EXPECT_THAT(ReadFromTupleIterator(iter.get()),
+                StatusIs(absl::StatusCode::kOutOfRange));
+    EXPECT_TRUE(context.IsDeterministicOutput());
+  }
+
+  // Buffering respects EvaluationOptions::max_intermediate_byte_size.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<LimitOp> limit_op,
+        make_limit_op(Int64(2), Int64(0), {{Int64(1)}, {Int64(2)}},
+                      /*input_preserves_order=*/false, /*with_div=*/false));
+    EvaluationContext memory_context(
+        GetIntermediateMemoryEvaluationOptions(/*total_bytes=*/1));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<TupleIterator> iter,
+        limit_op->CreateIterator({}, /*num_extra_slots=*/0, &memory_context));
+    EXPECT_THAT(ReadFromTupleIterator(iter.get()),
+                StatusIs(absl::StatusCode::kResourceExhausted));
+  }
+
+  // Ordered input stays streaming and does not evaluate trailing error rows.
+  EXPECT_THAT(
+      pull_one_row_deterministic(Int64(1), Int64(0), {{Int64(1)}, {Int64(0)}},
+                                 /*input_preserves_order=*/true,
+                                 /*with_div=*/true, default_options),
+      IsOkAndHolds(true));
+  EXPECT_THAT(
+      pull_one_row_deterministic(Int64(2), Int64(0), {{Int64(1)}, {Int64(0)}},
+                                 /*input_preserves_order=*/true,
+                                 /*with_div=*/true, default_options),
+      IsOkAndHolds(true));
+
+  // return_early_from_exists_subquery keeps unordered LIMIT streaming so
+  // EXISTS can return early without reading extra rows.
+  EvaluationOptions exists_options;
+  exists_options.return_early_from_exists_subquery = true;
+  EXPECT_THAT(
+      pull_one_row_deterministic(Int64(1), Int64(0), {{Int64(1)}, {Int64(2)}},
+                                 /*input_preserves_order=*/false,
+                                 /*with_div=*/false, exists_options),
+      IsOkAndHolds(true));
+
+  // When a streaming iterator IS drained (under
+  // return_early_from_exists_subquery or LIMIT ALL), Finish() detects trailing
+  // errors after valid row 1 (both on the peek loop for LIMIT 1 and via
+  // output_everything requiring iter_status OK for LIMIT 2 / LIMIT ALL).
+  for (const auto& [limit_val, options] :
+       std::vector<std::pair<Value, EvaluationOptions>>{
+           {Int64(1), exists_options},
+           {Int64(2), exists_options},
+           {NullInt64(), default_options}}) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<LimitOp> limit_op,
+        make_limit_op(limit_val, Int64(0), {{Int64(0)}, {Int64(1)}},
+                      /*input_preserves_order=*/false, /*with_div=*/true));
+    EvaluationContext context(options);
+    LanguageOptions lang_options;
+    lang_options.EnableLanguageFeature(FEATURE_LIMIT_ALL);
+    context.SetLanguageOptions(lang_options);
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<TupleIterator> iter,
+        limit_op->CreateIterator({}, /*num_extra_slots=*/0, &context));
+    EXPECT_THAT(ReadFromTupleIterator(iter.get()),
+                StatusIs(absl::StatusCode::kOutOfRange));
+    EXPECT_FALSE(context.IsDeterministicOutput());
+  }
+}
+
+TEST_F(CreateIteratorTest, LimitOpPartialOrderSortWithTies) {
+  VariableId in_k("in_k"), in_v("in_v"), k("k"), v("v");
+  auto make_sorted_limit_op = [&](Value row_count_val, Value offset_val,
+                                  std::vector<std::vector<Value>> rows)
+      -> absl::StatusOr<std::unique_ptr<LimitOp>> {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<DerefExpr> deref_k,
+                     DerefExpr::Create(in_k, Int64Type()));
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<DerefExpr> deref_v,
+                     DerefExpr::Create(in_v, Int64Type()));
+    std::vector<std::unique_ptr<KeyArg>> keys;
+    keys.push_back(
+        std::make_unique<KeyArg>(k, std::move(deref_k), KeyArg::kAscending));
+    std::vector<std::unique_ptr<ExprArg>> values;
+    values.push_back(std::make_unique<ExprArg>(v, std::move(deref_v)));
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<SortOp> sort_op,
+        SortOp::Create(
+            std::move(keys), std::move(values), /*limit=*/nullptr,
+            /*offset=*/nullptr,
+            std::make_unique<TestRelationalOp>(
+                std::vector<VariableId>{in_k, in_v}, CreateTestTupleDatas(rows),
+                /*preserves_order=*/false),
+            /*is_order_preserving=*/true,
+            /*is_stable_sort=*/false));
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ConstExpr> count_expr,
+                     ConstExpr::Create(std::move(row_count_val)));
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ConstExpr> offset_expr,
+                     ConstExpr::Create(std::move(offset_val)));
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<LimitOp> limit_op,
+        LimitOp::Create(std::move(count_expr), std::move(offset_expr),
+                        std::move(sort_op), /*is_order_preserving=*/true));
+    GOOGLESQL_RETURN_IF_ERROR(limit_op->SetSchemasForEvaluation({}));
+    return limit_op;
+  };
+
+  auto pull_one_row_deterministic = [&](Value row_count_val, Value offset_val,
+                                        std::vector<std::vector<Value>> rows,
+                                        bool scramble) -> absl::StatusOr<bool> {
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<LimitOp> limit_op,
+        make_sorted_limit_op(std::move(row_count_val), std::move(offset_val),
+                             std::move(rows)));
+    EvaluationOptions options;
+    options.scramble_undefined_orderings = scramble;
+    EvaluationContext context(options);
+    LanguageOptions lang_options;
+    lang_options.EnableLanguageFeature(FEATURE_LIMIT_ALL);
+    context.SetLanguageOptions(lang_options);
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<TupleIterator> iter,
+        limit_op->CreateIterator({}, /*num_extra_slots=*/0, &context));
+    if (iter->Next() == nullptr) {
+      GOOGLESQL_RETURN_IF_ERROR(iter->Status());
+      return absl::InternalError("Expected at least one row from LimitOp");
+    }
+    return context.IsDeterministicOutput();
+  };
+
+  const std::vector<std::vector<Value>> tied_rows = {
+      {Int64(1), Int64(10)}, {Int64(1), Int64(20)}, {Int64(2), Int64(30)}};
+  const std::vector<std::vector<Value>> unique_rows = {{Int64(1), Int64(10)},
+                                                       {Int64(2), Int64(20)}};
+
+  // When scrambling is enabled, SortOp leaves PreservesOrder() false for tied
+  // keys, so early stops on LIMIT, LIMIT OFFSET, and LIMIT ALL OFFSET > 0 all
+  // record non-determinism. Strictly unique keys stay ordered & deterministic.
+  EXPECT_THAT(pull_one_row_deterministic(Int64(1), Int64(0), tied_rows, true),
+              IsOkAndHolds(false));
+  EXPECT_THAT(pull_one_row_deterministic(Int64(1), Int64(1), tied_rows, true),
+              IsOkAndHolds(false));
+  EXPECT_THAT(
+      pull_one_row_deterministic(NullInt64(), Int64(1), tied_rows, true),
+      IsOkAndHolds(false));
+  EXPECT_THAT(pull_one_row_deterministic(Int64(1), Int64(0), unique_rows, true),
+              IsOkAndHolds(true));
+  EXPECT_THAT(pull_one_row_deterministic(Int64(1), Int64(1), unique_rows, true),
+              IsOkAndHolds(true));
+  EXPECT_THAT(
+      pull_one_row_deterministic(NullInt64(), Int64(1), unique_rows, true),
+      IsOkAndHolds(true));
+
+  // When scrambling is disabled, SortOp disables reordering unconditionally so
+  // SortTupleIterator::PreservesOrder() returns true even with ties.
+  EXPECT_THAT(pull_one_row_deterministic(Int64(1), Int64(0), tied_rows, false),
+              IsOkAndHolds(true));
+  EXPECT_THAT(
+      pull_one_row_deterministic(NullInt64(), Int64(1), tied_rows, false),
+      IsOkAndHolds(true));
+}
+
+TEST_F(CreateIteratorTest, GraphPathOpDeterministicOrder) {
+  VariableId node_var("n");
+  std::vector<TupleData> node_tuples;
+  std::vector<std::string> expected_identifiers;
+  constexpr int kNumNodes = 20;
+  node_tuples.reserve(kNumNodes);
+  expected_identifiers.reserve(kNumNodes);
+  for (int i = 0; i < kNumNodes; ++i) {
+    std::string identifier = absl::StrCat("node_", i);
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value node,
+                         GraphNode({"g"}, identifier, {}, {}, "Node"));
+    node_tuples.push_back(CreateTestTupleData({node}));
+    expected_identifiers.push_back(identifier);
+  }
+
+  auto make_graph_path_op =
+      [&]() -> absl::StatusOr<std::unique_ptr<GraphPathOp>> {
+    std::vector<GraphPathFactorOpInfo> factors;
+    factors.push_back(GraphPathFactorOpInfo{
+        .variables = {node_var},
+        .rel_op = std::make_unique<TestRelationalOp>(
+            std::vector<VariableId>{node_var}, node_tuples,
+            /*preserves_order=*/true),
+        .orientation = std::nullopt,
+        .cost_slot_index = std::nullopt});
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<GraphPathOp> op,
+        GraphPathOp::Create(std::move(factors), /*path=*/VariableId(),
+                            /*path_type=*/nullptr, /*cost=*/VariableId(),
+                            /*cost_type=*/nullptr,
+                            std::make_unique<GraphPathPrefixInfo>()));
+    GOOGLESQL_RETURN_IF_ERROR(op->SetSchemasForEvaluation(EmptyParamsSchemas()));
+    return op;
+  };
+
+  auto run_once = [&](const EvaluationOptions& options)
+      -> absl::StatusOr<std::vector<std::string>> {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<GraphPathOp> op, make_graph_path_op());
+    EvaluationContext context(options);
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<TupleIterator> iter,
+        op->CreateIterator(EmptyParams(), /*num_extra_slots=*/0, &context));
+    GOOGLESQL_ASSIGN_OR_RETURN(std::vector<TupleData> data,
+                     ReadFromTupleIterator(iter.get()));
+    std::vector<std::string> identifiers;
+    identifiers.reserve(data.size());
+    for (const TupleData& row : data) {
+      identifiers.push_back(std::string(row.slot(0).value().GetIdentifier()));
+    }
+    return identifiers;
+  };
+
+  // Without scrambling, repeated executions must emit nodes in deterministic
+  // insertion order rather than randomized flat_hash_map iteration order.
+  for (int run = 0; run < 20; ++run) {
+    EXPECT_THAT(run_once(EvaluationOptions()),
+                IsOkAndHolds(expected_identifiers));
+  }
+
+  // With scrambling enabled, repeated executions must still agree with each
+  // other deterministically.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<std::string> first_scrambled_run,
+                       run_once(GetScramblingEvaluationOptions()));
+  EXPECT_THAT(first_scrambled_run,
+              UnorderedElementsAreArray(expected_identifiers));
+  for (int run = 1; run < 20; ++run) {
+    EXPECT_THAT(run_once(GetScramblingEvaluationOptions()),
+                IsOkAndHolds(first_scrambled_run));
+  }
+}
+
+TEST_F(CreateIteratorTest, QuantifiedGraphPathOpDeterministicOrder) {
+  VariableId head_var("head");
+  VariableId edge_var("e");
+  VariableId tail_var("tail");
+  VariableId group_edge_var("edges");
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value start_node,
+                       GraphNode({"g"}, "start", {}, {}, "Node"));
+
+  std::vector<TupleData> hop_tuples;
+  std::vector<std::string> expected_tail_identifiers;
+  constexpr int kNumPaths = 20;
+  hop_tuples.reserve(kNumPaths);
+  expected_tail_identifiers.reserve(kNumPaths);
+  const ArrayType* edge_array_type = nullptr;
+  for (int i = 0; i < kNumPaths; ++i) {
+    std::string tail_id = absl::StrCat("dest_", i);
+    std::string edge_id = absl::StrCat("edge_", i);
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value tail_node,
+                         GraphNode({"g"}, tail_id, {}, {}, "Node"));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value edge, GraphEdge({"g"}, edge_id, {}, {}, "Edge",
+                                               "start", tail_id));
+    if (edge_array_type == nullptr) {
+      edge_array_type = MakeArrayType(edge.type());
+    }
+    hop_tuples.push_back(CreateTestTupleData({start_node, edge, tail_node}));
+    expected_tail_identifiers.push_back(tail_id);
+  }
+
+  auto make_quantified_graph_path_op =
+      [&]() -> absl::StatusOr<std::unique_ptr<QuantifiedGraphPathOp>> {
+    auto path_primary_op = std::make_unique<TestRelationalOp>(
+        std::vector<VariableId>{head_var, edge_var, tail_var}, hop_tuples,
+        /*preserves_order=*/true);
+    QuantifiedGraphPathOp::VariablesInfo variables{
+        .head = head_var,
+        .tail = tail_var,
+        .group_variables = {QuantifiedGraphPathOp::GroupVariableInfo{
+            .group_variable = group_edge_var,
+            .array_type = edge_array_type,
+            .singleton_slot_index = 1}},
+    };
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ValueExpr> lower_bound,
+                     ConstExpr::Create(Int64(1)));
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ValueExpr> upper_bound,
+                     ConstExpr::Create(Int64(1)));
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<QuantifiedGraphPathOp> op,
+        QuantifiedGraphPathOp::Create(
+            /*starting_node_op=*/nullptr, std::move(path_primary_op),
+            std::move(variables), std::move(lower_bound),
+            std::move(upper_bound), /*path_type=*/nullptr,
+            /*cost_type=*/nullptr, std::make_unique<GraphPathPrefixInfo>()));
+    GOOGLESQL_RETURN_IF_ERROR(op->SetSchemasForEvaluation(EmptyParamsSchemas()));
+    return op;
+  };
+
+  auto run_once = [&](const EvaluationOptions& options)
+      -> absl::StatusOr<std::vector<std::string>> {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QuantifiedGraphPathOp> op,
+                     make_quantified_graph_path_op());
+    EvaluationContext context(options);
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<TupleIterator> iter,
+        op->CreateIterator(EmptyParams(), /*num_extra_slots=*/0, &context));
+    GOOGLESQL_ASSIGN_OR_RETURN(std::vector<TupleData> data,
+                     ReadFromTupleIterator(iter.get()));
+    std::vector<std::string> tail_identifiers;
+    tail_identifiers.reserve(data.size());
+    for (const TupleData& row : data) {
+      tail_identifiers.push_back(
+          std::string(row.slot(2).value().GetIdentifier()));
+    }
+    return tail_identifiers;
+  };
+
+  // Without scrambling, repeated executions must emit paths in deterministic
+  // insertion order rather than randomized flat_hash_map iteration order.
+  for (int run = 0; run < 20; ++run) {
+    EXPECT_THAT(run_once(EvaluationOptions()),
+                IsOkAndHolds(expected_tail_identifiers));
+  }
+
+  // With scrambling enabled, repeated executions must still agree with each
+  // other deterministically.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<std::string> first_scrambled_run,
+                       run_once(GetScramblingEvaluationOptions()));
+  EXPECT_THAT(first_scrambled_run,
+              UnorderedElementsAreArray(expected_tail_identifiers));
+  for (int run = 1; run < 20; ++run) {
+    EXPECT_THAT(run_once(GetScramblingEvaluationOptions()),
+                IsOkAndHolds(first_scrambled_run));
+  }
 }
 
 TEST_F(CreateIteratorTest, EnumerateOp) {
@@ -5570,6 +6098,285 @@ TEST_F(CreateIteratorTest, PivotOpUnorderedArrayGrouping) {
       run_pivot_with_array_keys(Array({Int64(1), Int64(1)}, kIgnoresOrder),
                                 Array({Int64(1), Int64(1)}, kIgnoresOrder)),
       IsOkAndHolds(true));
+}
+
+// Evaluates a single-group PivotOp with COUNT(v) over `for_values` against
+// `pivot_in_values`, returning `{is_deterministic_output, per_pivot_counts}`.
+absl::StatusOr<std::pair<bool, std::vector<int64_t>>> RunPivotForValues(
+    const Type* for_type, absl::Span<const Value> for_values,
+    absl::Span<const Value> pivot_in_values) {
+  VariableId k("k"), for_col("for_col"), v("v");
+
+  std::vector<TupleData> tuples;
+  tuples.reserve(for_values.size());
+  for (const Value& for_val : for_values) {
+    TupleData row(/*num_slots=*/3);
+    row.mutable_slot(0)->SetValue(Int64(1));
+    row.mutable_slot(1)->SetValue(for_val);
+    row.mutable_slot(2)->SetValue(Int64(1));
+    tuples.push_back(std::move(row));
+  }
+
+  auto input_op = std::make_unique<TestRelationalOp>(
+      std::vector<VariableId>{k, for_col, v}, std::move(tuples),
+      /*preserves_order=*/true);
+
+  GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ValueExpr> deref_k,
+                   DerefExpr::Create(k, Int64Type()));
+  std::vector<std::unique_ptr<KeyArg>> keys;
+  keys.push_back(std::make_unique<KeyArg>(k, std::move(deref_k)));
+
+  GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ValueExpr> deref_for,
+                   DerefExpr::Create(for_col, for_type));
+
+  std::vector<std::unique_ptr<ExprArg>> pivot_values;
+  std::vector<std::unique_ptr<AggregateArg>> aggregators;
+  pivot_values.reserve(pivot_in_values.size());
+  aggregators.reserve(pivot_in_values.size());
+  for (size_t i = 0; i < pivot_in_values.size(); ++i) {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ValueExpr> pv_expr,
+                     ConstExpr::Create(pivot_in_values[i]));
+    pivot_values.push_back(std::make_unique<ExprArg>(std::move(pv_expr)));
+
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ValueExpr> deref_v,
+                     DerefExpr::Create(v, Int64Type()));
+    std::vector<std::unique_ptr<ValueExpr>> agg_args;
+    agg_args.push_back(std::move(deref_v));
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<AggregateArg> agg_arg,
+        AggregateArg::Create(VariableId(absl::StrCat("cnt_", i)),
+                             std::make_unique<BuiltinAggregateFunction>(
+                                 FunctionKind::kCount, Int64Type(),
+                                 /*num_input_fields=*/1, Int64Type()),
+                             std::move(agg_args)));
+    aggregators.push_back(std::move(agg_arg));
+  }
+
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<PivotOp> pivot_op,
+      PivotOp::Create(std::move(keys), std::move(deref_for),
+                      std::move(pivot_values), std::move(aggregators),
+                      std::move(input_op)));
+  GOOGLESQL_RETURN_IF_ERROR(pivot_op->SetSchemasForEvaluation(EmptyParamsSchemas()));
+
+  EvaluationContext context((EvaluationOptions()));
+  GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<TupleIterator> iter,
+                   pivot_op->CreateIterator(EmptyParams(),
+                                            /*num_extra_slots=*/0, &context));
+  GOOGLESQL_ASSIGN_OR_RETURN(std::vector<TupleData> output,
+                   ReadFromTupleIterator(iter.get()));
+  std::vector<int64_t> counts;
+  if (!output.empty()) {
+    counts.reserve(pivot_in_values.size());
+    for (size_t i = 0; i < pivot_in_values.size(); ++i) {
+      counts.push_back(
+          output[0].slot(1 + static_cast<int>(i)).value().int64_value());
+    }
+  }
+  return std::make_pair(context.IsDeterministicOutput(), std::move(counts));
+}
+
+TEST(PivotOpTest, UnorderedArrayForExprNonDeterministic) {
+  const ArrayType* int_array_type = Int64ArrayType();
+
+  // Unordered FOR array matching the pivot value in the same order: matching
+  // depends on element order, so output is non-deterministic.
+  EXPECT_THAT(RunPivotForValues(int_array_type,
+                                {Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                                {Array({Int64(1), Int64(2)}, kPreservesOrder)}),
+              IsOkAndHolds(Pair(false, ElementsAre(1))));
+
+  // Unordered FOR array with a different permutation of the same elements:
+  // fails strict positional equality, yet still non-deterministic.
+  EXPECT_THAT(RunPivotForValues(int_array_type,
+                                {Array({Int64(2), Int64(1)}, kIgnoresOrder)},
+                                {Array({Int64(1), Int64(2)}, kPreservesOrder)}),
+              IsOkAndHolds(Pair(false, ElementsAre(0))));
+
+  // Multiple IN values where a later value bag-matches the unordered FOR array.
+  EXPECT_THAT(RunPivotForValues(int_array_type,
+                                {Array({Int64(2), Int64(1)}, kIgnoresOrder)},
+                                {Array({Int64(3), Int64(4)}, kPreservesOrder),
+                                 Array({Int64(1), Int64(2)}, kPreservesOrder)}),
+              IsOkAndHolds(Pair(false, ElementsAre(0, 0))));
+
+  // Symmetric case: unordered pivot IN value vs ordered FOR array.
+  EXPECT_THAT(RunPivotForValues(int_array_type,
+                                {Array({Int64(1), Int64(2)}, kPreservesOrder)},
+                                {Array({Int64(2), Int64(1)}, kIgnoresOrder)}),
+              IsOkAndHolds(Pair(false, ElementsAre(0))));
+
+  // Unordered array containing NULL and non-NULL element in permuted order.
+  EXPECT_THAT(
+      RunPivotForValues(int_array_type,
+                        {Array({Int64(1), NullInt64()}, kIgnoresOrder)},
+                        {Array({NullInt64(), Int64(1)}, kPreservesOrder)}),
+      IsOkAndHolds(Pair(false, ElementsAre(0))));
+
+  // Multi-row input: a deterministic disjoint row followed by a bag-equatable
+  // unordered row and a later deterministic matching row must latch and keep
+  // non-deterministic output while still aggregating the matching row.
+  EXPECT_THAT(RunPivotForValues(int_array_type,
+                                {Array({Int64(3), Int64(4)}, kIgnoresOrder),
+                                 Array({Int64(2), Int64(1)}, kIgnoresOrder),
+                                 Array({Int64(1), Int64(2)}, kPreservesOrder)},
+                                {Array({Int64(1), Int64(2)}, kPreservesOrder)}),
+              IsOkAndHolds(Pair(false, ElementsAre(1))));
+}
+
+TEST(PivotOpTest, UnorderedArrayForExprDeterministic) {
+  const ArrayType* int_array_type = Int64ArrayType();
+
+  // Identical elements (single permutation), single-element, and empty
+  // unordered arrays remain deterministic.
+  EXPECT_THAT(RunPivotForValues(int_array_type,
+                                {Array({Int64(1), Int64(1)}, kIgnoresOrder)},
+                                {Array({Int64(1), Int64(1)}, kPreservesOrder)}),
+              IsOkAndHolds(Pair(true, ElementsAre(1))));
+  EXPECT_THAT(
+      RunPivotForValues(int_array_type, {Array({Int64(1)}, kIgnoresOrder)},
+                        {Array({Int64(1)}, kPreservesOrder)}),
+      IsOkAndHolds(Pair(true, ElementsAre(1))));
+  EXPECT_THAT(RunPivotForValues(int_array_type,
+                                {InternalValue::ArrayChecked(
+                                    int_array_type, kIgnoresOrder, {})},
+                                {Value::EmptyArray(int_array_type)}),
+              IsOkAndHolds(Pair(true, ElementsAre(1))));
+
+  // Disjoint same-length arrays, differing multiplicities, differing lengths,
+  // and NULL comparisons cannot match under any permutation -> deterministic.
+  EXPECT_THAT(RunPivotForValues(int_array_type,
+                                {Array({Int64(3), Int64(4)}, kIgnoresOrder)},
+                                {Array({Int64(1), Int64(2)}, kPreservesOrder)}),
+              IsOkAndHolds(Pair(true, ElementsAre(0))));
+  EXPECT_THAT(RunPivotForValues(
+                  int_array_type,
+                  {Array({Int64(1), Int64(1), Int64(2)}, kIgnoresOrder)},
+                  {Array({Int64(1), Int64(2), Int64(2)}, kPreservesOrder)}),
+              IsOkAndHolds(Pair(true, ElementsAre(0))));
+  EXPECT_THAT(RunPivotForValues(
+                  int_array_type, {Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                  {Array({Int64(1), Int64(2), Int64(3)}, kPreservesOrder)}),
+              IsOkAndHolds(Pair(true, ElementsAre(0))));
+  EXPECT_THAT(RunPivotForValues(int_array_type,
+                                {Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                                {Value::Null(int_array_type)}),
+              IsOkAndHolds(Pair(true, ElementsAre(0))));
+  EXPECT_THAT(RunPivotForValues(int_array_type, {Value::Null(int_array_type)},
+                                {Array({Int64(1), Int64(2)}, kIgnoresOrder)}),
+              IsOkAndHolds(Pair(true, ElementsAre(0))));
+
+  // Ordered arrays remain deterministic regardless of match.
+  EXPECT_THAT(RunPivotForValues(int_array_type,
+                                {Array({Int64(1), Int64(2)}, kPreservesOrder)},
+                                {Array({Int64(1), Int64(2)}, kPreservesOrder),
+                                 Array({Int64(2), Int64(1)}, kPreservesOrder)}),
+              IsOkAndHolds(Pair(true, ElementsAre(1, 0))));
+
+  // Empty input performs no comparisons against unordered pivot values.
+  EXPECT_THAT(RunPivotForValues(int_array_type, /*for_values=*/{},
+                                {Array({Int64(1), Int64(2)}, kIgnoresOrder)}),
+              IsOkAndHolds(Pair(true, IsEmpty())));
+}
+
+TEST(PivotOpTest, UnorderedArrayForExprNestedTypes) {
+  // Nested unordered array inside a STRUCT.
+  Value struct_for_match = Struct(
+      {{"id", Int64(1)}, {"arr", Array({Int64(2), Int64(1)}, kIgnoresOrder)}});
+  Value struct_pv_same_id =
+      Struct({{"id", Int64(1)},
+              {"arr", Array({Int64(1), Int64(2)}, kPreservesOrder)}});
+  Value struct_pv_diff_id =
+      Struct({{"id", Int64(2)},
+              {"arr", Array({Int64(1), Int64(2)}, kPreservesOrder)}});
+  EXPECT_THAT(RunPivotForValues(struct_for_match.type(), {struct_for_match},
+                                {struct_pv_same_id}),
+              IsOkAndHolds(Pair(false, ElementsAre(0))));
+  EXPECT_THAT(RunPivotForValues(struct_for_match.type(), {struct_for_match},
+                                {struct_pv_diff_id}),
+              IsOkAndHolds(Pair(true, ElementsAre(0))));
+
+  // Nested ARRAY<STRUCT<...>> with an unordered inner array.
+  Value nested_inner_for =
+      Array({Struct({{"id", Int64(1)},
+                     {"arr", Array({Int64(2), Int64(1)}, kIgnoresOrder)}})},
+            kPreservesOrder);
+  Value nested_inner_pv =
+      Array({Struct({{"id", Int64(1)},
+                     {"arr", Array({Int64(1), Int64(2)}, kPreservesOrder)}})},
+            kPreservesOrder);
+  EXPECT_THAT(RunPivotForValues(nested_inner_for.type(), {nested_inner_for},
+                                {nested_inner_pv}),
+              IsOkAndHolds(Pair(false, ElementsAre(0))));
+
+  // Nested ARRAY<STRUCT<...>> with an unordered outer array and ordered inner
+  // arrays.
+  Value nested_outer_for =
+      Array({Struct({{"id", Int64(2)},
+                     {"arr", Array({Int64(3), Int64(4)}, kPreservesOrder)}}),
+             Struct({{"id", Int64(1)},
+                     {"arr", Array({Int64(1), Int64(2)}, kPreservesOrder)}})},
+            kIgnoresOrder);
+  Value nested_outer_pv =
+      Array({Struct({{"id", Int64(1)},
+                     {"arr", Array({Int64(1), Int64(2)}, kPreservesOrder)}}),
+             Struct({{"id", Int64(2)},
+                     {"arr", Array({Int64(3), Int64(4)}, kPreservesOrder)}})},
+            kPreservesOrder);
+  EXPECT_THAT(RunPivotForValues(nested_outer_for.type(), {nested_outer_for},
+                                {nested_outer_pv}),
+              IsOkAndHolds(Pair(false, ElementsAre(0))));
+}
+
+TEST(PivotOpTest, UnorderedArrayForExprCollated) {
+  // Collated unordered arrays converted via ReplaceStringsWithCollationKeys
+  // preserve kIgnoresOrder.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const GoogleSqlCollator> ci_collator,
+                       MakeSqlCollator("und:ci"));
+  std::vector<std::unique_ptr<const GoogleSqlCollator>> child_collators;
+  child_collators.push_back(std::move(ci_collator));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const CompositeGoogleSqlCollator> array_ci_collator,
+      CompositeGoogleSqlCollator::Create(std::move(child_collators)));
+  const ArrayType* bytes_array_type = BytesArrayType();
+
+  // Case-insensitive ['a', 'A'] collapses to identical collation keys, so the
+  // unordered array has only one distinct element -> deterministic.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value collated_same_for,
+                       ReplaceStringsWithCollationKeys(
+                           Array({String("a"), String("A")}, kIgnoresOrder),
+                           bytes_array_type, array_ci_collator.get()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value collated_same_pv,
+                       ReplaceStringsWithCollationKeys(
+                           Array({String("A"), String("a")}, kPreservesOrder),
+                           bytes_array_type, array_ci_collator.get()));
+  EXPECT_THAT(RunPivotForValues(bytes_array_type, {collated_same_for},
+                                {collated_same_pv}),
+              IsOkAndHolds(Pair(true, ElementsAre(1))));
+
+  // Case-insensitive ['a', 'b'] (kIgnoresOrder) vs ['B', 'A'] has two distinct
+  // collation keys and bag-matches -> non-deterministic.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value collated_ab_for,
+                       ReplaceStringsWithCollationKeys(
+                           Array({String("a"), String("b")}, kIgnoresOrder),
+                           bytes_array_type, array_ci_collator.get()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value collated_ba_pv,
+                       ReplaceStringsWithCollationKeys(
+                           Array({String("B"), String("A")}, kPreservesOrder),
+                           bytes_array_type, array_ci_collator.get()));
+  EXPECT_THAT(
+      RunPivotForValues(bytes_array_type, {collated_ab_for}, {collated_ba_pv}),
+      IsOkAndHolds(Pair(false, ElementsAre(0))));
+
+  // Disjoint collated unordered arrays ['a', 'b'] vs ['C', 'D'] remain
+  // deterministic.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value collated_cd_pv,
+                       ReplaceStringsWithCollationKeys(
+                           Array({String("C"), String("D")}, kPreservesOrder),
+                           bytes_array_type, array_ci_collator.get()));
+  EXPECT_THAT(
+      RunPivotForValues(bytes_array_type, {collated_ab_for}, {collated_cd_pv}),
+      IsOkAndHolds(Pair(true, ElementsAre(0))));
 }
 
 TEST(UnorderedArrayCollisionTrackerTest, ContainerTypes) {

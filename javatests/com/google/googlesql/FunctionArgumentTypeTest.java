@@ -21,9 +21,11 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.ImmutableList;
 import com.google.googlesql.FunctionArgumentType.FunctionArgumentTypeOptions;
 import com.google.googlesql.FunctionProtos.FunctionArgumentTypeOptionsProto;
 import com.google.googlesql.FunctionProtos.FunctionArgumentTypeProto;
+import com.google.googlesql.GoogleSQLCollation.CollationProto;
 import com.google.googlesql.GoogleSQLFunctions.FunctionEnums;
 import com.google.googlesql.GoogleSQLFunctions.FunctionEnums.ArgumentCardinality;
 import com.google.googlesql.GoogleSQLFunctions.FunctionEnums.NamedArgumentKind;
@@ -31,6 +33,7 @@ import com.google.googlesql.GoogleSQLFunctions.FunctionEnums.ProcedureArgumentMo
 import com.google.googlesql.GoogleSQLFunctions.SignatureArgumentKind;
 import com.google.googlesql.GoogleSQLType.TypeKind;
 import com.google.googlesql.GoogleSQLType.TypeProto;
+import com.google.googlesql.GoogleSQLTypeParameters.StringTypeParametersProto;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -663,6 +666,11 @@ public class FunctionArgumentTypeTest {
     } else {
       assertThat(type2.getOptions().getDefault()).isNull();
     }
+    if (type1.getTypeModifiers() != null) {
+      assertThat(type2.getTypeModifiers()).isEqualTo(type1.getTypeModifiers());
+    } else {
+      assertThat(type2.getTypeModifiers()).isNull();
+    }
   }
 
   @Test
@@ -676,7 +684,7 @@ public class FunctionArgumentTypeTest {
             "The number of fields in FunctionArgumentType class has changed, "
                 + "please also update the proto and serialization code accordingly.")
         .that(TestUtil.getNonStaticFieldCount(FunctionArgumentType.class))
-        .isEqualTo(5);
+        .isEqualTo(6);
   }
 
   @Test
@@ -894,5 +902,53 @@ public class FunctionArgumentTypeTest {
             supportsElementGroupingOption,
             /* numOccurrences= */ 1);
     checkSerializeAndDeserialize(supportElementGroupingType);
+  }
+
+  @Test
+  public void testFunctionArgumentTypeWithTypeModifiers() {
+    StringTypeParametersProto stringProto =
+        StringTypeParametersProto.newBuilder().setMaxLength(10).build();
+    TypeParameters typeParameters = new TypeParameters(stringProto);
+    CollationProto collationProto = CollationProto.newBuilder().setCollationName("und:ci").build();
+    TypeModifiers typeModifiers = new TypeModifiers(typeParameters, collationProto);
+
+    FunctionArgumentType fixedTypeWithModifiers =
+        new FunctionArgumentType(
+            TypeFactory.createSimpleType(TypeKind.TYPE_STRING),
+            FunctionArgumentTypeOptions.builder().build(),
+            /* numOccurrences= */ 1,
+            typeModifiers);
+
+    assertThat(fixedTypeWithModifiers.getTypeModifiers()).isEqualTo(typeModifiers);
+    assertThat(fixedTypeWithModifiers.debugString())
+        .isEqualTo("(1) STRING type_parameters:(max_length=10), collation:und:ci");
+
+    checkSerializeAndDeserialize(fixedTypeWithModifiers);
+
+    TypeModifiers nonCanonicalEmptyModifiers =
+        new TypeModifiers(
+            new TypeParameters(), CollationProto.newBuilder().setCollationName("").build());
+    FunctionArgumentType fixedTypeWithEmptyModifiers =
+        new FunctionArgumentType(
+            TypeFactory.createSimpleType(TypeKind.TYPE_STRING),
+            FunctionArgumentTypeOptions.builder().build(),
+            /* numOccurrences= */ 1,
+            nonCanonicalEmptyModifiers);
+    checkSerializeAndDeserialize(fixedTypeWithEmptyModifiers);
+
+    FileDescriptorSetsBuilder fileDescriptorSetsBuilder = new FileDescriptorSetsBuilder();
+    FunctionArgumentTypeProto malformedTemplatedProto =
+        FunctionArgumentTypeProto.newBuilder()
+            .setKind(SignatureArgumentKind.ARG_KIND_EXPR_ANY_1)
+            .setTypeModifiers(typeModifiers.serialize())
+            .build();
+    ImmutableList<DescriptorPool> pools = fileDescriptorSetsBuilder.getDescriptorPools();
+    IllegalArgumentException thrown =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> FunctionArgumentType.deserialize(malformedTemplatedProto, pools));
+    assertThat(thrown)
+        .hasMessageThat()
+        .contains("TypeModifiers are only allowed for ARG_KIND_EXPR_FIXED");
   }
 }

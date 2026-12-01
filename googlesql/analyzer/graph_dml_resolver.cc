@@ -434,6 +434,31 @@ absl::Status ValidateTargetTableIsUpdatable(
   return absl::OkStatus();
 }
 
+// Validates that every edge table in `edge_tables` connected to any of
+// `element_tables` is updatable via `IsTargetTableUpdatable`.
+//
+// `validated_edge_tables` contains edge tables previously validated, to avoid
+// redundant checks. Returns a SQL error at `error_location` for the first edge
+// table that is not updatable.
+absl::Status ValidateConnectedEdgeTablesAreUpdatable(
+    const absl::flat_hash_set<const GraphEdgeTable*>& edge_tables,
+    absl::Span<const GraphElementTable* const> element_tables,
+    const ASTNode* error_location,
+    absl::flat_hash_set<const GraphEdgeTable*>& validated_edge_tables) {
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      const std::vector<const GraphEdgeTable*> connected_edge_tables,
+      GetConnectedEdgeTables(edge_tables, element_tables));
+
+  for (const GraphEdgeTable* edge_table : connected_edge_tables) {
+    GOOGLESQL_RET_CHECK_NE(edge_table, nullptr);
+    if (validated_edge_tables.insert(edge_table).second) {
+      GOOGLESQL_RETURN_IF_ERROR(
+          ValidateTargetTableIsUpdatable(*edge_table, error_location));
+    }
+  }
+  return absl::OkStatus();
+}
+
 // Validates an edge endpoint (source or destination node) is valid for the
 // to-be-inserted edge by checking that `node_col`'s graph element type is
 // backed by the single element table expected by `target_table`. Otherwise,
@@ -1864,6 +1889,15 @@ GraphDmlResolver::ResolveGqlDelete(
   std::vector<std::unique_ptr<const ResolvedComputedColumn>> delete_item_list;
   absl::flat_hash_map<ResolvedColumn, ResolvedColumn> deleted_col_map;
 
+  // If at least one DETACH DELETE item resolves to a node, `all_edge_tables`
+  // stores the result of fetching all edge tables from the current `graph_`.
+  absl::flat_hash_set<const GraphEdgeTable*> all_edge_tables;
+
+  // Stores the edge tables that have already been validated for updatability so
+  // that connected edge tables shared by multiple backing tables are not
+  // re-validated.
+  absl::flat_hash_set<const GraphEdgeTable*> validated_edge_tables;
+
   // Validating that each deleted item that is referenced is an existing
   // graph element in scope. If it is a valid graph element in scope, then it
   // is deduplicated and added to the delete item list.
@@ -1909,10 +1943,31 @@ GraphDmlResolver::ResolveGqlDelete(
                << "Graph element variable '" << delete_item_name
                << "' has no backing element tables and cannot be deleted";
       }
+
+      // First validate that all the element tables for the explicitly targeted
+      // items for deletion are updatable.
       for (const GraphElementTable* table : target_tables) {
         GOOGLESQL_RET_CHECK_NE(table, nullptr);
         GOOGLESQL_RETURN_IF_ERROR(ValidateTargetTableIsUpdatable(
             *table, /*error_location=*/delete_element_variable));
+      }
+
+      // In DETACH mode, also validate that all connected edge tables to the
+      // backing element tables for each `delete_item` are updatable. We ignore
+      // this validation when all the target delete items in
+      // `ast_delete.delete_item_list()` are edges, because no possible dangling
+      // edges need to be handled in this case in DETACH mode.
+      if (ast_delete.is_detach_mode() && target_element_type->IsNode()) {
+        // Get all edge tables at most once per DELETE operator if at least one
+        // edge table exists. For a node-only `graph_`, `GetEdgeTables` still
+        // may be called more than once per DELETE operator but is rechecked
+        // cheaply due to having no edge tables.
+        if (all_edge_tables.empty()) {
+          GOOGLESQL_RETURN_IF_ERROR(graph_->GetEdgeTables(all_edge_tables));
+        }
+        GOOGLESQL_RETURN_IF_ERROR(ValidateConnectedEdgeTablesAreUpdatable(
+            all_edge_tables, target_tables,
+            /*error_location=*/delete_element_variable, validated_edge_tables));
       }
 
       // New column representing the deleted state of a column.

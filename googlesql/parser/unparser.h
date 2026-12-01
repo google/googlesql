@@ -447,6 +447,8 @@ class Unparser : public ParseTreeVisitor {
                                void* data) override;
   void visitASTWithOffset(const ASTWithOffset* node, void* data) override;
   void visitASTWithTimestamp(const ASTWithTimestamp* node, void* data) override;
+  void visitASTContextShiftClause(const ASTContextShiftClause* node,
+                                  void* data) override;
   void visitASTUnnestExpression(const ASTUnnestExpression* node,
                                 void* data) override;
   void visitASTUnnestExpressionWithOptAliasAndOffset(
@@ -706,6 +708,8 @@ class Unparser : public ParseTreeVisitor {
                                  void* data) override;
   void visitASTPathExpression(const ASTPathExpression* node,
                               void* data) override;
+  void visitASTPathExpressionWithVersion(
+      const ASTPathExpressionWithVersion* node, void* data) override;
   void visitASTPathExpressionList(const ASTPathExpressionList* node,
                                   void* data) override;
   void visitASTExpressionList(const ASTExpressionList* node,

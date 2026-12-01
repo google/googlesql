@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "googlesql/base/varsetter.h"
 #include "googlesql/analyzer/analytic_function_resolver.h"
 #include "googlesql/analyzer/expr_resolver_helper.h"
 #include "googlesql/analyzer/function_resolver.h"
@@ -39,6 +40,7 @@
 #include "googlesql/analyzer/resolver.h"
 #include "googlesql/analyzer/resolver_common_inl.h"
 #include "googlesql/analyzer/set_operation_resolver_base.h"
+#include "googlesql/common/constant_utils.h"
 #include "googlesql/common/graph_element_utils.h"
 #include "googlesql/common/internal_analyzer_output_properties.h"
 #include "googlesql/common/measure_utils.h"
@@ -2902,68 +2904,47 @@ GraphTableQueryResolver::BuildGraphRefScan(const NameListPtr& input_name_list) {
 
 absl::Status GraphTableQueryResolver::ValidateGqlDmlOperator(
     const ASTGqlOperator* gql_op, const GqlQueryContext& context) const {
+  absl::string_view op_name;
   switch (gql_op->node_kind()) {
-    case AST_GQL_INSERT: {
+    case AST_GQL_INSERT:
+      op_name = "INSERT";
       if (!resolver_->language().LanguageFeatureEnabled(
               FEATURE_SQL_GRAPH_TERMINAL_INSERT)) {
         return MakeSqlErrorAt(gql_op) << "Graph INSERT is not supported";
       }
-      if (context.is_nested) {
-        return MakeSqlErrorAt(gql_op)
-               << "INSERT is not allowed in non-top-level graph statement";
-      }
-      if (context.is_set_op) {
-        return MakeSqlErrorAt(gql_op)
-               << "INSERT is not allowed in GQL set operations";
-      }
       break;
-    }
-    case AST_GQL_SET: {
+    case AST_GQL_SET:
+      op_name = "SET";
       if (!resolver_->language().LanguageFeatureEnabled(
               FEATURE_SQL_GRAPH_TERMINAL_NON_RETURNING_UPDATE)) {
         return MakeSqlErrorAt(gql_op) << "Graph SET is not supported";
       }
-      if (context.is_nested) {
-        return MakeSqlErrorAt(gql_op)
-               << "SET is not allowed in non-top-level graph statement";
-      }
-      if (context.is_set_op) {
-        return MakeSqlErrorAt(gql_op)
-               << "SET is not allowed in GQL set operations";
-      }
       break;
-    }
-    case AST_GQL_REMOVE: {
+    case AST_GQL_REMOVE:
+      op_name = "REMOVE";
       if (!resolver_->language().LanguageFeatureEnabled(
               FEATURE_SQL_GRAPH_TERMINAL_NON_RETURNING_UPDATE)) {
         return MakeSqlErrorAt(gql_op) << "Graph REMOVE is not supported";
       }
-      if (context.is_nested) {
-        return MakeSqlErrorAt(gql_op)
-               << "REMOVE is not allowed in non-top-level graph statement";
-      }
-      if (context.is_set_op) {
-        return MakeSqlErrorAt(gql_op)
-               << "REMOVE is not allowed in GQL set operations";
-      }
       break;
-    }
     case AST_GQL_DELETE:
+      op_name = "DELETE";
       if (!resolver_->language().LanguageFeatureEnabled(
               FEATURE_SQL_GRAPH_TERMINAL_NON_RETURNING_DELETE)) {
         return MakeSqlErrorAt(gql_op) << "Graph DELETE is not supported";
       }
-      if (context.is_nested) {
-        return MakeSqlErrorAt(gql_op)
-               << "DELETE is not allowed in non-top-level graph statement";
-      }
-      if (context.is_set_op) {
-        return MakeSqlErrorAt(gql_op)
-               << "DELETE is not allowed in GQL set operations";
-      }
       break;
     default:
-      return absl::OkStatus();
+      GOOGLESQL_RET_CHECK_FAIL() << "Unexpected GQL DML operator: "
+                       << gql_op->DebugString();
+  }
+  if (context.is_nested) {
+    return MakeSqlErrorAt(gql_op)
+           << op_name << " is not allowed in non-top-level graph statement";
+  }
+  if (context.is_set_op) {
+    return MakeSqlErrorAt(gql_op)
+           << op_name << " is not allowed in GQL set operations";
   }
   if (!resolver_->language().SupportsStatementKind(
           RESOLVED_GENERALIZED_QUERY_STMT)) {
@@ -3751,7 +3732,10 @@ absl::Status GraphTableQueryResolver::CheckGqlLinearQuery(
         primitive_ops[i]->Is<ASTGqlSample>() ||
         primitive_ops[i]->Is<ASTGqlFor>() ||
         primitive_ops[i]->Is<ASTGqlNamedCall>() ||
-        primitive_ops[i]->Is<ASTGqlInlineSubqueryCall>()) {
+        primitive_ops[i]->Is<ASTGqlInlineSubqueryCall>() ||
+        primitive_ops[i]->Is<ASTGqlSet>() ||
+        primitive_ops[i]->Is<ASTGqlRemove>() ||
+        primitive_ops[i]->Is<ASTGqlDelete>()) {
       continue;
     }
     // In a single linear query, INSERT can only appear before the last
@@ -3759,36 +3743,6 @@ absl::Status GraphTableQueryResolver::CheckGqlLinearQuery(
     if (primitive_ops[i]->Is<ASTGqlInsert>()) {
       GOOGLESQL_RET_CHECK(primitive_ops[i + 1]->Is<ASTGqlReturn>());
       continue;
-    }
-    // Terminal SET, REMOVE, and DELETE prevent all ops (including RETURN) from
-    // following them. This provides a user-facing error message instead of
-    // returning an Internal error.
-    if (primitive_ops[i]->Is<ASTGqlSet>() ||
-        primitive_ops[i]->Is<ASTGqlRemove>() ||
-        primitive_ops[i]->Is<ASTGqlDelete>()) {
-      absl::string_view op_name;
-      switch (primitive_ops[i]->node_kind()) {
-        case AST_GQL_SET:
-          op_name = "SET";
-          break;
-        case AST_GQL_REMOVE:
-          op_name = "REMOVE";
-          break;
-        case AST_GQL_DELETE:
-          op_name = "DELETE";
-          break;
-        default:
-          GOOGLESQL_RET_CHECK_FAIL() << "Unexpected op: "
-                           << primitive_ops[i]->DebugString();
-      }
-      if (primitive_ops[i + 1]->Is<ASTGqlReturn>()) {
-        return MakeSqlErrorAt(primitive_ops[i + 1])
-               << "RETURN after " << op_name
-               << " is not supported in a linear query";
-      }
-      return MakeSqlErrorAt(primitive_ops[i + 1])
-             << op_name
-             << " cannot be followed by other operators in a linear query";
     }
     GOOGLESQL_RET_CHECK_FAIL() << "Unexpected op: " << primitive_ops[i]->DebugString();
   }
@@ -3862,18 +3816,46 @@ GraphTableQueryResolver::ResolveGqlOperatorList(
   std::unique_ptr<const ResolvedScan> ref_scan;
   auto op_inputs = std::move(inputs);
 
-  // RAII helper to ensure the resolving_gql_dml_with_insert_ flag is reset
-  // on the Resolver when exiting this function.
-  struct DmlResetter {
-    Resolver* r;
-    ~DmlResetter() { r->resolving_gql_dml_with_insert_ = false; }
-  };
-  DmlResetter dml_resetter{resolver_};
+  // Scope resolving_gql_dml_with_insert_ to this operator list so nested GQL
+  // subqueries start with false and restore any enclosing state on exit.
+  googlesql_base::VarSetter<bool> dml_insert_setter(&resolver_->resolving_gql_dml_with_insert_,
+                                    false);
 
   for (int i = 0; i < gql_ops.size(); ++i) {
     const ASTGqlOperator* gql_op = gql_ops[i];
     context.is_first_statement_in_graph_query =
         context.is_first_statement_in_graph_query && i == 0;
+    if (i + 1 < gql_ops.size() &&
+        (gql_op->Is<ASTGqlSet>() || gql_op->Is<ASTGqlRemove>() ||
+         gql_op->Is<ASTGqlDelete>())) {
+      // Terminal SET, REMOVE, and DELETE prevent all ops (including RETURN)
+      // from following them. Validate general DML feature, context, and
+      // statement-kind constraints first so those errors take precedence,
+      // then reject trailing operators before resolving the DML clause body.
+      GOOGLESQL_RETURN_IF_ERROR(ValidateGqlDmlOperator(gql_op, context));
+      absl::string_view op_name;
+      switch (gql_op->node_kind()) {
+        case AST_GQL_SET:
+          op_name = "SET";
+          break;
+        case AST_GQL_REMOVE:
+          op_name = "REMOVE";
+          break;
+        case AST_GQL_DELETE:
+          op_name = "DELETE";
+          break;
+        default:
+          GOOGLESQL_RET_CHECK_FAIL() << "Unexpected op: " << gql_op->DebugString();
+      }
+      if (gql_ops[i + 1]->Is<ASTGqlReturn>()) {
+        return MakeSqlErrorAt(gql_ops[i + 1])
+               << "RETURN after " << op_name
+               << " is not supported in a linear query";
+      }
+      return MakeSqlErrorAt(gql_ops[i + 1])
+             << op_name
+             << " cannot be followed by other operators in a linear query";
+    }
     GOOGLESQL_ASSIGN_OR_RETURN(op_inputs,
                      ResolveGqlOperator(gql_op, external_scope, scan_list,
                                         std::move(op_inputs), context));

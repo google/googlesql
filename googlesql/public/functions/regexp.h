@@ -228,6 +228,15 @@ class RegExp {
   absl::StatusOr<Value> ExtractGroups(absl::string_view str,
                                       const Type* result_type) const;
 
+  // As above, but returns an OUT_OF_RANGE error if Value::physical_byte_size()
+  // of the result, including a NULL result, exceeds `max_value_byte_size`.
+  // Results that are too large because of the bytes matched by the capturing
+  // groups are rejected before any of the groups are copied.
+  // `max_value_byte_size` must not be negative.
+  absl::StatusOr<Value> ExtractGroups(absl::string_view str,
+                                      const Type* result_type,
+                                      int64_t max_value_byte_size) const;
+
   enum ReturnPosition {
     // Returns the position of the start of the match
     kStartOfMatch,

@@ -363,6 +363,9 @@ absl::Status ReferenceDriver::CreateDatabaseInternal(
         RESOLVED_CREATE_TABLE_FUNCTION_STMT);
   }
   analyzer_options.set_default_time_zone(default_time_zone_);
+  if (constant_evaluator_ != nullptr) {
+    analyzer_options.set_constant_evaluator(constant_evaluator_.get());
+  }
   for (const auto& [tvf_name, create_stmt] : test_db.tvfs) {
     GOOGLESQL_RETURN_IF_ERROR(AddTVFFromCreateTableFunction(
         create_stmt, analyzer_options, /*allow_persistent=*/true,

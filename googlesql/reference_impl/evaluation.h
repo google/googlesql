@@ -127,6 +127,12 @@ struct EvaluationOptions {
   // function arguments and thus limit the cumulative memory used by function
   // arguments to the value of 'max_intermediate_byte_size'.
   bool enable_function_args_memory_accounting = false;
+
+  // If set, the limit on the size in bytes of the format string argument of
+  // FORMAT_DATE, FORMAT_DATETIME, FORMAT_TIME and FORMAT_TIMESTAMP. Exceeding
+  // this limit results in an OUT_OF_RANGE error, or NULL in SAFE mode. If
+  // unset, there is no limit. Must not be negative.
+  std::optional<int64_t> max_datetime_format_string_byte_size;
 };
 
 class ProtoFieldReader;
@@ -550,10 +556,11 @@ absl::StatusOr<Value> ReplaceStringsWithCollationKeys(
 // unordered arrays (`kIgnoresOrder`), and at least one value contains an array
 // with uncertain order (an unordered array with >= 2 distinct elements).
 //
-// In GoogleSQL MAP operations, keys are compared using strict ordered array
-// equality. When keys contain unordered arrays (e.g., from an ARRAY subquery
-// without ORDER BY), their physical element order is arbitrary. If two keys
-// match under bag equality but contain uncertainly-ordered arrays (for example,
+// In GoogleSQL operations such as MAP key lookups and PIVOT value matching,
+// values are compared using strict ordered array equality. When values contain
+// unordered arrays (e.g., from an ARRAY subquery without ORDER BY), their
+// physical element order is arbitrary. If two values match under bag equality
+// but contain uncertainly-ordered arrays (for example,
 // v1 = [1, 2] (kIgnoresOrder) and v2 = [2, 1]), their strict equality is
 // non-deterministic because they can match under some element orderings but
 // not others.

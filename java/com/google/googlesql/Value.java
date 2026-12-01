@@ -1086,6 +1086,21 @@ public class Value implements Serializable {
                       .append(entry.getValue().debugString(verbose)));
           return String.format("%s%s}", verbose ? "Map{" : "{", result);
         }
+      case TYPE_COLUMN_LIST_SPEC:
+        {
+          // Mirrors C++ Value::DebugString() for simple types: the capitalized type name wraps the
+          // content only when verbose, and column names are always formatted as plain string
+          // literals (never with a "String(...)" prefix).
+          if (isNull()) {
+            return verbose ? "ColumnListSpec(NULL)" : "NULL";
+          }
+          StringBuilder result = new StringBuilder();
+          for (Value v : getElementList()) {
+            result.append(result.length() == 0 ? "" : ", ").append(v.debugString(false));
+          }
+          String content = String.format("COLUMNS([%s])", result);
+          return verbose ? String.format("ColumnListSpec(%s)", content) : content;
+        }
 
       case TYPE_DECLARATIVE:
         {

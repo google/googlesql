@@ -106,7 +106,35 @@ UNION ALL ds.z
 
 # for system time
 CLONE DATA INTO a.b
-FROM foo.bar FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR);
+FROM foo.bar FOR {{SYSTEM TIME|SYSTEM_TIME|TIMESTAMP|VERSION}} AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR);
+--
+ALTERNATION GROUP: SYSTEM TIME
+--
+CloneDataStatement [0-106] [CLONE DATA...INTERVAL 1 HOUR)]
+  PathExpression [16-19] [a.b]
+    Identifier(a) [16-17] [a]
+    Identifier(b) [18-19] [b]
+  CloneDataSourceList [25-106] [foo.bar FOR...INTERVAL 1 HOUR)]
+    CloneDataSource [25-106] [foo.bar FOR...INTERVAL 1 HOUR)]
+      PathExpression [25-32] [foo.bar]
+        Identifier(foo) [25-28] [foo]
+        Identifier(bar) [29-32] [bar]
+      ForVersionClause(version_type=SYSTEM_TIME) [33-106] [FOR SYSTEM...INTERVAL 1 HOUR)]
+        FunctionCall [55-106] [TIMESTAMP_SUB...TERVAL 1 HOUR)]
+          PathExpression [55-68] [TIMESTAMP_SUB]
+            Identifier(TIMESTAMP_SUB) [55-68] [TIMESTAMP_SUB]
+          FunctionCall [69-88] [CURRENT_TIMESTAMP()]
+            PathExpression [69-86] [CURRENT_TIMESTAMP]
+              Identifier(`CURRENT_TIMESTAMP`) [69-86] [CURRENT_TIMESTAMP]
+          IntervalExpr [90-105] [INTERVAL 1 HOUR]
+            IntLiteral(1) [99-100] [1]
+            Identifier(HOUR) [101-105] [HOUR]
+--
+CLONE DATA INTO a.b
+FROM foo.bar
+  FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(`CURRENT_TIMESTAMP`(), INTERVAL 1 HOUR)
+--
+ALTERNATION GROUP: SYSTEM_TIME
 --
 CloneDataStatement [0-106] [CLONE DATA...INTERVAL 1 HOUR)]
   PathExpression [16-19] [a.b]
@@ -131,6 +159,58 @@ CloneDataStatement [0-106] [CLONE DATA...INTERVAL 1 HOUR)]
 CLONE DATA INTO a.b
 FROM foo.bar
   FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(`CURRENT_TIMESTAMP`(), INTERVAL 1 HOUR)
+--
+ALTERNATION GROUP: TIMESTAMP
+--
+CloneDataStatement [0-104] [CLONE DATA...INTERVAL 1 HOUR)]
+  PathExpression [16-19] [a.b]
+    Identifier(a) [16-17] [a]
+    Identifier(b) [18-19] [b]
+  CloneDataSourceList [25-104] [foo.bar FOR...INTERVAL 1 HOUR)]
+    CloneDataSource [25-104] [foo.bar FOR...INTERVAL 1 HOUR)]
+      PathExpression [25-32] [foo.bar]
+        Identifier(foo) [25-28] [foo]
+        Identifier(bar) [29-32] [bar]
+      ForVersionClause(version_type=TIMESTAMP) [33-104] [FOR TIMESTAMP...TERVAL 1 HOUR)]
+        FunctionCall [53-104] [TIMESTAMP_SUB...TERVAL 1 HOUR)]
+          PathExpression [53-66] [TIMESTAMP_SUB]
+            Identifier(TIMESTAMP_SUB) [53-66] [TIMESTAMP_SUB]
+          FunctionCall [67-86] [CURRENT_TIMESTAMP()]
+            PathExpression [67-84] [CURRENT_TIMESTAMP]
+              Identifier(`CURRENT_TIMESTAMP`) [67-84] [CURRENT_TIMESTAMP]
+          IntervalExpr [88-103] [INTERVAL 1 HOUR]
+            IntLiteral(1) [97-98] [1]
+            Identifier(HOUR) [99-103] [HOUR]
+--
+CLONE DATA INTO a.b
+FROM foo.bar
+  FOR TIMESTAMP AS OF TIMESTAMP_SUB(`CURRENT_TIMESTAMP`(), INTERVAL 1 HOUR)
+--
+ALTERNATION GROUP: VERSION
+--
+CloneDataStatement [0-102] [CLONE DATA...INTERVAL 1 HOUR)]
+  PathExpression [16-19] [a.b]
+    Identifier(a) [16-17] [a]
+    Identifier(b) [18-19] [b]
+  CloneDataSourceList [25-102] [foo.bar FOR...INTERVAL 1 HOUR)]
+    CloneDataSource [25-102] [foo.bar FOR...INTERVAL 1 HOUR)]
+      PathExpression [25-32] [foo.bar]
+        Identifier(foo) [25-28] [foo]
+        Identifier(bar) [29-32] [bar]
+      ForVersionClause(version_type=VERSION) [33-102] [FOR VERSION...INTERVAL 1 HOUR)]
+        FunctionCall [51-102] [TIMESTAMP_SUB...TERVAL 1 HOUR)]
+          PathExpression [51-64] [TIMESTAMP_SUB]
+            Identifier(TIMESTAMP_SUB) [51-64] [TIMESTAMP_SUB]
+          FunctionCall [65-84] [CURRENT_TIMESTAMP()]
+            PathExpression [65-82] [CURRENT_TIMESTAMP]
+              Identifier(`CURRENT_TIMESTAMP`) [65-82] [CURRENT_TIMESTAMP]
+          IntervalExpr [86-101] [INTERVAL 1 HOUR]
+            IntLiteral(1) [95-96] [1]
+            Identifier(HOUR) [97-101] [HOUR]
+--
+CLONE DATA INTO a.b
+FROM foo.bar
+  FOR VERSION AS OF TIMESTAMP_SUB(`CURRENT_TIMESTAMP`(), INTERVAL 1 HOUR)
 ==
 
 # With everythinig

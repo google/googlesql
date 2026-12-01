@@ -77,6 +77,13 @@ constexpr absl::string_view kRequiredFeatures = "required_features";
 constexpr absl::string_view kPrepareDatabaseAdditionalFeatures =
     "prepare_database_additional_features";
 
+// If set under a [prepare_database] CREATE TABLE statement, indicates that the
+// table being created should be registered as a lazy resolution table (with
+// Table::ColumnListMode::LAZY). Has no effect outside of [prepare_database]
+// or for non-CREATE TABLE statements.
+constexpr absl::string_view kPrepareDatabaseLazyResolutionTable =
+    "prepare_database_lazy_resolution_table";
+
 // If set, the test will not attempt to detect falsely required features when
 // googlesql_detect_falsly_required_features is set to true. This is useful for
 // a very limited subset of tests that invoke schema objects such as UDFs or
@@ -280,6 +287,8 @@ FilebasedSQLTestFileOptions::ProcessTestCase(absl::string_view test_case,
   case_opts->sql_ = absl::StripAsciiWhitespace(test_case_string);
 
   case_opts->prepare_database_ = options_->GetBool(kPrepareDatabase);
+  case_opts->prepare_database_lazy_resolution_table_ =
+      options_->GetBool(kPrepareDatabaseLazyResolutionTable);
   case_opts->reserve_match_recognize_ =
       options_->GetBool(kReserveMatchRecognize);
   case_opts->reserve_align_ = options_->GetBool(kReserveAlign);
@@ -354,6 +363,7 @@ FilebasedSQLTestFileOptions::FilebasedSQLTestFileOptions(
   options_->RegisterString(kLoadProtoNames, "");
   options_->RegisterString(kLoadEnumNames, "");
   options_->RegisterBool(kPrepareDatabase, false);
+  options_->RegisterBool(kPrepareDatabaseLazyResolutionTable, false);
   options_->RegisterBool(kReserveMatchRecognize, false);
   options_->RegisterBool(kReserveGraphTable, false);
   options_->RegisterBool(kReserveAlign, false);

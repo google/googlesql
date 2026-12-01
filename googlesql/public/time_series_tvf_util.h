@@ -100,6 +100,7 @@ absl::StatusOr<std::vector<std::string>> ParseSimpleIdentifierPath(
 //   top-level columns of the relation. Subsequent path components are resolved
 //   as fields within that column (e.g. "column.subfield"). If the path has
 //   only one component, it is matched directly with a top-level column.
+//   Passthrough columns are never matched.
 // - Value Table:
 //   The caller should ensure that the value table type is a STRUCT or PROTO.
 //   The first path component (and subsequent ones) are resolved as fields

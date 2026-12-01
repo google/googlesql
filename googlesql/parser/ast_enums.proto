@@ -121,6 +121,15 @@ message ASTJoinEnums {
     LOOKUP = 2;
   }
 }
+message ASTForVersionClauseEnums {
+  // The version type specified in a FOR ... AS OF clause.
+  enum VersionType {
+    VERSION_TYPE_UNSPECIFIED = 0;  // Invalid.
+    SYSTEM_TIME = 1;  // FOR SYSTEM_TIME AS OF / FOR SYSTEM TIME AS OF
+    TIMESTAMP = 2;    // FOR TIMESTAMP AS OF
+    VERSION = 3;      // FOR VERSION AS OF
+  }
+}
 message ASTSelectAsEnums {
   // AS <mode> kind.
   enum AsMode {
@@ -194,6 +203,7 @@ message ASTUnaryExpressionEnums {
     PLUS = 4;            // Unary "+"
     IS_UNKNOWN = 5;      // "IS UNKNOWN"
     IS_NOT_UNKNOWN = 6;  // "IS NOT UNKNOWN"
+    IS_ANY = 7;          // "IS ANY"
   }
 }
 message ASTWindowFrameEnums {

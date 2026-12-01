@@ -22,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -60,7 +61,6 @@
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "absl/algorithm/container.h"
 #include "absl/base/nullability.h"
-#include "absl/cleanup/cleanup.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "googlesql/base/check.h"
@@ -174,138 +174,144 @@ class GroupingCallDetectorVisitor : public ResolvedASTVisitor {
   bool* has_grouping_call_;
 };
 
-// A visitor that changes ResolvedColumnRef nodes to be correlated.
-class CorrelateColumnRefVisitor : public ResolvedASTDeepCopyVisitor {
+// Deep-copies an expression while marking references to `correlated_columns`
+// as correlated.
+class CorrelateColumnRefCopyVisitor : public ResolvedASTDeepCopyVisitor {
  public:
-  explicit CorrelateColumnRefVisitor(
-      const absl::flat_hash_set<ResolvedColumn>& local_columns)
-      : local_columns_(local_columns) {}
+  explicit CorrelateColumnRefCopyVisitor(
+      absl::flat_hash_set<ResolvedColumn> correlated_columns)
+      : correlated_columns_(std::move(correlated_columns)) {}
 
  private:
-  // Logic that determines whether an individual ResolvedColumnRef should be
-  // marked as correlated in the output tree.
-  bool ShouldBeCorrelated(const ResolvedColumnRef& ref) {
-    if (in_subquery_or_lambda_ || local_columns_.contains(ref.column())) {
-      // Columns in 'local_columns_' and columns inside subqueries or lambda
-      // bodies are fully local to the expression. We shouldn't change the
-      // is_correlated state for local columns.
-      return ref.is_correlated();
-    }
-    return true;
-  }
-
-  std::unique_ptr<ResolvedColumnRef> CorrelateColumnRef(
-      const ResolvedColumnRef& ref) {
-    return MakeResolvedColumnRef(ref.column(), ShouldBeCorrelated(ref));
-  }
-
-  template <class T>
-  void CorrelateParameterList(T* node) {
-    for (auto& column_ref : node->parameter_list()) {
-      const_cast<ResolvedColumnRef*>(column_ref.get())
-          ->set_is_correlated(ShouldBeCorrelated(*column_ref));
-    }
-  }
-
   absl::Status VisitResolvedColumnRef(const ResolvedColumnRef* node) override {
-    PushNodeToStack(CorrelateColumnRef(*node));
+    const bool is_correlated =
+        node->is_correlated() || correlated_columns_.contains(node->column());
+    PushNodeToStack(MakeResolvedColumnRef(node->column(), is_correlated));
     return absl::OkStatus();
   }
 
-  absl::Status VisitResolvedSubqueryExpr(
-      const ResolvedSubqueryExpr* node) override {
-    {
-      ++in_subquery_or_lambda_;
-      absl::Cleanup decrementer = [&] { --in_subquery_or_lambda_; };
-      GOOGLESQL_RETURN_IF_ERROR(
-          ResolvedASTDeepCopyVisitor::VisitResolvedSubqueryExpr(node));
-    }
+  absl::flat_hash_set<ResolvedColumn> correlated_columns_;
+};
 
-    // If this is the first lambda or subquery encountered, we need to correlate
-    // the column references in the parameter list and for the in expression.
-    // Column references of outer columns are already correlated.
-    if (in_subquery_or_lambda_ == 0) {
-      std::unique_ptr<ResolvedSubqueryExpr> expr =
-          ConsumeTopOfStack<ResolvedSubqueryExpr>();
-      CorrelateParameterList(expr.get());
-      if (expr->in_expr() != nullptr) {
-        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ResolvedExpr> in_expr,
-                         ProcessNode(expr->in_expr()));
-        expr->set_in_expr(std::move(in_expr));
+// Base visitor that tracks the set of columns referenced within each active
+// correlation scope in a single pass and invokes `RewriteScopeParameters` when
+// exiting a scope.
+class CorrelationBoundaryRewriter : public ResolvedASTRewriteVisitor {
+ protected:
+  bool InCorrelationScope() const { return !referenced_columns_stack_.empty(); }
+
+  // Updates `parameter_list` for the correlation scope that just exited, given
+  // the set of columns referenced inside that scope.
+  virtual absl::Status RewriteScopeParameters(
+      const absl::flat_hash_set<ResolvedColumn>& referenced_columns,
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>&
+          parameter_list) = 0;
+
+ private:
+  absl::Status EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list)
+      override {
+    referenced_columns_stack_.emplace_back();
+    return absl::OkStatus();
+  }
+
+  absl::Status ExitCorrelationScope(
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
+      override {
+    GOOGLESQL_RET_CHECK(!referenced_columns_stack_.empty());
+    absl::flat_hash_set<ResolvedColumn> referenced =
+        std::move(referenced_columns_stack_.back());
+    referenced_columns_stack_.pop_back();
+    return RewriteScopeParameters(referenced, parameter_list);
+  }
+
+  absl::Status PreVisitResolvedColumnRef(
+      const ResolvedColumnRef& node) override {
+    if (!referenced_columns_stack_.empty()) {
+      referenced_columns_stack_.back().insert(node.column());
+    }
+    return absl::OkStatus();
+  }
+
+  std::vector<absl::flat_hash_set<ResolvedColumn>> referenced_columns_stack_;
+};
+
+// Updates `is_correlated` flags on references to `outer_columns_` and adds
+// referenced outer columns to enclosing boundary `parameter_list`s in a single
+// bottom-up pass.
+class OuterColumnCorrelator : public CorrelationBoundaryRewriter {
+ public:
+  explicit OuterColumnCorrelator(
+      absl::flat_hash_map<ResolvedColumn, bool> outer_columns)
+      : outer_columns_(std::move(outer_columns)) {}
+
+ protected:
+  absl::Status RewriteScopeParameters(
+      const absl::flat_hash_set<ResolvedColumn>& referenced_columns,
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
+      override {
+    absl::flat_hash_set<ResolvedColumn> existing;
+    existing.reserve(parameter_list.size());
+    for (const auto& ref : parameter_list) {
+      existing.insert(ref->column());
+    }
+    bool has_outer_ref = false;
+    for (const ResolvedColumn& col : referenced_columns) {
+      if (outer_columns_.contains(col)) {
+        // Intentionally outside `if` so `SortUniqueColumnRefs` still normalizes
+        // pre-existing unsorted `parameter_list` entries on outer column refs.
+        has_outer_ref = true;
+        if (existing.insert(col).second) {
+          // `is_correlated` is updated when `DefaultVisit` visits
+          // `parameter_list` in the enclosing scope right after
+          // `ExitCorrelationScope`.
+          parameter_list.push_back(
+              MakeResolvedColumnRef(col, /*is_correlated=*/false));
+        }
       }
-      PushNodeToStack(std::move(expr));
+    }
+    if (has_outer_ref) {
+      SortUniqueColumnRefs(parameter_list);
     }
     return absl::OkStatus();
   }
 
-  absl::Status VisitResolvedInlineLambda(
-      const ResolvedInlineLambda* node) override {
-    {
-      ++in_subquery_or_lambda_;
-      absl::Cleanup decrementer = [&] { --in_subquery_or_lambda_; };
-      GOOGLESQL_RETURN_IF_ERROR(
-          ResolvedASTDeepCopyVisitor::VisitResolvedInlineLambda(node));
+ private:
+  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+  PostVisitResolvedColumnRef(
+      std::unique_ptr<const ResolvedColumnRef> node) override {
+    auto it = outer_columns_.find(node->column());
+    if (it == outer_columns_.end()) {
+      return node;
     }
+    const bool is_correlated = InCorrelationScope() || it->second;
+    if (node->is_correlated() == is_correlated) {
+      return node;
+    }
+    return ToBuilder(std::move(node)).set_is_correlated(is_correlated).Build();
+  }
 
-    // If this is the first lambda or subquery encountered, we need to correlate
-    // the column references in the parameter list. Column references of outer
-    // columns are already correlated.
-    if (in_subquery_or_lambda_ == 0) {
-      std::unique_ptr<ResolvedInlineLambda> expr =
-          ConsumeTopOfStack<ResolvedInlineLambda>();
-      CorrelateParameterList(expr.get());
-      PushNodeToStack(std::move(expr));
+  const absl::flat_hash_map<ResolvedColumn, /*is_already_correlated=*/bool>
+      outer_columns_;
+};
+
+// Removes unreferenced `parameter_list` entries across correlation boundaries
+// in a single bottom-up pass.
+class UnusedCorrelatedParameterPruner : public CorrelationBoundaryRewriter {
+ protected:
+  absl::Status RewriteScopeParameters(
+      const absl::flat_hash_set<ResolvedColumn>& referenced_columns,
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
+      override {
+    if (parameter_list.empty()) {
+      return absl::OkStatus();
     }
+    std::erase_if(parameter_list,
+                  [&](const std::unique_ptr<const ResolvedColumnRef>& ref) {
+                    return !referenced_columns.contains(ref->column());
+                  });
     return absl::OkStatus();
   }
-
-  absl::Status VisitResolvedWithExpr(const ResolvedWithExpr* node) override {
-    // Exclude the assignment columns because they are internal.
-    for (int i = 0; i < node->assignment_list_size(); ++i) {
-      local_columns_.insert(node->assignment_list(i)->column());
-    }
-    return ResolvedASTDeepCopyVisitor::VisitResolvedWithExpr(node);
-  }
-
-  absl::Status VisitResolvedUpdateConstructor(
-      const ResolvedUpdateConstructor* node) override {
-    // Exclude the element column because it is internal: this node introduces
-    // it, and only expressions under this node reference it.
-    local_columns_.insert(node->update_element_column());
-    return ResolvedASTDeepCopyVisitor::VisitResolvedUpdateConstructor(node);
-  }
-
-  absl::Status VisitResolvedUpdateFieldItem(
-      const ResolvedUpdateFieldItem* node) override {
-    // Exclude the item column because it is internal: this node introduces it,
-    // and only its own `expr` references it.
-    if (node->update_item_column() != nullptr) {
-      local_columns_.insert(node->update_item_column()->column());
-    }
-    return ResolvedASTDeepCopyVisitor::VisitResolvedUpdateFieldItem(node);
-  }
-
-  absl::Status VisitResolvedArrayAggregate(
-      const ResolvedArrayAggregate* node) override {
-    // Exclude the element column because it is internal.
-    local_columns_.insert(node->element_column());
-    // And exclude the compute columns.
-    for (const std::unique_ptr<const ResolvedComputedColumn>& computed_column :
-         node->pre_aggregate_computed_column_list()) {
-      local_columns_.insert(computed_column->column());
-    }
-    return ResolvedASTDeepCopyVisitor::VisitResolvedArrayAggregate(node);
-  }
-
-  // Columns that are local to an expression -- that is they are defined,
-  // populated, and consumed fully within the expression -- should not be
-  // correlated by this code.
-  absl::flat_hash_set<ResolvedColumn> local_columns_;
-
-  // Tracks if we're inside a subquery. We stop correlating when we're inside a
-  // subquery as column references are either already correlated or don't need
-  // to be.
-  int in_subquery_or_lambda_ = 0;
 };
 
 // A visitor which collects the ResolvedColumnRef that are referenced, but not
@@ -328,62 +334,6 @@ class ColumnRefCollectorOwned : public ColumnRefVisitor {
 
   std::vector<std::unique_ptr<const ResolvedColumnRef>>* column_refs_;
   bool correlate_;
-};
-
-// Prunes unreferenced column references from `parameter_list` on correlation
-// boundaries bottom-up across a Resolved AST.
-class UnusedCorrelatedParameterPruner : public ResolvedASTRewriteVisitor {
- private:
-  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
-  PostVisitResolvedSubqueryExpr(
-      std::unique_ptr<const ResolvedSubqueryExpr> node) override {
-    if (node->parameter_list().empty()) {
-      return node;
-    }
-    auto builder = ToBuilder(std::move(node));
-    std::vector<std::unique_ptr<const ResolvedColumnRef>> params =
-        builder.release_parameter_list();
-    GOOGLESQL_RETURN_IF_ERROR(RemoveUnusedColumnRefs(*builder.subquery(), params));
-    return std::move(builder).set_parameter_list(std::move(params)).Build();
-  }
-
-  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
-  PostVisitResolvedInlineLambda(
-      std::unique_ptr<const ResolvedInlineLambda> node) override {
-    if (node->parameter_list().empty()) {
-      return node;
-    }
-    auto builder = ToBuilder(std::move(node));
-    std::vector<std::unique_ptr<const ResolvedColumnRef>> params =
-        builder.release_parameter_list();
-    GOOGLESQL_RETURN_IF_ERROR(RemoveUnusedColumnRefs(*builder.body(), params));
-    return std::move(builder).set_parameter_list(std::move(params)).Build();
-  }
-
-  absl::StatusOr<std::unique_ptr<const ResolvedNode>> PostVisitResolvedJoinScan(
-      std::unique_ptr<const ResolvedJoinScan> node) override {
-    if (node->parameter_list().empty()) {
-      return node;
-    }
-    auto builder = ToBuilder(std::move(node));
-    std::vector<std::unique_ptr<const ResolvedColumnRef>> params =
-        builder.release_parameter_list();
-    GOOGLESQL_RETURN_IF_ERROR(RemoveUnusedColumnRefs(*builder.right_scan(), params));
-    return std::move(builder).set_parameter_list(std::move(params)).Build();
-  }
-
-  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
-  PostVisitResolvedGraphCallScan(
-      std::unique_ptr<const ResolvedGraphCallScan> node) override {
-    if (node->subquery() == nullptr || node->parameter_list().empty()) {
-      return node;
-    }
-    auto builder = ToBuilder(std::move(node));
-    std::vector<std::unique_ptr<const ResolvedColumnRef>> params =
-        builder.release_parameter_list();
-    GOOGLESQL_RETURN_IF_ERROR(RemoveUnusedColumnRefs(*builder.subquery(), params));
-    return std::move(builder).set_parameter_list(std::move(params)).Build();
-  }
 };
 
 static absl::Status SetCollationList(const LanguageOptions& language_options,
@@ -431,9 +381,27 @@ class WithScanVisitor : public googlesql::ResolvedASTVisitor {
 absl::StatusOr<std::unique_ptr<ResolvedExpr>> CorrelateColumnRefsImpl(
     const ResolvedExpr& expr,
     const absl::flat_hash_set<ResolvedColumn>& local_columns) {
-  CorrelateColumnRefVisitor correlator(local_columns);
+  GOOGLESQL_ASSIGN_OR_RETURN(auto free_refs, CollectFreeColumnRefs(expr));
+  absl::flat_hash_set<ResolvedColumn> correlated_columns;
+  for (const ResolvedColumnRef* ref : free_refs) {
+    if (!local_columns.contains(ref->column())) {
+      correlated_columns.insert(ref->column());
+    }
+  }
+  CorrelateColumnRefCopyVisitor correlator(std::move(correlated_columns));
   GOOGLESQL_RETURN_IF_ERROR(expr.Accept(&correlator));
   return correlator.ConsumeRootNode<ResolvedExpr>();
+}
+
+absl::StatusOr<std::unique_ptr<const ResolvedNode>> CorrelateOuterColumnsImpl(
+    std::unique_ptr<const ResolvedNode> node,
+    absl::flat_hash_map<ResolvedColumn, bool> outer_columns) {
+  GOOGLESQL_RET_CHECK(node != nullptr);
+  if (outer_columns.empty()) {
+    return node;
+  }
+  return OuterColumnCorrelator(std::move(outer_columns))
+      .VisitAll(std::move(node));
 }
 
 absl::Status CollectColumnRefs(
@@ -447,48 +415,36 @@ absl::Status CollectColumnRefs(
 absl::Status RemoveUnusedColumnRefs(
     const ResolvedNode& node,
     std::vector<std::unique_ptr<const ResolvedColumnRef>>& column_refs) {
-  std::vector<std::unique_ptr<const ResolvedColumnRef>> refs;
-  GOOGLESQL_RETURN_IF_ERROR(CollectColumnRefs(node, &refs));
-  absl::flat_hash_set<int> referenced_column_ids;
-  for (const auto& ref : refs) {
-    referenced_column_ids.insert(ref->column().column_id());
+  GOOGLESQL_ASSIGN_OR_RETURN(auto free_refs, CollectFreeColumnRefs(node));
+  absl::flat_hash_set<ResolvedColumn> referenced_columns;
+  for (const ResolvedColumnRef* ref : free_refs) {
+    referenced_columns.insert(ref->column());
   }
-
-  column_refs.erase(std::remove_if(column_refs.begin(), column_refs.end(),
-                                   [&](const auto& ref) {
-                                     return !referenced_column_ids.contains(
-                                         ref->column().column_id());
-                                   }),
-                    column_refs.end());
+  std::erase_if(column_refs, [&](const auto& ref) {
+    return !referenced_columns.contains(ref->column());
+  });
   return absl::OkStatus();
 }
 
 absl::StatusOr<std::unique_ptr<const ResolvedNode>>
 PruneUnusedCorrelatedParameters(std::unique_ptr<const ResolvedNode> node) {
-  UnusedCorrelatedParameterPruner pruner;
-  return pruner.VisitAll(std::move(node));
+  return UnusedCorrelatedParameterPruner().VisitAll(std::move(node));
 }
 
 void SortUniqueColumnRefs(
     std::vector<std::unique_ptr<const ResolvedColumnRef>>& column_refs) {
-  // Compare two referenced columns.
-  auto cmp = [](const std::unique_ptr<const ResolvedColumnRef>& l,
-                const std::unique_ptr<const ResolvedColumnRef>& r) {
-    if (l->column().column_id() != r->column().column_id()) {
-      return l->column().column_id() < r->column().column_id();
-    }
-    return l->is_correlated() < r->is_correlated();
+  auto column_key = [](const std::unique_ptr<const ResolvedColumnRef>& ref) {
+    return std::pair(ref->column().column_id(), ref->is_correlated());
   };
-
-  auto eq = [](const std::unique_ptr<const ResolvedColumnRef>& l,
-               const std::unique_ptr<const ResolvedColumnRef>& r) {
-    return l->column().column_id() == r->column().column_id() &&
-           l->is_correlated() == r->is_correlated();
-  };
-
-  // Erase any duplicates from the referenced columns list.
-  std::sort(column_refs.begin(), column_refs.end(), cmp);
-  column_refs.erase(std::unique(column_refs.begin(), column_refs.end(), eq),
+  // Use stable_sort so pre-existing parameter entries (and any attached parse
+  // locations) are preserved ahead of newly appended duplicates.
+  absl::c_stable_sort(column_refs, [&](const auto& l, const auto& r) {
+    return column_key(l) < column_key(r);
+  });
+  column_refs.erase(std::unique(column_refs.begin(), column_refs.end(),
+                                [&](const auto& l, const auto& r) {
+                                  return column_key(l) == column_key(r);
+                                }),
                     column_refs.end());
 }
 
@@ -510,6 +466,21 @@ class ColumnRemappingResolvedASTRewriter : public ResolvedASTRewriteVisitor {
       ColumnReplacementMap& column_map,
       ColumnFactory* /*absl_nullable*/ column_factory)
       : column_map_(column_map), column_factory_(column_factory) {}
+
+  absl::Status EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list)
+      override {
+    if (column_factory_ == nullptr) {
+      return absl::OkStatus();
+    }
+    // Pre-allocate remapped IDs for correlated outer parameters before entering
+    // the inner scope so outer parameters retain lower column IDs than inner
+    // scope columns (matching `ColumnRemappingResolvedASTDeepCopyVisitor`).
+    for (const auto& param : parameter_list) {
+      GOOGLESQL_RETURN_IF_ERROR(PostVisitResolvedColumn(param->column()).status());
+    }
+    return absl::OkStatus();
+  }
 
   absl::StatusOr<ResolvedColumn> PostVisitResolvedColumn(
       const ResolvedColumn& column) override {
@@ -1321,6 +1292,38 @@ FunctionCallBuilder::ElementDefinitionName(
                                std::move(concrete_signature),
                                MakeNodeVector(std::move(graph_element)),
                                ResolvedFunctionCall::DEFAULT_ERROR_MODE);
+  GOOGLESQL_RETURN_IF_ERROR(
+      PropagateAnnotationsAndProcessCollationList(resolved_function.get()));
+  return resolved_function;
+}
+
+absl::StatusOr<std::unique_ptr<const ResolvedFunctionCall>>
+FunctionCallBuilder::ArrayDistinct(std::unique_ptr<const ResolvedExpr> array) {
+  GOOGLESQL_RET_CHECK(array != nullptr);
+  GOOGLESQL_RET_CHECK(array->type()->IsArray());
+  GOOGLESQL_RET_CHECK(array->type()->AsArray()->element_type()->SupportsGrouping(
+      analyzer_options_.language()));
+
+  const Function* array_distinct_fn = nullptr;
+  GOOGLESQL_RETURN_IF_ERROR(
+      GetBuiltinFunctionFromCatalog("array_distinct", &array_distinct_fn));
+  GOOGLESQL_RET_CHECK(array_distinct_fn != nullptr);
+
+  const Type* array_type = array->type();
+  GOOGLESQL_ASSIGN_OR_RETURN(FunctionSignature concrete_signature,
+                   MakeConcreteSignature(array_distinct_fn, FN_ARRAY_DISTINCT,
+                                         array_type, {{array_type, 1}}));
+
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<ResolvedFunctionCall> resolved_function,
+      ResolvedFunctionCallBuilder()
+          .set_type(array_type)
+          .set_function(array_distinct_fn)
+          .set_signature(std::move(concrete_signature))
+          .set_argument_list(MakeNodeVector(std::move(array)))
+          .set_error_mode(ResolvedFunctionCall::DEFAULT_ERROR_MODE)
+          .set_function_call_info(std::make_shared<ResolvedFunctionCallInfo>())
+          .BuildMutable());
   GOOGLESQL_RETURN_IF_ERROR(
       PropagateAnnotationsAndProcessCollationList(resolved_function.get()));
   return resolved_function;
@@ -3395,58 +3398,24 @@ googlesql_base::StatusBuilder MakeUnimplementedErrorAtNode(const ResolvedNode* n
   return builder;
 }
 
-// Visitor that collects correlated columns.
-class CorrelatedColumnRefCollector : public ResolvedASTVisitor {
- public:
-  const absl::flat_hash_set<ResolvedColumn>& GetCorrelatedColumns() const {
-    return correlated_columns_;
-  }
-
- private:
-  absl::Status VisitResolvedColumnRef(const ResolvedColumnRef* ref) override {
-    const ResolvedColumn& col = ref->column();
-    // Only collect the external columns when they are correlated within the
-    // visited node. We ignore the internal columns who also appear in a
-    // correlated reference because it is used in a nested subquery.
-    //
-    // For example, for the following query and the visited node.
-    // select (
-    //   select (                             <= Visited node
-    //       select
-    //       from InnerTable
-    //       where InnerTable.col = Table.col and
-    //             InnerTable.col = OuterTable.col
-    //       limit 1
-    //   ) from Table
-    // ) from OuterTable
-    //
-    //  Here for the visited node, OuterTable.col is returned as a correlated
-    //  column; however Table.col will NOT be returned because Table.col is
-    //  only correlated in the inner subquery of the visited node.
-    if (ref->is_correlated()) {
-      if (!uncorrelated_column_ids_.contains(col.column_id())) {
-        correlated_columns_.insert(col);
-      }
-    } else {
-      correlated_columns_.erase(col);
-      uncorrelated_column_ids_.insert(col.column_id());
-    }
-    return absl::OkStatus();
-  }
-
-  absl::flat_hash_set<ResolvedColumn> correlated_columns_;
-  absl::flat_hash_set<int> uncorrelated_column_ids_;
-};
-
+// Collects external columns that are correlated within `node`, ignoring columns
+// that also appear uncorrelated in `node` (e.g., columns defined in `node` and
+// correlated only inside a nested subquery or lateral scan).
 absl::StatusOr<absl::flat_hash_set<ResolvedColumn>> GetCorrelatedColumnSet(
     const ResolvedNode& node) {
-  absl::flat_hash_set<ResolvedColumn> column_set;
-  CorrelatedColumnRefCollector visitor;
-  GOOGLESQL_RETURN_IF_ERROR(node.Accept(&visitor));
-  for (const ResolvedColumn& column : visitor.GetCorrelatedColumns()) {
-    column_set.insert(column);
+  GOOGLESQL_ASSIGN_OR_RETURN(auto free_refs, CollectFreeColumnRefs(node));
+  absl::flat_hash_set<ResolvedColumn> correlated_columns;
+  for (const ResolvedColumnRef* ref : free_refs) {
+    if (ref->is_correlated()) {
+      correlated_columns.insert(ref->column());
+    }
   }
-  return column_set;
+  for (const ResolvedColumnRef* ref : free_refs) {
+    if (!ref->is_correlated()) {
+      correlated_columns.erase(ref->column());
+    }
+  }
+  return correlated_columns;
 }
 
 absl::Status ValidateArgumentsDoNotContainCorrelation(
@@ -4167,16 +4136,18 @@ std::string CteQueryNameGenerator::MakeUniqueCteName(
 // query's CTEs are remapped to unique names.
 class CteRemapperVisitor : public ResolvedASTVisitor {
  public:
-  // cte_counter tracks the index for remapping CTE names and is updated as we
-  // remap CTE names.
-  explicit CteRemapperVisitor(int& cte_counter) : cte_counter_(cte_counter) {}
+  // `cte_name_generator` provides the new CTE names. It records each name it
+  // returns, so names stay unique across calls.
+  explicit CteRemapperVisitor(CteQueryNameGenerator& cte_name_generator)
+      : cte_name_generator_(cte_name_generator) {}
 
  protected:
   // Sets up a new name for each CTE.
   absl::Status VisitResolvedWithScan(const ResolvedWithScan* node) override {
-    GOOGLESQL_RET_CHECK(!node->recursive())
-        << "Recursive CTEs inside inlined SQL functions are not supported: "
-        << node->DebugString();
+    if (node->recursive()) {
+      return absl::UnimplementedError(
+          "Recursive CTEs inside inlined SQL functions are not supported");
+    }
 
     size_t old_size = active_ctes_.size();
 
@@ -4184,8 +4155,8 @@ class CteRemapperVisitor : public ResolvedASTVisitor {
       GOOGLESQL_RETURN_IF_ERROR(with_entry->with_subquery()->Accept(this));
 
       std::string old_cte_name = with_entry->with_query_name();
-      std::string new_cte_name =
-          absl::StrCat("$inlined_cte_", cte_counter_++, "_", old_cte_name);
+      std::string new_cte_name = cte_name_generator_.MakeUniqueCteName(
+          absl::StrCat("$inlined_cte_", old_cte_name));
 
       active_ctes_.push_back(std::make_pair(old_cte_name, new_cte_name));
 
@@ -4215,15 +4186,16 @@ class CteRemapperVisitor : public ResolvedASTVisitor {
   }
 
  private:
-  // Counter used for generating unique CTE names.
-  int& cte_counter_;
+  // Generator of unique CTE names.
+  CteQueryNameGenerator& cte_name_generator_;
 
   // Map from old name to new name for currently active CTEs.
   std::vector<std::pair<std::string, std::string>> active_ctes_;
 };
 
-absl::Status RemapCteNames(ResolvedNode* node, int& cte_counter) {
-  CteRemapperVisitor visitor(cte_counter);
+absl::Status RemapCteNames(ResolvedNode* node,
+                           CteQueryNameGenerator& cte_name_generator) {
+  CteRemapperVisitor visitor(cte_name_generator);
   return node->Accept(&visitor);
 }
 

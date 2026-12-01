@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "googlesql/base/logging.h"
 #include "googlesql/analyzer/name_scope.h"
@@ -33,6 +34,7 @@
 #include "googlesql/resolved_ast/resolved_column.h"
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "googlesql/resolved_ast/resolved_node_kind.pb.h"
+#include "absl/base/attributes.h"
 #include "absl/memory/memory.h"
 #include "googlesql/base/status_macros.h"
 #include "absl/status/statusor.h"
@@ -610,6 +612,26 @@ IdString GetAliasForExpression(const ASTNode* node) {
 bool IsLambdaOrFunctionRef(const ASTNode* node) {
   return node != nullptr &&
          (node->Is<ASTLambda>() || node->Is<ASTFunctionRefArg>());
+}
+
+std::vector<const ResolvedExpr*> GetFunctionCallArgumentExprs(
+    const ResolvedFunctionCallBase& function_call
+        ABSL_ATTRIBUTE_LIFETIME_BOUND) {
+  std::vector<const ResolvedExpr*> exprs;
+  if (function_call.generic_argument_list().empty()) {
+    exprs.reserve(function_call.argument_list_size());
+    for (const std::unique_ptr<const ResolvedExpr>& arg :
+         function_call.argument_list()) {
+      exprs.push_back(arg.get());
+    }
+    return exprs;
+  }
+  exprs.reserve(function_call.generic_argument_list_size());
+  for (const std::unique_ptr<const ResolvedFunctionArgument>& arg :
+       function_call.generic_argument_list()) {
+    exprs.push_back(arg->expr());
+  }
+  return exprs;
 }
 
 }  // namespace googlesql

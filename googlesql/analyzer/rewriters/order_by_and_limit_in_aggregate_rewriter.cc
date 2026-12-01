@@ -259,20 +259,20 @@ OrderByAndLimitInAggregateRewriterVisitor::PostVisitResolvedAggregateScan(
                                ->GetAs<ResolvedAggregateFunctionCall>())));
       if (result.is_rewritten) {
         any_rewritten = true;
-        builder.add_column_list(result.array_column);
-        builder.add_aggregate_list(MakeResolvedComputedColumn(
-            result.array_column, std::move(result.array_of_struct)));
         project_scan_builder.add_expr_list(MakeResolvedComputedColumn(
             result_column, std::move(result.result)));
-      } else {
-        builder.add_column_list(result_column);
-        builder.add_aggregate_list(MakeResolvedComputedColumn(
-            result_column, std::move(result.array_of_struct)));
+        result_column = result.array_column;
       }
+      aggregate_computed_column = MakeResolvedComputedColumn(
+          result_column, std::move(result.array_of_struct));
     } else {
-      // This is a with group rows subquery.
+      // WITH GROUP ROWS subqueries do not have aggregate ORDER BY or LIMIT
+      // modifiers (any inner aggregations were already rewritten bottom-up), so
+      // preserve them unchanged on the AggregateScan.
       GOOGLESQL_RET_CHECK(aggregate_computed_column->expr()->Is<ResolvedSubqueryExpr>());
     }
+    builder.add_column_list(result_column);
+    builder.add_aggregate_list(std::move(aggregate_computed_column));
   }
   // The rewrite relevance checker may have told us to run on the query but
   // there may be multiple aggregate scans in the query and this one doesn't

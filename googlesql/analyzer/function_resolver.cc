@@ -39,6 +39,7 @@
 #include "googlesql/common/constant_utils.h"
 #include "googlesql/common/errors.h"
 #include "googlesql/common/internal_analyzer_options.h"
+#include "googlesql/common/sql_function_utils.h"
 #include "googlesql/common/status_payload_utils.h"
 #include "googlesql/common/thread_stack.h"
 #include "googlesql/common/type_and_argument_kind_visitor.h"
@@ -153,6 +154,9 @@ absl::string_view FunctionResolver::UnaryOperatorToFunctionName(
       // preceding keyword NOT is presented. But unary operator does not support
       // that so two unary operators are created to be mapped to the same name.
       return kIsNullFnName;
+    case ASTUnaryExpression::IS_ANY:
+      // Handled directly in Resolver::ResolveUnaryExpr; not a catalog function.
+      return kInvalidUnaryOperatorFnName;
   }
 }
 
@@ -2031,11 +2035,6 @@ absl::Status FunctionResolver::CustomPropagateAnnotations(
   return absl::OkStatus();
 }
 
-static bool IsSqlFunction(const Function* function) {
-  return function->Is<SQLFunctionInterface>() ||
-         function->Is<TemplatedSQLFunction>();
-}
-
 // Returns a new error message reporting a failure parsing or analyzing the
 // SQL body. If 'message' is not empty, appends it to the end of the error
 // string.
@@ -2286,7 +2285,6 @@ absl::Status FunctionResolver::ResolveGeneralFunctionCall(
       return absl::StrCat("Argument ", idx + 1, " to ", function->SQLName());
     }
   };
-  const ProductMode product_mode = resolver_->language().product_mode();
 
   for (int idx = 0; idx < arguments.size(); ++idx) {
     // The GOOGLESQL_RET_CHECK above ensures that the arguments are concrete for both
@@ -2307,83 +2305,20 @@ absl::Status FunctionResolver::ResolveGeneralFunctionCall(
           << (arg_locations[idx] != nullptr ? arg_locations[idx]->DebugString()
                                             : "<null>");
 
-      const FunctionArgumentType::ArgumentTypeLambda& concrete_lambda =
-          concrete_argument.lambda();
-
-      // If the argument is a function reference (passed transitively),
-      // validate its signature against the expected lambda signature.
-      if (arg_override->argument->function_ref() != nullptr) {
-        const ResolvedFunctionRef* function_ref =
-            arg_override->argument->function_ref();
-        const FunctionSignature& ref_signature = function_ref->signature();
-
-        // Check number of arguments.
-        if (ref_signature.arguments().size() !=
-            concrete_lambda.argument_types().size()) {
-          return MakeSqlErrorAt(arg_locations[idx])
-                 << "Lambda signature mismatch: expected "
-                 << concrete_lambda.argument_types().size()
-                 << " arguments, found " << ref_signature.arguments().size();
-        }
-        // Check argument types.
-        for (int i = 0; i < ref_signature.arguments().size(); ++i) {
-          if (!ref_signature.argument(i).type()->Equals(
-                  concrete_lambda.argument_types()[i].type())) {
-            return MakeSqlErrorAt(arg_locations[idx])
-                   << "Lambda argument type mismatch at index " << i
-                   << ": expected "
-                   << concrete_lambda.argument_types()[i].type()->ShortTypeName(
-                          product_mode)
-                   << ", found "
-                   << ref_signature.argument(i).type()->ShortTypeName(
-                          product_mode);
-          }
-        }
-        // Check result type.
-        if (!ref_signature.result_type().type()->Equals(
-                concrete_lambda.body_type().type())) {
-          return MakeSqlErrorAt(arg_locations[idx])
-                 << "Lambda result type mismatch: expected "
-                 << concrete_lambda.body_type().type()->ShortTypeName(
-                        product_mode)
-                 << ", found "
-                 << ref_signature.result_type().type()->ShortTypeName(
-                        product_mode);
-        }
-      } else {
-        const ResolvedInlineLambda* lambda =
-            arg_override->argument->inline_lambda();
-        GOOGLESQL_RET_CHECK(lambda != nullptr);
-        GOOGLESQL_RET_CHECK_EQ(lambda->argument_list().size(),
-                     concrete_lambda.argument_types().size());
-        // Check that lambda argument matches concrete argument. This shouldn't
-        // trigger under known use cases. But still doing the check to be safe.
-        // An example is fn_fp_T_LAMBDA_T(1, e->e>0, 1.0) for signature
-        // fn_fp_T_LAMBDA_T(T1, T1->BOOL, T1). e is infered to be INT64 from
-        // argument 1, but T1 is later decided to be DOUBLE.
-        for (int i = 0; i < lambda->argument_list_size(); i++) {
-          GOOGLESQL_RET_CHECK(lambda->argument_list(i).type()->Equals(
-              concrete_lambda.argument_types()[i].type()))
-              << "Failed to infer the type of lambda argument at index " << i
-              << ". It is inferred from arguments preceding the lambda to "
-                 "be "
-              << lambda->argument_list(i).type()->ShortTypeName(product_mode)
-              << " but found to be "
-              << concrete_lambda.argument_types()[i].type()->ShortTypeName(
-                     product_mode)
-              << " after considering arguments following the lambda";
-        }
-        // Check that lambda body type matches concrete argument.
-        if (!lambda->body()->type()->Equals(
-                concrete_lambda.body_type().type())) {
-          return MakeSqlErrorAt(arg_locations[idx])
-                 << "Lambda body is resolved to have type "
-                 << lambda->body()->type()->ShortTypeName(product_mode)
-                 << " but the signature requires it to be "
-                 << concrete_lambda.body_type().type()->ShortTypeName(
-                        product_mode);
-        }
-      }
+      // SQL aggregate functions only have function-typed parameters when
+      // FEATURE_UDF_LAMBDA_ARGUMENTS was enabled at creation time. Calling one
+      // with the feature disabled means the engine is misconfigured.
+      // TODO: Consider the same check for scalar SQL functions.
+      GOOGLESQL_RET_CHECK(!function->IsAggregate() || !IsSqlDefined(function) ||
+                resolver_->language().LanguageFeatureEnabled(
+                    FEATURE_UDF_LAMBDA_ARGUMENTS))
+          << "Lambda argument to SQL aggregate function " << function->Name()
+          << " requires FEATURE_UDF_LAMBDA_ARGUMENTS";
+      GOOGLESQL_RETURN_IF_ERROR(CheckLambdaArgumentMatchesSignature(
+          *arg_override->argument, concrete_argument, arg_locations[idx]));
+      GOOGLESQL_RETURN_IF_ERROR(CheckNotAggregateLambdaArgumentCaptures(
+          *function, *arg_override->argument, concrete_argument,
+          arg_locations[idx]));
       continue;
     } else if (concrete_argument.IsSequence()) {
       // Same as with lambdas, sequences are resolved into arg_overrides.
@@ -2410,15 +2345,13 @@ absl::Status FunctionResolver::ResolveGeneralFunctionCall(
         ast_location, function->SQLName(), /*is_tvf=*/false, arg_locations[idx],
         idx, concrete_argument, arguments[idx].get(), BadArgErrorPrefix));
 
-    if (IsSqlFunction(function)) {
+    if (IsSqlDefined(function)) {
       if (!resolver_->language().LanguageFeatureEnabled(
               FEATURE_ALL_TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS) &&
           arguments[idx]->type_annotation_map() != nullptr &&
           !arguments[idx]->type_annotation_map()->Empty()) {
-        const std::vector<std::string>& arg_names =
-            function->Is<SQLFunctionInterface>()
-                ? function->GetAs<SQLFunctionInterface>()->GetArgumentNames()
-                : function->GetAs<TemplatedSQLFunction>()->GetArgumentNames();
+        GOOGLESQL_ASSIGN_OR_RETURN(std::vector<std::string> arg_names,
+                         GetSqlFunctionArgumentNames(function));
 
         std::unique_ptr<AnnotationMap> annotations_to_block =
             arguments[idx]->type_annotation_map()->Clone();
@@ -2484,7 +2417,7 @@ absl::Status FunctionResolver::ResolveGeneralFunctionCall(
                        TypeModifiers::MakeTypeModifiers(
                            arguments[idx]->type_annotation_map()));
     } else {
-      if (!IsSqlFunction(function) &&
+      if (!IsSqlDefined(function) &&
           concrete_argument.options().argument_collation_mode() !=
               FunctionEnums::AFFECTS_NONE) {
         // TODO - b/530291228: Validate that the argument type can have
@@ -2555,8 +2488,7 @@ absl::Status FunctionResolver::ResolveGeneralFunctionCall(
   if (function->GetComputeResultTypeCallback() != nullptr) {
     // Note that the result type of SQL functions cannot be overridden, since
     // the result type is determined by the type of the resolved SQL expression.
-    GOOGLESQL_RET_CHECK(!function->Is<TemplatedSQLFunction>()) << function->DebugString();
-    GOOGLESQL_RET_CHECK(!function->Is<SQLFunctionInterface>()) << function->DebugString();
+    GOOGLESQL_RET_CHECK(!IsSqlDefined(function)) << function->DebugString();
     CycleDetector owned_cycle_detector;
     const absl::StatusOr<const Type*> result_type =
         function->GetComputeResultTypeCallback()(
@@ -2591,9 +2523,14 @@ absl::Status FunctionResolver::ResolveGeneralFunctionCall(
           &owned_cycle_detector);
     }
 
+    std::vector<const ResolvedExpr*> argument_exprs;
+    argument_exprs.reserve(arguments.size());
+    for (const std::unique_ptr<const ResolvedExpr>& argument : arguments) {
+      argument_exprs.push_back(argument.get());
+    }
     GOOGLESQL_RETURN_IF_ERROR(ResolveTemplatedSQLFunctionCall(
         ast_location, *sql_function, analyzer_options, input_argument_types,
-        arguments, *result_signature, &function_call_info));
+        argument_exprs, *result_signature, &function_call_info));
 
     auto new_signature = std::make_unique<FunctionSignature>(*result_signature);
     new_signature->SetConcreteResultType(
@@ -2689,9 +2626,9 @@ absl::Status FunctionResolver::ResolveGeneralFunctionCall(
     // Use `generic_argument_list` to store argument aliases if a scalar
     // function has argument aliases.
     //
-    // Aggregate and window functions can also have argument aliases, but
-    // because currently they do not support `generic_argument_list` we are not
-    // able to store the argument aliases in the resolved ast.
+    // Aggregate and window functions can also have argument aliases, but they
+    // use `generic_argument_list` only for lambda arguments, so their argument
+    // aliases are not stored in the resolved AST.
     std::vector<std::unique_ptr<const ResolvedFunctionArgument>>
         generic_argument_list;
     generic_argument_list.reserve(arguments.size());
@@ -2727,18 +2664,20 @@ absl::Status FunctionResolver::ResolveGeneralFunctionCall(
     GOOGLESQL_RETURN_IF_ERROR(ReResolveLambdasIfNecessary(result_signature.get(),
                                                 name_scope, lambda_ast_nodes,
                                                 resolved_expr_out->get()));
-  } else if (function->Is<SQLFunction>()) {
+  }
+  if (function->Is<SQLFunction>()) {
     // For non-templated SQL functions, we do not accept annotations on
     // arguments unless we have the SQL of the function, to re-resolve it with
-    // annotated arguments just as we do with TemplatedSQLFunctions.
+    // annotated arguments just as we do with TemplatedSQLFunctions. This also
+    // applies when the call has lambda arguments in `generic_argument_list`.
+    // Aggregate functions are re-resolved again in
+    // FinishResolvingAggregateFunction, which builds the final call info.
+    const std::vector<const ResolvedExpr*> argument_exprs =
+        GetFunctionCallArgumentExprs(**resolved_expr_out);
 
-    // Lambdas are not yet allowed on any SQL functions.
-    GOOGLESQL_RET_CHECK(resolved_expr_out->get()->generic_argument_list().empty());
-
-    GOOGLESQL_ASSIGN_OR_RETURN(
-        bool args_annotations_differ_from_signature,
-        resolver_->FunctionCallHasDifferentArgumentAnnotations(
-            resolved_expr_out->get()->argument_list(), *result_signature));
+    GOOGLESQL_ASSIGN_OR_RETURN(bool args_annotations_differ_from_signature,
+                     resolver_->FunctionCallHasDifferentArgumentAnnotations(
+                         argument_exprs, *result_signature));
 
     if (args_annotations_differ_from_signature) {
       // The SQL function must be re-resolvable.
@@ -2747,13 +2686,13 @@ absl::Status FunctionResolver::ResolveGeneralFunctionCall(
       GOOGLESQL_RET_CHECK(sql_function != nullptr);
       GOOGLESQL_RETURN_IF_ERROR(ReResolveAnnotatedSQLFunctionCall(
           ast_location, *sql_function, resolver_->analyzer_options(),
-          input_argument_types, resolved_expr_out->get()->argument_list(),
-          *result_signature, &function_call_info));
+          input_argument_types, argument_exprs, *result_signature,
+          &function_call_info));
       resolved_expr_out->get()->set_function_call_info(function_call_info);
     }
   }
 
-  if (!IsSqlFunction(function) &&
+  if (!IsSqlDefined(function) &&
       result_signature->options().rejects_collation()) {
     absl::Status collation_check_status =
         CollationAnnotation::RejectsCollationOnFunctionArguments(
@@ -2771,7 +2710,7 @@ absl::Status FunctionResolver::ResolveGeneralFunctionCall(
       annotation_callback != nullptr) {
     // This function signature has a custom callback to compute the result
     // annotations.
-    GOOGLESQL_RET_CHECK(!IsSqlFunction(function));
+    GOOGLESQL_RET_CHECK(!IsSqlDefined(function));
     GOOGLESQL_RETURN_IF_ERROR(CustomPropagateAnnotations(
         annotation_callback, ast_location, *resolved_expr_out->get()));
   } else {
@@ -2789,7 +2728,7 @@ absl::Status FunctionResolver::ResolveGeneralFunctionCall(
         /*error_location=*/ast_location, (*resolved_expr_out).get()));
   }
 
-  if (IsSqlFunction(function) &&
+  if (IsSqlDefined(function) &&
       resolver_->language().LanguageFeatureEnabled(
           FEATURE_TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS) &&
       CollationAnnotation::ExistsIn(
@@ -2851,11 +2790,153 @@ absl::Status FunctionResolver::ForwardNestedResolutionAnalysisError(
                                              parse_resume_location.input()));
 }
 
+absl::Status FunctionResolver::CheckLambdaArgumentMatchesSignature(
+    const ResolvedFunctionArgument& argument,
+    const FunctionArgumentType& concrete_argument,
+    const ASTNode* arg_location) const {
+  GOOGLESQL_RET_CHECK(concrete_argument.IsLambda());
+  const ProductMode product_mode = resolver_->language().product_mode();
+  const FunctionArgumentType::ArgumentTypeLambda& concrete_lambda =
+      concrete_argument.lambda();
+
+  // If the argument is a function reference (passed transitively), validate
+  // its signature against the expected lambda signature.
+  if (const ResolvedFunctionRef* function_ref = argument.function_ref();
+      function_ref != nullptr) {
+    const FunctionSignature& ref_signature = function_ref->signature();
+
+    // Check number of arguments.
+    if (ref_signature.arguments().size() !=
+        concrete_lambda.argument_types().size()) {
+      return MakeSqlErrorAt(arg_location)
+             << "Lambda signature mismatch: expected "
+             << concrete_lambda.argument_types().size() << " arguments, found "
+             << ref_signature.arguments().size();
+    }
+    // Check argument types.
+    for (int i = 0; i < ref_signature.arguments().size(); ++i) {
+      if (!ref_signature.argument(i).type()->Equals(
+              concrete_lambda.argument_types()[i].type())) {
+        return MakeSqlErrorAt(arg_location)
+               << "Lambda argument type mismatch at index " << i
+               << ": expected "
+               << concrete_lambda.argument_types()[i].type()->ShortTypeName(
+                      product_mode)
+               << ", found "
+               << ref_signature.argument(i).type()->ShortTypeName(product_mode);
+      }
+    }
+    // Check result type.
+    if (!ref_signature.result_type().type()->Equals(
+            concrete_lambda.body_type().type())) {
+      return MakeSqlErrorAt(arg_location)
+             << "Lambda result type mismatch: expected "
+             << concrete_lambda.body_type().type()->ShortTypeName(product_mode)
+             << ", found "
+             << ref_signature.result_type().type()->ShortTypeName(product_mode);
+    }
+    return absl::OkStatus();
+  }
+
+  const ResolvedInlineLambda* lambda = argument.inline_lambda();
+  GOOGLESQL_RET_CHECK(lambda != nullptr);
+  GOOGLESQL_RET_CHECK_EQ(lambda->argument_list().size(),
+               concrete_lambda.argument_types().size());
+  // Check that lambda argument matches concrete argument. This shouldn't
+  // trigger under known use cases. But still doing the check to be safe.
+  // An example is fn_fp_T_LAMBDA_T(1, e->e>0, 1.0) for signature
+  // fn_fp_T_LAMBDA_T(T1, T1->BOOL, T1). e is infered to be INT64 from
+  // argument 1, but T1 is later decided to be DOUBLE.
+  for (int i = 0; i < lambda->argument_list_size(); i++) {
+    GOOGLESQL_RET_CHECK(lambda->argument_list(i).type()->Equals(
+        concrete_lambda.argument_types()[i].type()))
+        << "Failed to infer the type of lambda argument at index " << i
+        << ". It is inferred from arguments preceding the lambda to be "
+        << lambda->argument_list(i).type()->ShortTypeName(product_mode)
+        << " but found to be "
+        << concrete_lambda.argument_types()[i].type()->ShortTypeName(
+               product_mode)
+        << " after considering arguments following the lambda";
+  }
+  // Check that lambda body type matches concrete argument.
+  if (!lambda->body()->type()->Equals(concrete_lambda.body_type().type())) {
+    return MakeSqlErrorAt(arg_location)
+           << "Lambda body is resolved to have type "
+           << lambda->body()->type()->ShortTypeName(product_mode)
+           << " but the signature requires it to be "
+           << concrete_lambda.body_type().type()->ShortTypeName(product_mode);
+  }
+  return absl::OkStatus();
+}
+
+absl::Status FunctionResolver::CheckNotAggregateLambdaArgumentCaptures(
+    const Function& function, const ResolvedFunctionArgument& argument,
+    const FunctionArgumentType& concrete_argument,
+    const ASTNode* arg_location) const {
+  if (!function.IsAggregate() || !concrete_argument.IsLambda() ||
+      !concrete_argument.options().is_not_aggregate()) {
+    return absl::OkStatus();
+  }
+  // A function reference (`FUNCTION p`) refers to a function-typed parameter
+  // of an enclosing SQL function. It is either from an enclosing scalar
+  // function or table-valued function (so it comes from an outer scope), or
+  // from an enclosing aggregate function, where it must itself be
+  // NOT AGGREGATE. Either way it is invariant across the aggregated rows.
+  const ResolvedInlineLambda* lambda = argument.inline_lambda();
+  if (lambda == nullptr) {
+    return absl::OkStatus();
+  }
+  auto error_prefix = [&]() {
+    return absl::StrCat(
+        "Lambda passed to NOT AGGREGATE parameter ",
+        concrete_argument.has_argument_name()
+            ? absl::StrCat(concrete_argument.argument_name(), " ")
+            : "",
+        "of aggregate function ", function.Name(), " cannot reference ");
+  };
+  // The lambda body is evaluated both per input row and after aggregation, so
+  // it can't capture columns of the current query block, including grouping
+  // columns. Columns of an outer query block or enclosing lambda arguments
+  // are correlated and are constant for the whole aggregation.
+  for (const std::unique_ptr<const ResolvedColumnRef>& parameter :
+       lambda->parameter_list()) {
+    if (!parameter->is_correlated()) {
+      return MakeSqlErrorAt(arg_location)
+             << error_prefix() << "column " << parameter->column().name()
+             << " from the current query";
+    }
+  }
+  // The lambda also can't reference per-row values that aren't columns:
+  // AGGREGATE arguments of an enclosing SQL aggregate function, or expression
+  // columns of a standalone expression. Unlike outer columns, these references
+  // are not made correlated when the aggregate call is inside a subquery, so
+  // this check also rejects them there, even though they are constant for that
+  // inner aggregation. This is deliberately conservative.
+  std::vector<const ResolvedNode*> per_row_refs;
+  lambda->body()->GetDescendantsWithKinds(
+      {RESOLVED_ARGUMENT_REF, RESOLVED_EXPRESSION_COLUMN}, &per_row_refs);
+  for (const ResolvedNode* node : per_row_refs) {
+    if (node->Is<ResolvedArgumentRef>()) {
+      const auto* argument_ref = node->GetAs<ResolvedArgumentRef>();
+      if (argument_ref->argument_kind() == ResolvedArgumentRef::AGGREGATE) {
+        return MakeSqlErrorAt(arg_location)
+               << error_prefix() << "aggregate argument "
+               << argument_ref->name() << " of the enclosing function";
+      }
+    } else {
+      return MakeSqlErrorAt(arg_location)
+             << error_prefix() << "expression column "
+             << node->GetAs<ResolvedExpressionColumn>()->name();
+    }
+  }
+  return absl::OkStatus();
+}
+
 absl::Status FunctionResolver::ResolveTemplatedSQLFunctionCall(
     const ASTNode* ast_location, const TemplatedSQLFunction& function,
     const AnalyzerOptions& analyzer_options,
     absl::Span<const InputArgumentType> actual_arguments,
-    absl::Span<const std::unique_ptr<const ResolvedExpr>> argument_list,
+    absl::Span<const ResolvedExpr* const> argument_list,
     const FunctionSignature& concrete_signature,
     std::shared_ptr<ResolvedFunctionCallInfo>* function_call_info_out) {
   return ResolveTemplatedOrAnnotatedSQLFunctionCall(
@@ -2869,7 +2950,7 @@ absl::Status FunctionResolver::ReResolveAnnotatedSQLFunctionCall(
     const ASTNode* ast_location, const SQLFunction& function,
     const AnalyzerOptions& analyzer_options,
     absl::Span<const InputArgumentType> actual_arguments,
-    absl::Span<const std::unique_ptr<const ResolvedExpr>> argument_list,
+    absl::Span<const ResolvedExpr* const> argument_list,
     const FunctionSignature& concrete_signature,
     std::shared_ptr<ResolvedFunctionCallInfo>* function_call_info_out) {
   if (!function.GetParseResumeLocation().has_value()) {
@@ -2895,7 +2976,7 @@ absl::Status FunctionResolver::ResolveTemplatedOrAnnotatedSQLFunctionCall(
     const ParseResumeLocation& parse_resume_location,
     Catalog* resolution_catalog, const AnalyzerOptions& analyzer_options,
     absl::Span<const InputArgumentType> actual_arguments,
-    absl::Span<const std::unique_ptr<const ResolvedExpr>> argument_list,
+    absl::Span<const ResolvedExpr* const> argument_list,
     const FunctionSignature& concrete_signature,
     std::shared_ptr<ResolvedFunctionCallInfo>* function_call_info_out) {
   const absl::Status resolve_status =
@@ -2924,7 +3005,7 @@ FunctionResolver::ResolveTemplatedOrAnnotatedSQLFunctionCallInternal(
     const ParseResumeLocation& parse_resume_location,
     Catalog* resolution_catalog, const AnalyzerOptions& analyzer_options,
     absl::Span<const InputArgumentType> actual_arguments,
-    absl::Span<const std::unique_ptr<const ResolvedExpr>> argument_list,
+    absl::Span<const ResolvedExpr* const> argument_list,
     const FunctionSignature& concrete_signature,
     std::shared_ptr<ResolvedFunctionCallInfo>* function_call_info_out) {
   CycleDetector owned_cycle_detector;

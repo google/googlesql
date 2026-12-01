@@ -143,6 +143,8 @@ class AnalyzerRuntimeInfo {
     // Be sure to update AccumulateAll if new fields are added.
     ParserRuntimeInfo parser_runtime_info;
     internal::TimedValue resolver_timed_value;
+    // Sparse map: absent keys represent zero-valued RewriterDetails (the
+    // identity element for AccumulateAll).
     absl::flat_hash_map<ResolvedASTRewrite, RewriterDetails> rewriters_details;
     internal::TimedValue rewriters_timed_value;
     internal::TimedValue validator_timed_value;
@@ -150,6 +152,7 @@ class AnalyzerRuntimeInfo {
   };
   std::unique_ptr<Impl> impl_;
   friend class AnalyzerOutputMutator;
+  friend class AnalyzerRuntimeInfoTestPeer;
 };
 
 class AnalyzerOutput {

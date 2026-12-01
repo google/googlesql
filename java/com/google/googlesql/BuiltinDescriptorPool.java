@@ -30,6 +30,7 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.UInt32Value;
 import com.google.protobuf.UInt64Value;
 import com.google.googlesql.functions.GoogleSQLArrayFindMode.ArrayFindEnums.ArrayFindMode;
+import com.google.googlesql.functions.GoogleSQLArraySortEnums.ArraySortEnums;
 import com.google.googlesql.functions.GoogleSQLArrayZipMode.ArrayZipEnums.ArrayZipMode;
 import com.google.googlesql.functions.GoogleSQLBitwiseAggMode.BitwiseAggEnums.BitwiseAggMode;
 import com.google.googlesql.functions.GoogleSQLDateTime.DateTimestampPart;
@@ -58,6 +59,7 @@ final class BuiltinDescriptorPool {
           .importFileDescriptor(RoundingMode.getDescriptor().getFile())
           .importFileDescriptor(UnsupportedFields.getDescriptor().getFile())
           .importFileDescriptor(ArrayFindMode.getDescriptor().getFile())
+          .importFileDescriptor(ArraySortEnums.getDescriptor().getFile())
           .importFileDescriptor(Timestamp.getDescriptor().getFile())
           .importFileDescriptor(Date.getDescriptor().getFile())
           .importFileDescriptor(TimeOfDay.getDescriptor().getFile())

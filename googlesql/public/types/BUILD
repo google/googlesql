@@ -236,6 +236,7 @@ cc_library(
         "//googlesql/public:value_cc_proto",
         "//googlesql/public:value_content",
         "//googlesql/public/functions:array_find_mode_cc_proto",
+        "//googlesql/public/functions:array_sort_enums_cc_proto",
         "//googlesql/public/functions:array_zip_mode_cc_proto",
         "//googlesql/public/functions:bitwise_agg_mode_cc_proto",
         "//googlesql/public/functions:convert_proto",

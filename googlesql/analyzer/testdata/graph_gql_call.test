@@ -1904,6 +1904,26 @@ QueryStmt
           +-SingleRowScan
 ==
 
+# An outer column in the name capture list that is ambiguous in the outer
+# query.
+select (
+  select count(*) from
+  graph_table(aml
+    match (n) -> (m)
+    CALL (n, m, outermost_col) {
+      MATCH (m) -> (x)
+      RETURN count(x) + outermost_col AS y
+    }
+    RETURN n.age AS n_age, y
+  ) AS gt
+) AS correlated_subquery
+FROM (SELECT 1 AS outermost_col) AS t, (SELECT 2 AS outermost_col) AS t2
+--
+ERROR: Ambiguous name: outermost_col [at 5:17]
+    CALL (n, m, outermost_col) {
+                ^
+==
+
 # Outer columns are not visible inside the variable scope list nor the subquery.
 # They must be explicitly aliased first.
 select (

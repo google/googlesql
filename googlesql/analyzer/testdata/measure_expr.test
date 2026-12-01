@@ -113,3 +113,116 @@ FunctionCall(GoogleSQL:array_remove_last_n(ARRAY<INT64> input_array, INT64 n) ->
 +-Literal(type=ARRAY<INT64>, value=[1, 2])
 +-AggregateFunctionCall(GoogleSQL:count(INT64) -> INT64)
   +-ExpressionColumn(type=INT64, name="int64")
+==
+
+SUM(int64) IN (SELECT SUM(y) FROM UNNEST([1, 2]) AS y)
+--
+SubqueryExpr
++-type=BOOL
++-subquery_type=IN
++-in_expr=
+| +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+|   +-ExpressionColumn(type=INT64, name="int64")
++-subquery=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#2]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#2]
+        +-input_scan=
+        | +-ArrayScan
+        |   +-column_list=[$array.y#1]
+        |   +-array_expr_list=
+        |   | +-Literal(type=ARRAY<INT64>, value=[1, 2])
+        |   +-element_column_list=[$array.y#1]
+        +-aggregate_list=
+          +-$agg1#2 :=
+            +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+              +-ColumnRef(type=INT64, column=$array.y#1)
+==
+
+SUM(int64) + ARRAY_LENGTH(
+  ARRAY_TRANSFORM([1, 2], e -> (SELECT SUM(1) FROM UNNEST([1]))))
+--
+FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
++-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+| +-ExpressionColumn(type=INT64, name="int64")
++-FunctionCall(GoogleSQL:array_length(ARRAY<INT64>) -> INT64)
+  +-FunctionCall(GoogleSQL:array_transform(ARRAY<INT64> array_to_transform, FUNCTION<INT64->INT64> transformation) -> ARRAY<INT64>)
+    +-FunctionArgument
+    | +-expr=
+    |   +-Literal(type=ARRAY<INT64>, value=[1, 2])
+    +-FunctionArgument
+      +-inline_lambda=
+        +-InlineLambda
+          +-argument_list=[$lambda_arg.e#1]
+          +-body=
+            +-SubqueryExpr
+              +-type=INT64
+              +-subquery_type=SCALAR
+              +-subquery=
+                +-ProjectScan
+                  +-column_list=[$aggregate.$agg1#3]
+                  +-input_scan=
+                    +-AggregateScan
+                      +-column_list=[$aggregate.$agg1#3]
+                      +-input_scan=
+                      | +-ArrayScan
+                      |   +-array_expr_list=
+                      |   | +-Literal(type=ARRAY<INT64>, value=[1])
+                      |   +-element_column_list=[$array.$unnest1#2]
+                      +-aggregate_list=
+                        +-$agg1#3 :=
+                          +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                            +-Literal(type=INT64, value=1)
+==
+
+SUM(int64) + (
+  SELECT COUNT(*)
+  FROM UNNEST([1, 2]) AS a
+  JOIN LATERAL (SELECT SUM(a) AS s FROM UNNEST([1])) AS b ON TRUE
+)
+--
+FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
++-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+| +-ExpressionColumn(type=INT64, name="int64")
++-SubqueryExpr
+  +-type=INT64
+  +-subquery_type=SCALAR
+  +-subquery=
+    +-ProjectScan
+      +-column_list=[$aggregate.$agg1#4]
+      +-input_scan=
+        +-AggregateScan
+          +-column_list=[$aggregate.$agg1#4]
+          +-input_scan=
+          | +-JoinScan
+          |   +-column_list=[$array.a#1, $aggregate.s#3]
+          |   +-left_scan=
+          |   | +-ArrayScan
+          |   |   +-column_list=[$array.a#1]
+          |   |   +-array_expr_list=
+          |   |   | +-Literal(type=ARRAY<INT64>, value=[1, 2])
+          |   |   +-element_column_list=[$array.a#1]
+          |   +-right_scan=
+          |   | +-ProjectScan
+          |   |   +-column_list=[$aggregate.s#3]
+          |   |   +-input_scan=
+          |   |     +-AggregateScan
+          |   |       +-column_list=[$aggregate.s#3]
+          |   |       +-input_scan=
+          |   |       | +-ArrayScan
+          |   |       |   +-array_expr_list=
+          |   |       |   | +-Literal(type=ARRAY<INT64>, value=[1])
+          |   |       |   +-element_column_list=[$array.$unnest1#2]
+          |   |       +-aggregate_list=
+          |   |         +-s#3 :=
+          |   |           +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+          |   |             +-ColumnRef(type=INT64, column=$array.a#1, is_correlated=TRUE)
+          |   +-join_expr=
+          |   | +-Literal(type=BOOL, value=true)
+          |   +-is_lateral=TRUE
+          |   +-parameter_list=
+          |     +-ColumnRef(type=INT64, column=$array.a#1)
+          +-aggregate_list=
+            +-$agg1#4 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)

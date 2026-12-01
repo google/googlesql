@@ -304,24 +304,23 @@ absl::StatusOr<bool> NameScope::LookupName(
         case Type::HAS_FIELD:
         case Type::HAS_PSEUDO_FIELD:
           if (tmp != nullptr) {
-            found->SetAmbiguous();
-            return true;
-          } else {
-            tmp = &field_target;
+            field_target.SetAmbiguous();
           }
+          tmp = &field_target;
           break;
         case Type::HAS_AMBIGUOUS_FIELD:
-          found->SetAmbiguous();
-          return true;
+          field_target.SetAmbiguous();
+          tmp = &field_target;
+          break;
       }
     }
 
     if (tmp != nullptr) {
       *found = *tmp;
 
-      if (!tmp->IsAmbiguous() && current != this) {
+      if (current != this) {
         // This is a correlated lookup.
-        if (!current->allows_correlated_access_) {
+        if (!tmp->IsAmbiguous() && !current->allows_correlated_access_) {
           found->SetAccessError(tmp->kind(),
                                 current->reason_to_disallow_correlated_access_,
                                 /*is_terminal_error=*/true);
@@ -330,7 +329,9 @@ absl::StatusOr<bool> NameScope::LookupName(
 
         // If we are collecting correlated_columns_sets, traverse from
         // <this> to <current> again, collecting all non-NULL
-        // correlated_columns_set_ pointers we pass.
+        // correlated_columns_set_ pointers we pass.  This is also done for
+        // AMBIGUOUS targets, so callers can tell an ambiguous name in an outer
+        // scope apart from one in <this> scope.
         if (correlated_columns_sets != nullptr) {
           const NameScope* scope = this;
           while (scope != current) {
@@ -2381,7 +2382,8 @@ absl::StatusOr<std::shared_ptr<NameList>> NameListBuilder::Build() {
 static ValidNamePathList CopyValidNamePathList(
     const ValidNamePathList& list,
     const std::function<ResolvedColumn(const ResolvedColumn&)>& copy_column) {
-  ValidNamePathList new_list(list.size());
+  ValidNamePathList new_list;
+  new_list.reserve(list.size());
   for (const auto& path : list) {
     new_list.emplace_back(path.name_path(), copy_column(path.target_column()));
   }

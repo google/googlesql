@@ -6916,7 +6916,7 @@ class ValidatorGraphTest : public ::testing::Test {
   }
 
   std::unique_ptr<const ResolvedGraphDMLPropertyItem>
-  MakeDynamicPropertyItemWithoutValue(const std::string& name = "name") {
+  MakeDynamicPropertyItemWithoutValue(absl::string_view name = "name") {
     return MakeResolvedGraphDMLPropertyItem(name, /*property=*/nullptr,
                                             /*property_value=*/nullptr);
   }
@@ -10637,6 +10637,58 @@ TEST(ValidateTest, CreateAggregateFunctionStmtWithAggregateLambdaArg) {
                   ::testing::HasSubstr("must be NOT AGGREGATE")));
 }
 
+// Builds an aggregate function call `uda(1, e -> "a")` for a function with
+// signature (INT64, FUNCTION<INT64 -> INT64>) -> INT64, using
+// `generic_argument_list`, where the lambda body type (STRING) mismatches the
+// signature's return type (INT64).
+static absl::StatusOr<std::unique_ptr<const ResolvedAggregateFunctionCall>>
+MakeAggregateFunctionCallWithLambdaArgBodyTypeMismatch(
+    const Function* function, const FunctionSignature& signature) {
+  ResolvedColumn lambda_arg(1, IdString::MakeGlobal("$lambda_arg"),
+                            IdString::MakeGlobal("e"), types::Int64Type());
+  std::unique_ptr<const ResolvedExpr> body =
+      MakeResolvedLiteral(types::StringType(), Value::String("a"));
+  return ResolvedAggregateFunctionCallBuilder()
+      .set_type(types::Int64Type())
+      .set_function(function)
+      .set_signature(signature)
+      .add_generic_argument_list(ResolvedFunctionArgumentBuilder().set_expr(
+          MakeResolvedLiteral(types::Int64Type(), Value::Int64(1))))
+      .add_generic_argument_list(
+          ResolvedFunctionArgumentBuilder().set_inline_lambda(
+              ResolvedInlineLambdaBuilder()
+                  .add_argument_list(lambda_arg)
+                  .set_body(std::move(body))))
+      .Build();
+}
+
+static FunctionSignature AggregateSignatureWithLambdaArg() {
+  FunctionArgumentTypeOptions lambda_options;
+  lambda_options.set_is_not_aggregate(true);
+  FunctionArgumentType lambda_arg = FunctionArgumentType::Lambda(
+      {FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1)},
+      FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1),
+      lambda_options);
+  lambda_arg.set_num_occurrences(1);
+  return FunctionSignature(
+      FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1),
+      {FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1),
+       lambda_arg},
+      /*context_id=*/static_cast<int64_t>(1234));
+}
+
+TEST(ValidateTest, AggregateFunctionCallWithLambdaArgBodyTypeMismatch) {
+  Function uda("uda", "test_group", Function::AGGREGATE);
+  FunctionSignature signature = AggregateSignatureWithLambdaArg();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto call,
+      MakeAggregateFunctionCallWithLambdaArgBodyTypeMismatch(&uda, signature));
+  EXPECT_THAT(
+      Validator().ValidateStandaloneResolvedExpr(call.get()),
+      ::absl_testing::StatusIs(absl::StatusCode::kInternal,
+                                  ::testing::HasSubstr("lambda body type")));
+}
+
 TEST(ValidateTest, CreateProcedureStmtWithLambdaArgIsRejected) {
   FunctionArgumentType lambda_arg =
       FunctionArgumentType::Lambda({FunctionArgumentType(types::Int64Type())},
@@ -11509,6 +11561,655 @@ TEST(ValidatorTest, UpdateConstructorItemColumnMustMatchFieldType) {
               ::absl_testing::StatusIs(
                   absl::StatusCode::kInternal,
                   ::testing::HasSubstr("update_item_column has type STRING")));
+}
+
+namespace {
+
+using ::testing::HasSubstr;
+using ::absl_testing::StatusIs;
+
+// `testing::WrapInFunctionCall` cannot be used here because it omits
+// `num_occurrences=1` on `FunctionArgumentType`, producing a non-concrete
+// `FunctionSignature` that fails `Validator` checks (`signature.IsConcrete()`).
+std::unique_ptr<const ResolvedFunctionCall> MakeBinaryUsingFunctionCall(
+    const Type* return_type, const ResolvedColumn& arg0_col,
+    const ResolvedColumn& arg1_col) {
+  static const absl::NoDestructor<Function> kFn("add_fn", "test_group",
+                                                Function::SCALAR);
+  FunctionSignature sig(
+      FunctionArgumentType(return_type, /*num_occurrences=*/1),
+      {FunctionArgumentType(arg0_col.type(), /*num_occurrences=*/1),
+       FunctionArgumentType(arg1_col.type(), /*num_occurrences=*/1)},
+      /*context_id=*/static_cast<int64_t>(1));
+  return MakeResolvedFunctionCall(
+      return_type, kFn.get(), sig,
+      MakeNodeVector(MakeResolvedColumnRef(arg0_col.type(), arg0_col,
+                                           /*is_correlated=*/false),
+                     MakeResolvedColumnRef(arg1_col.type(), arg1_col,
+                                           /*is_correlated=*/false)),
+      ResolvedFunctionCall::DEFAULT_ERROR_MODE);
+}
+
+}  // namespace
+
+TEST(ValidatorTest, InvalidInsertOrUpdateUsingChecks) {
+  IdStringPool pool;
+  TypeFactory type_factory;
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_INSERT_OR_UPDATE_USING);
+  Validator validator(language_options);
+
+  const SimpleTable table{"t", {{"v", type_factory.get_int64()}}};
+  ResolvedColumn v_col(1, pool.Make("t"), pool.Make("v"),
+                       type_factory.get_int64());
+  ResolvedColumn row_v_col(2, pool.Make("$insert_row"), pool.Make("v"),
+                           type_factory.get_int64());
+
+  auto make_base_builder = [&]() {
+    return ResolvedInsertStmtBuilder()
+        .set_table_scan(ResolvedTableScanBuilder()
+                            .set_table(&table)
+                            .add_column_list(v_col)
+                            .add_column_index_list(0))
+        .set_insert_mode(ResolvedInsertStmt::OR_UPDATE)
+        .add_insert_column_list(v_col)
+        .add_column_access_list(ResolvedStatementEnums::READ_WRITE)
+        .add_row_list(ResolvedInsertRowBuilder().add_value_list(
+            ResolvedDMLValueBuilder().set_value(
+                MakeResolvedLiteral(Value::Int64(1)))));
+  };
+
+  // Sanity check that the baseline builder is valid.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        make_base_builder()
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_using_expr(
+                    MakeBinaryUsingFunctionCall(type_factory.get_int64(), v_col,
+                                                row_v_col)))
+            .Build());
+    GOOGLESQL_ASSERT_OK(validator.ValidateResolvedStatement(stmt.get()));
+  }
+
+  // Feature disabled.
+  {
+    Validator disabled_validator;
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        make_base_builder()
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_using_expr(
+                    MakeBinaryUsingFunctionCall(type_factory.get_int64(), v_col,
+                                                row_v_col)))
+            .Build());
+    EXPECT_THAT(disabled_validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("FEATURE_INSERT_OR_UPDATE_USING")));
+  }
+
+  // Wrong insert_mode.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        make_base_builder()
+            .set_insert_mode(ResolvedInsertStmt::OR_IGNORE)
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_using_expr(
+                    MakeBinaryUsingFunctionCall(type_factory.get_int64(), v_col,
+                                                row_v_col)))
+            .Build());
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("stmt->insert_mode()")));
+  }
+
+  // Non-null on_conflict_clause with insert_column_using_list.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        make_base_builder()
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_using_expr(
+                    MakeBinaryUsingFunctionCall(type_factory.get_int64(), v_col,
+                                                row_v_col)))
+            .set_on_conflict_clause(
+                ResolvedOnConflictClauseBuilder().set_conflict_action(
+                    ResolvedOnConflictClause::NOTHING))
+            .Build());
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("stmt->on_conflict_clause() == nullptr")));
+  }
+
+  // All-null using_expr in insert_column_using_list.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedInsertStmt> stmt,
+                         make_base_builder()
+                             .add_insert_row_column_list(row_v_col)
+                             .add_insert_column_using_list(
+                                 ResolvedInsertColumnUsingItemBuilder())
+                             .Build());
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("at least one non-null using_expr")));
+  }
+
+  // Non-null default_expr when using_expr is null.
+  {
+    ResolvedColumn v2_col(3, pool.Make("t"), pool.Make("v2"),
+                          type_factory.get_int64());
+    ResolvedColumn row_v2_col(4, pool.Make("$insert_row"), pool.Make("v2"),
+                              type_factory.get_int64());
+    const SimpleTable two_col_table{
+        "t",
+        {{"v", type_factory.get_int64()}, {"v2", type_factory.get_int64()}}};
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        ResolvedInsertStmtBuilder()
+            .set_table_scan(ResolvedTableScanBuilder()
+                                .set_table(&two_col_table)
+                                .add_column_list(v_col)
+                                .add_column_list(v2_col)
+                                .add_column_index_list(0)
+                                .add_column_index_list(1))
+            .set_insert_mode(ResolvedInsertStmt::OR_UPDATE)
+            .add_insert_column_list(v_col)
+            .add_insert_column_list(v2_col)
+            .add_column_access_list(ResolvedStatementEnums::READ_WRITE)
+            .add_column_access_list(ResolvedStatementEnums::WRITE)
+            .add_row_list(
+                ResolvedInsertRowBuilder()
+                    .add_value_list(ResolvedDMLValueBuilder().set_value(
+                        MakeResolvedLiteral(Value::Int64(1))))
+                    .add_value_list(ResolvedDMLValueBuilder().set_value(
+                        MakeResolvedLiteral(Value::Int64(2)))))
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_row_column_list(row_v2_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_using_expr(
+                    MakeBinaryUsingFunctionCall(type_factory.get_int64(), v_col,
+                                                row_v_col)))
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_default_expr(
+                    MakeResolvedLiteral(Value::Int64(0))))
+            .Build());
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("item->default_expr() == nullptr")));
+  }
+
+  // Non-empty insert_row_column_list when using query source.
+  {
+    ResolvedColumn q_col(3, pool.Make("$query"), pool.Make("v"),
+                         type_factory.get_int64());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        ResolvedInsertStmtBuilder()
+            .set_table_scan(ResolvedTableScanBuilder()
+                                .set_table(&table)
+                                .add_column_list(v_col)
+                                .add_column_index_list(0))
+            .set_insert_mode(ResolvedInsertStmt::OR_UPDATE)
+            .add_insert_column_list(v_col)
+            .add_column_access_list(ResolvedStatementEnums::READ_WRITE)
+            .set_query(ResolvedProjectScanBuilder()
+                           .add_column_list(q_col)
+                           .add_expr_list(MakeResolvedComputedColumn(
+                               q_col, MakeResolvedLiteral(Value::Int64(1))))
+                           .set_input_scan(MakeResolvedSingleRowScan()))
+            .add_query_output_column_list(q_col)
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_using_expr(
+                    MakeBinaryUsingFunctionCall(type_factory.get_int64(), v_col,
+                                                q_col)))
+            .Build());
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("stmt->insert_row_column_list().empty()")));
+  }
+
+  // Mismatched insert_row_column_list size when using VALUES (omit entry for a
+  // non-USING column so ColumnVisibilityChecker passes and the size check
+  // runs).
+  {
+    ResolvedColumn v2_col(3, pool.Make("t"), pool.Make("v2"),
+                          type_factory.get_int64());
+    const SimpleTable two_col_table{
+        "t",
+        {{"v", type_factory.get_int64()}, {"v2", type_factory.get_int64()}}};
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        ResolvedInsertStmtBuilder()
+            .set_table_scan(ResolvedTableScanBuilder()
+                                .set_table(&two_col_table)
+                                .add_column_list(v_col)
+                                .add_column_list(v2_col)
+                                .add_column_index_list(0)
+                                .add_column_index_list(1))
+            .set_insert_mode(ResolvedInsertStmt::OR_UPDATE)
+            .add_insert_column_list(v_col)
+            .add_insert_column_list(v2_col)
+            .add_column_access_list(ResolvedStatementEnums::READ_WRITE)
+            .add_column_access_list(ResolvedStatementEnums::WRITE)
+            .add_row_list(
+                ResolvedInsertRowBuilder()
+                    .add_value_list(ResolvedDMLValueBuilder().set_value(
+                        MakeResolvedLiteral(Value::Int64(1))))
+                    .add_value_list(ResolvedDMLValueBuilder().set_value(
+                        MakeResolvedLiteral(Value::Int64(2)))))
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_using_expr(
+                    MakeBinaryUsingFunctionCall(type_factory.get_int64(), v_col,
+                                                row_v_col)))
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder())
+            .Build());
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("stmt->insert_row_column_list_size()")));
+  }
+
+  // Missing READ access on target column in column_access_list.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        ResolvedInsertStmtBuilder()
+            .set_table_scan(ResolvedTableScanBuilder()
+                                .set_table(&table)
+                                .add_column_list(v_col)
+                                .add_column_index_list(0))
+            .set_insert_mode(ResolvedInsertStmt::OR_UPDATE)
+            .add_insert_column_list(v_col)
+            .add_column_access_list(ResolvedStatementEnums::WRITE)
+            .add_row_list(ResolvedInsertRowBuilder().add_value_list(
+                ResolvedDMLValueBuilder().set_value(
+                    MakeResolvedLiteral(Value::Int64(1)))))
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_using_expr(
+                    MakeBinaryUsingFunctionCall(type_factory.get_int64(), v_col,
+                                                row_v_col)))
+            .Build());
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("must have READ access")));
+  }
+
+  // WITH TIMESTAMP column cannot have a USING expression.
+  {
+    ResolvedColumn ts_col(3, pool.Make("$timestamp"), pool.Make("ts"),
+                          type_factory.get_timestamp());
+    ResolvedColumn row_ts_col(4, pool.Make("$insert_row"), pool.Make("ts"),
+                              type_factory.get_timestamp());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertRow> insert_row,
+        ResolvedInsertRowBuilder()
+            .add_value_list(ResolvedDMLValueBuilder().set_value(
+                MakeResolvedLiteral(Value::Int64(1))))
+            .add_value_list(ResolvedDMLValueBuilder().set_value(
+                MakeResolvedLiteral(Value::TimestampFromUnixMicros(0))))
+            .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        make_base_builder()
+            .set_timestamp_version_column(MakeResolvedColumnHolder(ts_col))
+            .add_insert_column_list(ts_col)
+            .set_row_list(MakeNodeVector(std::move(insert_row)))
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_row_column_list(row_ts_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_using_expr(
+                    MakeBinaryUsingFunctionCall(type_factory.get_int64(), v_col,
+                                                row_v_col)))
+            // Reference `v_col` (visible from `table_scan`) rather than
+            // `ts_col` so ColumnVisibilityChecker passes and the WITH TIMESTAMP
+            // check runs.
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_using_expr(
+                    MakeBinaryUsingFunctionCall(type_factory.get_timestamp(),
+                                                v_col, row_ts_col)))
+            .Build());
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("WITH TIMESTAMP column cannot have a USING "
+                                   "expression")));
+  }
+
+  // Operator builtin (`$`-prefixed GoogleSQL builtin) in using_expr is
+  // disallowed.
+  {
+    static const absl::NoDestructor<Function> kAddOp(
+        "$add", Function::kGoogleSQLFunctionGroupName, Function::SCALAR);
+    FunctionSignature sig(
+        FunctionArgumentType(type_factory.get_int64(), /*num_occurrences=*/1),
+        {FunctionArgumentType(type_factory.get_int64(), /*num_occurrences=*/1),
+         FunctionArgumentType(type_factory.get_int64(), /*num_occurrences=*/1)},
+        /*context_id=*/static_cast<int64_t>(1));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        make_base_builder()
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_using_expr(
+                    MakeResolvedFunctionCall(
+                        type_factory.get_int64(), kAddOp.get(), sig,
+                        MakeNodeVector(
+                            MakeResolvedColumnRef(v_col.type(), v_col,
+                                                  /*is_correlated=*/false),
+                            MakeResolvedColumnRef(row_v_col.type(), row_v_col,
+                                                  /*is_correlated=*/false)),
+                        ResolvedFunctionCall::DEFAULT_ERROR_MODE)))
+            .Build());
+    EXPECT_THAT(
+        validator.ValidateResolvedStatement(stmt.get()),
+        StatusIs(absl::StatusCode::kInternal, HasSubstr("IsGoogleSQLBuiltin")));
+  }
+
+  // Non-scalar Function* in using_expr is disallowed.
+  {
+    static const absl::NoDestructor<Function> kNonScalarFn(
+        "agg_fn", "test_group", Function::AGGREGATE);
+    FunctionSignature sig(
+        FunctionArgumentType(type_factory.get_int64(), /*num_occurrences=*/1),
+        {FunctionArgumentType(type_factory.get_int64(), /*num_occurrences=*/1),
+         FunctionArgumentType(type_factory.get_int64(), /*num_occurrences=*/1)},
+        /*context_id=*/static_cast<int64_t>(1));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        make_base_builder()
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_using_expr(
+                    MakeResolvedFunctionCall(
+                        type_factory.get_int64(), kNonScalarFn.get(), sig,
+                        MakeNodeVector(
+                            MakeResolvedColumnRef(v_col.type(), v_col,
+                                                  /*is_correlated=*/false),
+                            MakeResolvedColumnRef(row_v_col.type(), row_v_col,
+                                                  /*is_correlated=*/false)),
+                        ResolvedFunctionCall::DEFAULT_ERROR_MODE)))
+            .Build());
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal, HasSubstr("IsScalar()")));
+  }
+
+  // Required 3rd parameter in using_expr is disallowed (trailing args >= 2 must
+  // be optional).
+  {
+    static const absl::NoDestructor<Function> kTernaryFn(
+        "ternary_fn", "test_group", Function::SCALAR);
+    FunctionSignature sig(
+        FunctionArgumentType(type_factory.get_int64(), /*num_occurrences=*/1),
+        {FunctionArgumentType(type_factory.get_int64(), /*num_occurrences=*/1),
+         FunctionArgumentType(type_factory.get_int64(), /*num_occurrences=*/1),
+         FunctionArgumentType(type_factory.get_int64(), /*num_occurrences=*/1)},
+        /*context_id=*/static_cast<int64_t>(1));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        make_base_builder()
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_using_expr(
+                    MakeResolvedFunctionCall(
+                        type_factory.get_int64(), kTernaryFn.get(), sig,
+                        MakeNodeVector(
+                            MakeResolvedColumnRef(v_col.type(), v_col,
+                                                  /*is_correlated=*/false),
+                            MakeResolvedColumnRef(row_v_col.type(), row_v_col,
+                                                  /*is_correlated=*/false),
+                            MakeResolvedLiteral(Value::Int64(99))),
+                        ResolvedFunctionCall::DEFAULT_ERROR_MODE)))
+            .Build());
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("optional signature parameter")));
+  }
+
+  // Swapped arguments in using_expr (arg0 must be target_col, arg1 input_col).
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        make_base_builder()
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder().set_using_expr(
+                    MakeBinaryUsingFunctionCall(type_factory.get_int64(),
+                                                row_v_col, v_col)))
+            .Build());
+    EXPECT_THAT(
+        validator.ValidateResolvedStatement(stmt.get()),
+        StatusIs(absl::StatusCode::kInternal, HasSubstr("target_column")));
+  }
+
+  // Column reference in default_expr is disallowed.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        make_base_builder()
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder()
+                    .set_using_expr(MakeBinaryUsingFunctionCall(
+                        type_factory.get_int64(), v_col, row_v_col))
+                    .set_default_expr(MakeResolvedColumnRef(
+                        v_col.type(), v_col, /*is_correlated=*/false)))
+            .Build());
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("ColumnRef.column references column t.v#1 "
+                                   "which is not in the VISIBLE columns []")));
+  }
+
+  // Uncorrelated subquery in default_expr is allowed.
+  {
+    ResolvedColumn subq_col(20, googlesql::IdString::MakeGlobal("$subq"),
+                            googlesql::IdString::MakeGlobal("c"),
+                            type_factory.get_int64());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedProjectScan> subq_scan,
+        ResolvedProjectScanBuilder()
+            .add_column_list(subq_col)
+            .add_expr_list(MakeResolvedComputedColumn(
+                subq_col, MakeResolvedLiteral(Value::Int64(7))))
+            .set_input_scan(MakeResolvedSingleRowScan())
+            .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedSubqueryExpr> subq_expr,
+                         ResolvedSubqueryExprBuilder()
+                             .set_type(type_factory.get_int64())
+                             .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
+                             .set_subquery(std::move(subq_scan))
+                             .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        make_base_builder()
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder()
+                    .set_using_expr(MakeBinaryUsingFunctionCall(
+                        type_factory.get_int64(), v_col, row_v_col))
+                    .set_default_expr(std::move(subq_expr)))
+            .Build());
+    GOOGLESQL_EXPECT_OK(validator.ValidateResolvedStatement(stmt.get()));
+  }
+
+  // Correlated subquery in default_expr is disallowed.
+  {
+    ResolvedColumn subq_col(21, googlesql::IdString::MakeGlobal("$subq"),
+                            googlesql::IdString::MakeGlobal("c"),
+                            type_factory.get_int64());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedProjectScan> subq_scan,
+        ResolvedProjectScanBuilder()
+            .add_column_list(subq_col)
+            .add_expr_list(MakeResolvedComputedColumn(
+                subq_col, MakeResolvedColumnRef(v_col.type(), v_col,
+                                                /*is_correlated=*/true)))
+            .set_input_scan(MakeResolvedSingleRowScan())
+            .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedSubqueryExpr> subq_expr,
+        ResolvedSubqueryExprBuilder()
+            .set_type(type_factory.get_int64())
+            .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
+            .add_parameter_list(MakeResolvedColumnRef(v_col.type(), v_col,
+                                                      /*is_correlated=*/false))
+            .set_subquery(std::move(subq_scan))
+            .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> stmt,
+        make_base_builder()
+            .add_insert_row_column_list(row_v_col)
+            .add_insert_column_using_list(
+                ResolvedInsertColumnUsingItemBuilder()
+                    .set_using_expr(MakeBinaryUsingFunctionCall(
+                        type_factory.get_int64(), v_col, row_v_col))
+                    .set_default_expr(std::move(subq_expr)))
+            .Build());
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("ColumnRef.column references column t.v#1 "
+                                   "which is not in the VISIBLE columns []")));
+  }
+}
+
+namespace {
+
+absl::StatusOr<std::unique_ptr<const ResolvedInsertRow>> BuildInsertRow(
+    std::unique_ptr<const ResolvedExpr> col_expr,
+    std::unique_ptr<const ResolvedExpr> ts_expr) {
+  return ResolvedInsertRowBuilder()
+      .add_value_list(MakeResolvedDMLValue(std::move(col_expr)))
+      .add_value_list(MakeResolvedDMLValue(std::move(ts_expr)))
+      .Build();
+}
+
+}  // namespace
+
+TEST(ValidatorTest, InsertStmtTimestampVersionColumnDisallowsDefault) {
+  IdStringPool pool;
+  TypeFactory type_factory;
+  Validator validator;
+
+  // Use a physical column named "timestamp" to verify column identity check.
+  ResolvedColumn target_col(1, pool.Make("t"), pool.Make("timestamp"),
+                            type_factory.get_timestamp());
+  ResolvedColumn ts_col(2, pool.Make("$timestamp"), pool.Make("ts"),
+                        type_factory.get_timestamp());
+  const SimpleTable table{"t", {{"timestamp", type_factory.get_timestamp()}}};
+
+  auto make_stmt =
+      [&](std::vector<std::unique_ptr<const ResolvedInsertRow>> rows)
+      -> absl::StatusOr<std::unique_ptr<const ResolvedInsertStmt>> {
+    auto builder =
+        ResolvedInsertStmtBuilder()
+            .set_table_scan(ResolvedTableScanBuilder()
+                                .set_table(&table)
+                                .add_column_list(target_col)
+                                .add_column_index_list(0)
+                                .Build())
+            .add_column_access_list(ResolvedStatementEnums::WRITE)
+            .add_insert_column_list(target_col)
+            .add_insert_column_list(ts_col)
+            .set_timestamp_version_column(MakeResolvedColumnHolder(ts_col));
+    for (auto& row : rows) {
+      builder.add_row_list(std::move(row));
+    }
+    return std::move(builder).Build();
+  };
+
+  std::vector<std::unique_ptr<const ResolvedInsertRow>> valid_rows;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto valid_row,
+      BuildInsertRow(MakeResolvedDMLDefault(type_factory.get_timestamp()),
+                     MakeResolvedLiteral(Value::TimestampFromUnixMicros(0))));
+  valid_rows.push_back(std::move(valid_row));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto valid_stmt, make_stmt(std::move(valid_rows)));
+  GOOGLESQL_EXPECT_OK(validator.ValidateResolvedStatement(valid_stmt.get()));
+
+  std::vector<std::unique_ptr<const ResolvedInsertRow>> invalid_rows;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto row_0,
+      BuildInsertRow(MakeResolvedLiteral(Value::TimestampFromUnixMicros(0)),
+                     MakeResolvedLiteral(Value::TimestampFromUnixMicros(1))));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto row_1,
+      BuildInsertRow(MakeResolvedLiteral(Value::TimestampFromUnixMicros(2)),
+                     MakeResolvedDMLDefault(type_factory.get_timestamp())));
+  invalid_rows.push_back(std::move(row_0));
+  invalid_rows.push_back(std::move(row_1));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto invalid_stmt, make_stmt(std::move(invalid_rows)));
+  EXPECT_THAT(validator.ValidateResolvedStatement(invalid_stmt.get()),
+              ::absl_testing::StatusIs(
+                  absl::StatusCode::kInternal,
+                  ::testing::HasSubstr(
+                      "DEFAULT is not allowed for timestamp_version_column")));
+}
+
+TEST(ValidatorTest, NestedInsertStmtTimestampVersionColumnDisallowsDefault) {
+  IdStringPool pool;
+  TypeFactory type_factory;
+  Validator validator;
+
+  const ArrayType* array_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory.MakeArrayType(type_factory.get_int64(), &array_type));
+  ResolvedColumn arr_col(1, pool.Make("t"), pool.Make("arr"), array_type);
+  ResolvedColumn elem_col(2, pool.Make("$array"), pool.Make("arr"),
+                          type_factory.get_int64());
+  ResolvedColumn ts_col(3, pool.Make("$timestamp"), pool.Make("timestamp"),
+                        type_factory.get_timestamp());
+  const SimpleTable table{"t", {{"arr", array_type}}};
+
+  auto make_stmt = [&](std::unique_ptr<const ResolvedExpr> ts_expr)
+      -> absl::StatusOr<std::unique_ptr<const ResolvedUpdateStmt>> {
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        auto row,
+        BuildInsertRow(MakeResolvedDMLDefault(type_factory.get_int64()),
+                       std::move(ts_expr)));
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        auto nested_insert,
+        ResolvedInsertStmtBuilder()
+            .set_timestamp_version_column(MakeResolvedColumnHolder(ts_col))
+            .add_row_list(std::move(row))
+            .Build());
+
+    return ResolvedUpdateStmtBuilder()
+        .set_table_scan(ResolvedTableScanBuilder()
+                            .set_table(&table)
+                            .add_column_list(arr_col)
+                            .add_column_index_list(0)
+                            .Build())
+        .add_column_access_list(ResolvedStatementEnums::WRITE)
+        .set_where_expr(MakeResolvedLiteral(Value::Bool(true)))
+        .add_update_item_list(
+            ResolvedUpdateItemBuilder()
+                .set_target(MakeResolvedColumnRef(arr_col.type(), arr_col,
+                                                  /*is_correlated=*/false))
+                .set_element_column(MakeResolvedColumnHolder(elem_col))
+                .add_insert_list(std::move(nested_insert))
+                .Build())
+        .Build();
+  };
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto valid_stmt,
+      make_stmt(MakeResolvedLiteral(Value::TimestampFromUnixMicros(0))));
+  GOOGLESQL_EXPECT_OK(validator.ValidateResolvedStatement(valid_stmt.get()));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto invalid_stmt,
+      make_stmt(MakeResolvedDMLDefault(type_factory.get_timestamp())));
+  EXPECT_THAT(validator.ValidateResolvedStatement(invalid_stmt.get()),
+              ::absl_testing::StatusIs(
+                  absl::StatusCode::kInternal,
+                  ::testing::HasSubstr(
+                      "DEFAULT is not allowed for timestamp_version_column")));
 }
 
 }  // namespace googlesql

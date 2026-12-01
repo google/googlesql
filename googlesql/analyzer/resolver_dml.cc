@@ -64,6 +64,7 @@
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "googlesql/resolved_ast/resolved_node_kind.pb.h"
 #include "absl/algorithm/container.h"
+#include "absl/base/nullability.h"
 #include "absl/cleanup/cleanup.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
@@ -87,6 +88,7 @@ namespace googlesql {
 STATIC_IDSTRING(kElementId, "$element");
 STATIC_IDSTRING(kInsertId, "$insert");
 STATIC_IDSTRING(kInsertCastId, "$insert_cast");
+STATIC_IDSTRING(kInsertRowId, "$insert_row");
 STATIC_IDSTRING(kTimestampId, "timestamp");
 STATIC_IDSTRING(kTimestampPseudoTableId, "$timestamp");
 
@@ -447,6 +449,7 @@ absl::Status Resolver::ResolveTruncateStatement(
 absl::Status Resolver::ResolveInsertValuesRow(
     const ASTInsertValuesRow* ast_insert_values_row, const NameScope* scope,
     const ResolvedColumnList& insert_columns,
+    const ResolvedColumn* /*absl_nullable*/ timestamp_version_column,
     std::unique_ptr<const ResolvedInsertRow>* output) {
   if (ast_insert_values_row->values().size() != insert_columns.size()) {
     return MakeSqlErrorAt(ast_insert_values_row)
@@ -459,6 +462,13 @@ absl::Status Resolver::ResolveInsertValuesRow(
   dml_values.reserve(ast_insert_values_row->values().size());
   for (int i = 0; i < ast_insert_values_row->values().size(); ++i) {
     const ASTExpression* value = ast_insert_values_row->values()[i];
+    if (value->node_kind() == AST_DEFAULT_LITERAL &&
+        timestamp_version_column != nullptr &&
+        insert_columns[i] == *timestamp_version_column) {
+      return MakeSqlErrorAt(value)
+             << "DEFAULT is not allowed for WITH TIMESTAMP column "
+             << ToIdentifierLiteral(insert_columns[i].name_id());
+    }
     std::unique_ptr<const ResolvedDMLValue> resolved_dml_value;
     auto make_error_msg = [&column = insert_columns[i]](
                               absl::string_view target_t,
@@ -963,16 +973,6 @@ absl::Status Resolver::ResolveInsertStatementImpl(
   const bool is_nested = nested_scope != nullptr;
   const bool is_version_aware = IsVersionAwareDmlStatement(ast_statement);
 
-  if (ast_statement->column_list() != nullptr) {
-    for (const ASTInsertColumnItem* column_item :
-         ast_statement->column_list()->column_items()) {
-      if (column_item->using_clause() != nullptr) {
-        return MakeSqlErrorAt(column_item->using_clause())
-               << "USING clause is not supported yet";
-      }
-    }
-  }
-
   if (is_nested &&
       (is_version_aware || active_version_aware_node_ != nullptr) &&
       ast_statement->column_list() != nullptr) {
@@ -1055,7 +1055,51 @@ absl::Status Resolver::ResolveInsertStatementImpl(
         "disallowed in a future release"));
   }
 
+  const ASTInsertColumnUsingClause* first_using_clause = nullptr;
+  if (ast_statement->column_list() != nullptr) {
+    for (const ASTInsertColumnItem* column_item :
+         ast_statement->column_list()->column_items()) {
+      if (column_item->using_clause() != nullptr) {
+        first_using_clause = column_item->using_clause();
+        break;
+      }
+    }
+  }
+  const bool has_any_using_clause = first_using_clause != nullptr;
+  if (has_any_using_clause) {
+    if (!language().LanguageFeatureEnabled(FEATURE_INSERT_OR_UPDATE_USING)) {
+      return MakeSqlErrorAt(first_using_clause)
+             << "USING clause in INSERT column list is not supported";
+    }
+    if (is_nested) {
+      return MakeSqlErrorAt(first_using_clause)
+             << "Nested INSERT statements cannot have a USING clause";
+    }
+    if (insert_mode != ResolvedInsertStmt::OR_UPDATE) {
+      return MakeSqlErrorAt(first_using_clause)
+             << "USING clause in INSERT column list is only allowed with "
+                "INSERT OR UPDATE";
+    }
+    if (resolved_timestamp_version_column != nullptr) {
+      GOOGLESQL_RET_CHECK(ast_statement->column_list() != nullptr);
+      GOOGLESQL_RET_CHECK_EQ(ast_statement->column_list()->column_items().size(),
+                   resolved_insert_columns.size());
+      for (int i = 0; i < resolved_insert_columns.size(); ++i) {
+        const ASTInsertColumnUsingClause* ast_using_clause =
+            ast_statement->column_list()->column_items()[i]->using_clause();
+        if (ast_using_clause != nullptr &&
+            resolved_insert_columns[i] ==
+                resolved_timestamp_version_column->column()) {
+          return MakeSqlErrorAt(ast_using_clause)
+                 << "USING clause is not allowed on WITH TIMESTAMP column "
+                 << ToIdentifierLiteral(
+                        resolved_timestamp_version_column->column().name_id());
+        }
+      }
+    }
+  }
   std::vector<std::unique_ptr<const ResolvedInsertRow>> row_list;
+  ResolvedColumnList insert_row_column_list;
   std::unique_ptr<const ResolvedScan> resolved_query;
   ResolvedColumnList query_output_column_list;
   std::vector<std::unique_ptr<const ResolvedColumnRef>> query_parameter_list;
@@ -1063,11 +1107,24 @@ absl::Status Resolver::ResolveInsertStatementImpl(
     GOOGLESQL_RET_CHECK(ast_statement->query() == nullptr);
     GOOGLESQL_RET_CHECK(pipe_input_name_list == nullptr);
     row_list.reserve(ast_statement->rows()->rows().size());
+    const ResolvedColumn* /*absl_nullable*/ timestamp_version_column =
+        resolved_timestamp_version_column != nullptr
+            ? &resolved_timestamp_version_column->column()
+            : nullptr;
     for (const ASTInsertValuesRow* row : ast_statement->rows()->rows()) {
       std::unique_ptr<const ResolvedInsertRow> resolved_insert_row;
       GOOGLESQL_RETURN_IF_ERROR(ResolveInsertValuesRow(
-          row, value_scope, resolved_insert_columns, &resolved_insert_row));
+          row, value_scope, resolved_insert_columns, timestamp_version_column,
+          &resolved_insert_row));
       row_list.push_back(std::move(resolved_insert_row));
+    }
+    if (has_any_using_clause) {
+      insert_row_column_list.reserve(resolved_insert_columns.size());
+      for (const ResolvedColumn& col : resolved_insert_columns) {
+        insert_row_column_list.emplace_back(AllocateColumnId(), kInsertRowId,
+                                            col.name_id(),
+                                            col.annotated_type());
+      }
     }
   } else {
     // We either have a query in the AST or we're in pipe INSERT and have
@@ -1081,6 +1138,27 @@ absl::Status Resolver::ResolveInsertStatementImpl(
         ast_statement->query(), nested_scope, resolved_insert_columns,
         pipe_input_name_list, std::move(pipe_input_scan), &resolved_query,
         &query_output_column_list, &query_parameter_list));
+  }
+
+  std::vector<std::unique_ptr<const ResolvedInsertColumnUsingItem>>
+      insert_column_using_list;
+  if (has_any_using_clause) {
+    GOOGLESQL_RET_CHECK(ast_statement->column_list() != nullptr);
+    GOOGLESQL_RET_CHECK_EQ(ast_statement->column_list()->column_items().size(),
+                 resolved_insert_columns.size());
+    insert_column_using_list.reserve(resolved_insert_columns.size());
+    for (int i = 0; i < resolved_insert_columns.size(); ++i) {
+      const ASTInsertColumnUsingClause* ast_using_clause =
+          ast_statement->column_list()->column_items()[i]->using_clause();
+      const ResolvedColumn& target_col = resolved_insert_columns[i];
+      const ResolvedColumn& input_col = resolved_query != nullptr
+                                            ? query_output_column_list[i]
+                                            : insert_row_column_list[i];
+      std::unique_ptr<const ResolvedInsertColumnUsingItem> resolved_using_item;
+      GOOGLESQL_RETURN_IF_ERROR(ResolveInsertColumnUsingItem(
+          ast_using_clause, target_col, input_col, &resolved_using_item));
+      insert_column_using_list.push_back(std::move(resolved_using_item));
+    }
   }
 
   std::unique_ptr<const ResolvedAssertRowsModified>
@@ -1167,8 +1245,90 @@ absl::Status Resolver::ResolveInsertStatementImpl(
       out_topologically_sorted_generated_column_ids,
       std::move(out_generated_column_expr_list),
       std::move(resolved_timestamp_version_column),
-      std::move(resolved_at_version));
+      std::move(resolved_at_version), std::move(insert_column_using_list),
+      insert_row_column_list);
   MaybeRecordResolvedNodeOperatorKeywordLocation(ast_statement, output->get());
+  return absl::OkStatus();
+}
+
+absl::Status Resolver::ResolveInsertColumnUsingItem(
+    const ASTInsertColumnUsingClause* ast_using_clause,
+    const ResolvedColumn& target_column, const ResolvedColumn& input_column,
+    std::unique_ptr<const ResolvedInsertColumnUsingItem>* output) {
+  if (ast_using_clause == nullptr) {
+    *output = MakeResolvedInsertColumnUsingItem(/*using_expr=*/nullptr,
+                                                /*default_expr=*/nullptr);
+    return absl::OkStatus();
+  }
+
+  GOOGLESQL_RET_CHECK_NE(ast_using_clause->function_ref() != nullptr,
+               ast_using_clause->lambda() != nullptr);
+  if (ast_using_clause->lambda() != nullptr) {
+    return MakeSqlErrorAt(ast_using_clause->lambda())
+           << "Lambda is not supported in USING clause of INSERT OR UPDATE";
+  }
+
+  const ASTFunctionRefArg* function_ref = ast_using_clause->function_ref();
+  GOOGLESQL_RET_CHECK(function_ref != nullptr);
+
+  std::vector<std::unique_ptr<const ResolvedExpr>> args;
+  args.reserve(2);
+  args.push_back(MakeColumnRef(target_column));
+  args.push_back(MakeColumnRef(input_column));
+
+  ExprResolutionInfo expr_resolution_info(empty_name_scope_.get(),
+                                          "USING FUNCTION clause");
+  std::unique_ptr<const ResolvedFunctionCall> resolved_function_call;
+  GOOGLESQL_RETURN_IF_ERROR(ResolveFunctionCallFromReference(
+      function_ref, "USING FUNCTION", std::move(args), &expr_resolution_info,
+      &resolved_function_call));
+  const Function* function = resolved_function_call->function();
+  std::unique_ptr<const ResolvedExpr> using_expr =
+      std::move(resolved_function_call);
+
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      TypeModifiers using_type_modifiers,
+      TypeModifiers::MakeTypeModifiers(target_column.type_annotation_map()));
+  auto make_using_error_msg = [&target_column, function](
+                                  absl::string_view target_t,
+                                  absl::string_view arg_t) {
+    return absl::Substitute(
+        "Result of USING FUNCTION $0 has type $1 which cannot be assigned to "
+        "column $2, which has type $3",
+        function->SQLName(), arg_t, target_column.name(), target_t);
+  };
+  GOOGLESQL_RETURN_IF_ERROR(
+      CoerceExprToType(function_ref->function_path(), target_column.type(),
+                       std::move(using_type_modifiers), kImplicitAssignment,
+                       make_using_error_msg, &using_expr));
+
+  // If an inline DEFAULT expression is provided, resolve it in an empty name
+  // scope with the target column's type as the inferred type. Assignment-coerce
+  // it to the target column's type and annotations.
+  std::unique_ptr<const ResolvedExpr> default_expr;
+  if (ast_using_clause->default_expr() != nullptr) {
+    GOOGLESQL_RETURN_IF_ERROR(ResolveScalarExpr(
+        ast_using_clause->default_expr(), empty_name_scope_.get(),
+        /*clause_name=*/"DEFAULT expression in USING clause", &default_expr,
+        target_column.type()));
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        TypeModifiers default_type_modifiers,
+        TypeModifiers::MakeTypeModifiers(target_column.type_annotation_map()));
+    auto make_default_error_msg = [](absl::string_view target_t,
+                                     absl::string_view arg_t) {
+      return absl::Substitute(
+          "DEFAULT expression in USING clause has type $0 which cannot be "
+          "coerced to column type $1",
+          arg_t, target_t);
+    };
+    GOOGLESQL_RETURN_IF_ERROR(
+        CoerceExprToType(ast_using_clause->default_expr(), target_column.type(),
+                         std::move(default_type_modifiers), kImplicitAssignment,
+                         make_default_error_msg, &default_expr));
+  }
+
+  *output = MakeResolvedInsertColumnUsingItem(std::move(using_expr),
+                                              std::move(default_expr));
   return absl::OkStatus();
 }
 
@@ -3295,9 +3455,9 @@ absl::Status Resolver::ResolveMergeInsertAction(
         insert_row, source_name_list->GetResolvedColumns(),
         *resolved_insert_column_list, resolved_insert_row));
   } else {
-    GOOGLESQL_RETURN_IF_ERROR(ResolveInsertValuesRow(insert_row, all_name_scope,
-                                           *resolved_insert_column_list,
-                                           resolved_insert_row));
+    GOOGLESQL_RETURN_IF_ERROR(ResolveInsertValuesRow(
+        insert_row, all_name_scope, *resolved_insert_column_list,
+        /*timestamp_version_column=*/nullptr, resolved_insert_row));
   }
   // Avoids pruning the insert columns that we are inserting into.
   RecordColumnAccess(*resolved_insert_column_list, ResolvedStatement::WRITE);

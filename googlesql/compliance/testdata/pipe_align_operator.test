@@ -244,3 +244,39 @@ ARRAY<STRUCT<
                  "job_B_cell1_1",
                  2020-01-01 00:02:00+00
                }]
+==
+
+[name=pipe_align_first_value_and_last_value_estimators]
+[required_features=ALIGN_OPERATOR,INTERVAL_TYPE,PIPES,ANALYTIC_FUNCTIONS]
+FROM TimeseriesData
+|> ALIGN (
+  TIMESTAMP ts
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  OUTPUT WITHIN RANGE FROM TIMESTAMP '2020-01-01 00:01:00+00' TO TIMESTAMP '2020-01-01 00:03:00+00'
+  PARTITION BY borg_job
+  METRICS
+    FIRST_VALUE(requests) WITHIN (1 PERIOD PRECEDING) AS first_req,
+    LAST_VALUE(requests) WITHIN (1 PERIOD PRECEDING) AS last_req
+);
+--
+ARRAY<STRUCT<borg_job STRING, first_req INT64, last_req INT64, ts TIMESTAMP>>[unknown order:
+  {
+    "job_A",
+    1000,
+    1000,
+    2020-01-01 00:02:00+00
+  },
+  {
+    "job_A",
+    1,
+    100,
+    2020-01-01 00:01:00+00
+  },
+  {
+    "job_B",
+    10000,
+    10000,
+    2020-01-01 00:02:00+00
+  }
+]

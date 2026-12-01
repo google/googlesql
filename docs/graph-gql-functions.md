@@ -56,6 +56,16 @@ including the following GQL-specific functions:
 <tr>
   <td>
     
+    <a href="https://github.com/google/googlesql/blob/master/docs/graph-gql-functions.md#element_definition_name_is"><code>ELEMENT_DEFINITION_NAME_IS</code></a>
+
+    
+  </td>
+  <td>Checks if a graph element corresponds to a specified element table definition.</td>
+</tr>
+
+<tr>
+  <td>
+    
     <a href="https://github.com/google/googlesql/blob/master/docs/graph-gql-functions.md#element_id"><code>ELEMENT_ID</code></a>
 
     
@@ -318,6 +328,59 @@ RETURN
 ```
 
  
+
+## `ELEMENT_DEFINITION_NAME_IS`
+
+```googlesql
+ELEMENT_DEFINITION_NAME_IS(element, element_table_name)
+```
+
+**Description**
+
+Checks if a graph element corresponds to a specified element table definition in
+the property graph. Returns `TRUE` if `element` corresponds to
+`element_table_name`, otherwise returns `FALSE`.
+
+**Definitions**
+
++   `element`: A `GRAPH_ELEMENT` value that represents a node or edge element.
++   `element_table_name`: An identifier that specifies an element table
+    definition in the property graph of `element`. `element_table_name` is
+    resolved in a case-insensitive manner.
+
+**Details**
+
+Returns `NULL` if `element` is `NULL`.
+
+Returns an error if `element_table_name` doesn't exist in the property graph, or
+if the kind of `element_table_name` (node or edge) doesn't match the kind of
+`element`.
+
+**Return type**
+
+`BOOL`
+
+**Examples**
+
+```googlesql
+GRAPH FinGraph
+MATCH (n:Person|Account)
+RETURN
+  n.id,
+  ELEMENT_DEFINITION_NAME_IS(n, Person) AS is_person,
+  ELEMENT_DEFINITION_NAME_IS(n, Account) AS is_account
+
+/*----+-----------+------------+
+ | id | is_person | is_account |
+ +----+-----------+------------+
+ | 7  | FALSE     | TRUE       |
+ | 16 | FALSE     | TRUE       |
+ | 20 | FALSE     | TRUE       |
+ | 1  | TRUE      | FALSE      |
+ | 2  | TRUE      | FALSE      |
+ | 3  | TRUE      | FALSE      |
+ +----+-----------+------------*/
+```
 
 ## `ELEMENT_ID`
 

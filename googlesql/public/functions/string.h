@@ -49,6 +49,7 @@
 #include <utility>
 #include <vector>
 
+#include "googlesql/common/string_search.h"
 #include "googlesql/public/functions/normalize_mode.pb.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
@@ -82,6 +83,21 @@ bool StrPosOccurrenceBytes(absl::string_view str, absl::string_view substr,
                            int64_t pos, int64_t occurrence, int64_t* out,
                            absl::Status* error);
 
+// The `*WithSearcher` variants of the substring search functions in this file
+// take a prebuilt `SubstringSearcher` for the substring or delimiter, instead
+// of a string. Engines can build the searcher once for a constant argument and
+// reuse it for every row. The results are the same as for the string versions.
+// (These are not overloads, so that taking the address of the string versions
+// remains unambiguous.)
+bool StrPosOccurrenceUtf8WithSearcher(absl::string_view str,
+                                      const SubstringSearcher& substr,
+                                      int64_t pos, int64_t occurrence,
+                                      int64_t* out, absl::Status* error);
+bool StrPosOccurrenceBytesWithSearcher(absl::string_view str,
+                                       const SubstringSearcher& substr,
+                                       int64_t pos, int64_t occurrence,
+                                       int64_t* out, absl::Status* error);
+
 // STRPOS(STRING, STRING) -> INT64
 inline bool StrposUtf8(absl::string_view str, absl::string_view substr,
                        int64_t* out, absl::Status* error) {
@@ -94,6 +110,20 @@ inline bool StrposBytes(absl::string_view str, absl::string_view substr,
                         int64_t* out, absl::Status* error) {
   return StrPosOccurrenceBytes(str, substr, /*pos=*/1, /*occurrence=*/1, out,
                                error);
+}
+
+inline bool StrposUtf8WithSearcher(absl::string_view str,
+                                   const SubstringSearcher& substr,
+                                   int64_t* out, absl::Status* error) {
+  return StrPosOccurrenceUtf8WithSearcher(str, substr, /*pos=*/1,
+                                          /*occurrence=*/1, out, error);
+}
+
+inline bool StrposBytesWithSearcher(absl::string_view str,
+                                    const SubstringSearcher& substr,
+                                    int64_t* out, absl::Status* error) {
+  return StrPosOccurrenceBytesWithSearcher(str, substr, /*pos=*/1,
+                                           /*occurrence=*/1, out, error);
 }
 
 // LOCATE(STRING, STRING) -> INT64
@@ -304,6 +334,16 @@ bool ReplaceBytes(absl::string_view str, absl::string_view oldsub,
                   absl::string_view newsub, std::string* out,
                   absl::Status* error);
 
+// REPLACE with a prebuilt searcher for `oldsub`.
+bool ReplaceUtf8WithSearcher(absl::string_view str,
+                             const SubstringSearcher& oldsub,
+                             absl::string_view newsub, std::string* out,
+                             absl::Status* error);
+bool ReplaceBytesWithSearcher(absl::string_view str,
+                              const SubstringSearcher& oldsub,
+                              absl::string_view newsub, std::string* out,
+                              absl::Status* error);
+
 // LPAD(BYTES, INT64, BYTES)
 bool LeftPadBytes(absl::string_view input_str, int64_t output_size_bytes,
                   absl::string_view pattern, std::string* out,
@@ -365,6 +405,22 @@ bool SplitBytes(absl::string_view str, absl::string_view delimiter,
                 std::vector<std::string>* out, absl::Status* error);
 bool SplitBytes(absl::string_view str, absl::string_view delimiter,
                 std::vector<absl::string_view>* out, absl::Status* error);
+
+// SPLIT with a prebuilt searcher for `delimiter`.
+bool SplitUtf8WithSearcher(absl::string_view str,
+                           const SubstringSearcher& delimiter,
+                           std::vector<std::string>* out, absl::Status* error);
+bool SplitUtf8WithSearcher(absl::string_view str,
+                           const SubstringSearcher& delimiter,
+                           std::vector<absl::string_view>* out,
+                           absl::Status* error);
+bool SplitBytesWithSearcher(absl::string_view str,
+                            const SubstringSearcher& delimiter,
+                            std::vector<std::string>* out, absl::Status* error);
+bool SplitBytesWithSearcher(absl::string_view str,
+                            const SubstringSearcher& delimiter,
+                            std::vector<absl::string_view>* out,
+                            absl::Status* error);
 
 // SAFE_CONVERT_BYTES_TO_STRING(BYTES) -> STRING
 bool SafeConvertBytes(absl::string_view str, std::string* out,
@@ -577,6 +633,14 @@ absl::Status SplitSubstrWithCount(absl::string_view text,
                                   absl::string_view delimiter,
                                   int64_t start_index, int64_t count,
                                   std::string* out);
+
+// SPLIT_SUBSTR with a prebuilt searcher for `delimiter`.
+absl::Status SplitSubstrWithSearcher(absl::string_view text,
+                                     const SubstringSearcher& delimiter,
+                                     int64_t start_index, std::string* out);
+absl::Status SplitSubstrWithCountWithSearcher(
+    absl::string_view text, const SubstringSearcher& delimiter,
+    int64_t start_index, int64_t count, std::string* out);
 
 }  // namespace functions
 }  // namespace googlesql

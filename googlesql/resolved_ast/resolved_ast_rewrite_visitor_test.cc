@@ -47,7 +47,9 @@
 #include "googlesql/base/check.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "googlesql/base/ret_check.h"
 #include "googlesql/base/status.h"
 
@@ -767,6 +769,490 @@ TEST_F(ResolvedASTRewriteVisitorTest, RemovesCollationAnnotation) {
   AnnotationExtractorVisitor copy_extractor;
   GOOGLESQL_ASSERT_OK(rewritten_copy->Accept(&copy_extractor));
   EXPECT_EQ(copy_extractor.type_annotation_map(), nullptr);
+}
+
+// Tracks EnterCorrelationScope / ExitCorrelationScope nesting depth and records
+// the depth at which selected nodes are pre-visited.
+class CorrelationScopeTrackingVisitor : public ResolvedASTRewriteVisitor {
+ public:
+  int depth() const { return depth_; }
+  int enter_count() const { return enter_count_; }
+  int exit_count() const { return exit_count_; }
+  const std::vector<std::pair<std::string, int>>& events() const {
+    return events_;
+  }
+
+ protected:
+  absl::Status EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list)
+      override {
+    ++depth_;
+    ++enter_count_;
+    events_.emplace_back("EnterCorrelationScope", depth_);
+    return absl::OkStatus();
+  }
+
+  absl::Status ExitCorrelationScope(
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
+      override {
+    events_.emplace_back("ExitCorrelationScope", depth_);
+    --depth_;
+    ++exit_count_;
+    return absl::OkStatus();
+  }
+
+  absl::Status PreVisitResolvedColumnRef(
+      const ResolvedColumnRef& node) override {
+    events_.emplace_back(
+        absl::StrCat("ColumnRef:", node.column().name(),
+                     node.is_correlated() ? "(correlated)" : ""),
+        depth_);
+    return absl::OkStatus();
+  }
+
+  absl::Status PreVisitResolvedTableScan(
+      const ResolvedTableScan& node) override {
+    events_.emplace_back(absl::StrCat("TableScan:", node.table()->Name()),
+                         depth_);
+    return absl::OkStatus();
+  }
+
+  absl::Status PreVisitResolvedOption(const ResolvedOption& node) override {
+    events_.emplace_back(absl::StrCat("Option:", node.name()), depth_);
+    return absl::OkStatus();
+  }
+
+  absl::Status PreVisitResolvedFunctionCall(
+      const ResolvedFunctionCall& node) override {
+    events_.emplace_back(absl::StrCat("FunctionCall:", node.function()->Name()),
+                         depth_);
+    return absl::OkStatus();
+  }
+
+  absl::Status PreVisitResolvedLiteral(const ResolvedLiteral& node) override {
+    events_.emplace_back("Literal", depth_);
+    return absl::OkStatus();
+  }
+
+  absl::Status PreVisitResolvedSingleRowScan(
+      const ResolvedSingleRowScan& node) override {
+    events_.emplace_back("SingleRowScan", depth_);
+    return absl::OkStatus();
+  }
+
+  absl::Status PreVisitResolvedProjectScan(
+      const ResolvedProjectScan& node) override {
+    events_.emplace_back("ProjectScan", depth_);
+    return absl::OkStatus();
+  }
+
+ private:
+  int depth_ = 0;
+  int enter_count_ = 0;
+  int exit_count_ = 0;
+  std::vector<std::pair<std::string, int>> events_;
+};
+
+TEST_F(ResolvedASTRewriteVisitorTest,
+       CorrelationScopeHooksBracketSubqueryOnly) {
+  const std::string input_sql =
+      "SELECT a.campaign_id FROM adwords_impressions a "
+      "WHERE a.campaign_id IN @{hint=1} ("
+      "  SELECT c.campaign_id FROM campaign c "
+      "  WHERE c.campaign_name = a.company_id"
+      ")";
+  std::unique_ptr<const AnalyzerOutput> analyzed;
+  GOOGLESQL_ASSERT_OK(AnalyzeStatement(input_sql, options_, &catalog_, &type_factory_,
+                             &analyzed));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<ResolvedNode> deep_copy,
+      ResolvedASTDeepCopyVisitor::Copy(analyzed->resolved_statement()));
+
+  CorrelationScopeTrackingVisitor visitor;
+  GOOGLESQL_ASSERT_OK(visitor.VisitAll<ResolvedNode>(std::move(deep_copy)));
+  EXPECT_EQ(visitor.depth(), 0);
+  EXPECT_EQ(visitor.enter_count(), 1);
+  EXPECT_EQ(visitor.exit_count(), 1);
+
+  // Outer-scope siblings (parameter_list, in_expr, hint_list) are at depth 0;
+  // inner subquery nodes are at depth 1.
+  EXPECT_THAT(
+      visitor.events(),
+      testing::IsSupersetOf({
+          std::make_pair(std::string("TableScan:adwords_impressions"), 0),
+          std::make_pair(std::string("ColumnRef:company_id"), 0),
+          std::make_pair(std::string("ColumnRef:campaign_id"), 0),
+          std::make_pair(std::string("Option:hint"), 0),
+          std::make_pair(std::string("EnterCorrelationScope"), 1),
+          std::make_pair(std::string("TableScan:campaign"), 1),
+          std::make_pair(std::string("ColumnRef:company_id(correlated)"), 1),
+          std::make_pair(std::string("ExitCorrelationScope"), 1),
+      }));
+}
+
+TEST_F(ResolvedASTRewriteVisitorTest,
+       CorrelationScopeHooksBracketInlineLambdaBodyOnly) {
+  options_.mutable_language()->EnableMaximumLanguageFeaturesForDevelopment();
+  options_.set_enabled_rewrites({});
+  SimpleCatalog local_catalog("Local", nullptr);
+  local_catalog.AddBuiltinFunctions(
+      BuiltinFunctionOptions(options_.language()));
+  local_catalog.AddOwnedTable(std::make_unique<SimpleTable>(
+      "T", std::vector<SimpleTable::NameAndType>{
+               {"k", type_factory_.get_string()}}));
+
+  const std::string input_sql =
+      "SELECT ARRAY_FILTER(['a', 'b'], e -> e = T.k) FROM T";
+  std::unique_ptr<const AnalyzerOutput> analyzed;
+  GOOGLESQL_ASSERT_OK(AnalyzeStatement(input_sql, options_, &local_catalog,
+                             &type_factory_, &analyzed));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<ResolvedNode> deep_copy,
+      ResolvedASTDeepCopyVisitor::Copy(analyzed->resolved_statement()));
+
+  CorrelationScopeTrackingVisitor visitor;
+  GOOGLESQL_ASSERT_OK(visitor.VisitAll<ResolvedNode>(std::move(deep_copy)));
+  EXPECT_EQ(visitor.depth(), 0);
+  EXPECT_EQ(visitor.enter_count(), 1);
+  EXPECT_EQ(visitor.exit_count(), 1);
+
+  // parameter_list (T.k) is visited at depth 0; lambda body ($equal) at
+  // depth 1.
+  EXPECT_THAT(visitor.events(),
+              testing::IsSupersetOf({
+                  std::make_pair(std::string("TableScan:T"), 0),
+                  std::make_pair(std::string("ColumnRef:k"), 0),
+                  std::make_pair(std::string("EnterCorrelationScope"), 1),
+                  std::make_pair(std::string("FunctionCall:$equal"), 1),
+                  std::make_pair(std::string("ColumnRef:k(correlated)"), 1),
+                  std::make_pair(std::string("ExitCorrelationScope"), 1),
+              }));
+}
+
+TEST_F(ResolvedASTRewriteVisitorTest,
+       CorrelationScopeHooksSkipNonLateralJoinScan) {
+  const std::string input_sql =
+      "SELECT a.campaign_id FROM adwords_impressions a "
+      "JOIN campaign c ON a.campaign_id = c.campaign_id";
+  std::unique_ptr<const AnalyzerOutput> analyzed;
+  GOOGLESQL_ASSERT_OK(AnalyzeStatement(input_sql, options_, &catalog_, &type_factory_,
+                             &analyzed));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<ResolvedNode> deep_copy,
+      ResolvedASTDeepCopyVisitor::Copy(analyzed->resolved_statement()));
+
+  CorrelationScopeTrackingVisitor visitor;
+  GOOGLESQL_ASSERT_OK(visitor.VisitAll<ResolvedNode>(std::move(deep_copy)));
+  EXPECT_EQ(visitor.depth(), 0);
+  EXPECT_EQ(visitor.enter_count(), 0);
+  EXPECT_EQ(visitor.exit_count(), 0);
+  EXPECT_THAT(
+      visitor.events(),
+      testing::IsSupersetOf({
+          std::make_pair(std::string("TableScan:adwords_impressions"), 0),
+          std::make_pair(std::string("TableScan:campaign"), 0),
+          std::make_pair(std::string("FunctionCall:$equal"), 0),
+      }));
+}
+
+TEST_F(ResolvedASTRewriteVisitorTest,
+       CorrelationScopeHooksBracketLateralJoinRightScanOnly) {
+  IdStringPool pool;
+  ResolvedColumn col(1, pool.Make("T"), pool.Make("x"), types::Int64Type());
+  auto left_scan = ResolvedSingleRowScanBuilder();
+  auto right_scan = ResolvedSingleRowScanBuilder();
+  auto join_expr = ResolvedLiteralBuilder()
+                       .set_value(Value::Bool(true))
+                       .set_type(types::BoolType());
+  auto param = ResolvedColumnRefBuilder()
+                   .set_column(col)
+                   .set_type(types::Int64Type())
+                   .set_is_correlated(false);
+  std::vector<std::unique_ptr<const ResolvedColumnRef>> params;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(params.emplace_back(), std::move(param).Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedJoinScan> join_scan,
+                       ResolvedJoinScanBuilder()
+                           .set_join_type(ResolvedJoinScan::INNER)
+                           .set_left_scan(std::move(left_scan))
+                           .set_right_scan(std::move(right_scan))
+                           .set_join_expr(std::move(join_expr))
+                           .set_is_lateral(true)
+                           .set_parameter_list(std::move(params))
+                           .Build());
+
+  CorrelationScopeTrackingVisitor visitor;
+  GOOGLESQL_ASSERT_OK(visitor.VisitAll<ResolvedNode>(std::move(join_scan)));
+  EXPECT_EQ(visitor.depth(), 0);
+  EXPECT_EQ(visitor.enter_count(), 1);
+  EXPECT_EQ(visitor.exit_count(), 1);
+
+  // left_scan, join_expr, and parameter_list are at depth 0; right_scan is at
+  // depth 1.
+  EXPECT_THAT(visitor.events(),
+              testing::ElementsAre(
+                  std::make_pair(std::string("SingleRowScan"), 0),
+                  std::make_pair(std::string("EnterCorrelationScope"), 1),
+                  std::make_pair(std::string("SingleRowScan"), 1),
+                  std::make_pair(std::string("ExitCorrelationScope"), 1),
+                  std::make_pair(std::string("Literal"), 0),
+                  std::make_pair(std::string("ColumnRef:x"), 0)));
+}
+
+TEST_F(ResolvedASTRewriteVisitorTest,
+       CorrelationScopeHooksBracketGraphCallScanSubqueryOnly) {
+  IdStringPool pool;
+  ResolvedColumn col(1, pool.Make("G"), pool.Make("x"), types::Int64Type());
+  auto input_scan = ResolvedSingleRowScanBuilder();
+  auto subquery = ResolvedProjectScanBuilder().set_input_scan(
+      ResolvedSingleRowScanBuilder());
+  auto param = ResolvedColumnRefBuilder()
+                   .set_column(col)
+                   .set_type(types::Int64Type())
+                   .set_is_correlated(false);
+  std::vector<std::unique_ptr<const ResolvedColumnRef>> params;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(params.emplace_back(), std::move(param).Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedGraphCallScan> graph_call_scan,
+      ResolvedGraphCallScanBuilder()
+          .set_optional(false)
+          .set_input_scan(std::move(input_scan))
+          .set_subquery(std::move(subquery))
+          .set_parameter_list(std::move(params))
+          .Build());
+
+  CorrelationScopeTrackingVisitor visitor;
+  GOOGLESQL_ASSERT_OK(visitor.VisitAll<ResolvedNode>(
+      std::unique_ptr<const ResolvedNode>(std::move(graph_call_scan))));
+  EXPECT_EQ(visitor.depth(), 0);
+  EXPECT_EQ(visitor.enter_count(), 1);
+  EXPECT_EQ(visitor.exit_count(), 1);
+
+  // subquery (ProjectScan -> SingleRowScan) is at depth 1; input_scan and
+  // parameter_list are at depth 0.
+  EXPECT_THAT(visitor.events(),
+              testing::ElementsAre(
+                  std::make_pair(std::string("EnterCorrelationScope"), 1),
+                  std::make_pair(std::string("ProjectScan"), 1),
+                  std::make_pair(std::string("SingleRowScan"), 1),
+                  std::make_pair(std::string("ExitCorrelationScope"), 1),
+                  std::make_pair(std::string("SingleRowScan"), 0),
+                  std::make_pair(std::string("ColumnRef:x"), 0)));
+}
+
+class MutatingCorrelationScopeParameterVisitor
+    : public ResolvedASTRewriteVisitor {
+ public:
+  explicit MutatingCorrelationScopeParameterVisitor(ResolvedColumn extra_col)
+      : extra_col_(extra_col) {}
+
+  const std::vector<std::string>& enter_param_names() const {
+    return enter_param_names_;
+  }
+
+ protected:
+  absl::Status EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list)
+      override {
+    for (const auto& param : parameter_list) {
+      enter_param_names_.push_back(param->column().name());
+    }
+    return absl::OkStatus();
+  }
+
+  absl::Status ExitCorrelationScope(
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
+      override {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedColumnRef> extra_param,
+                     ResolvedColumnRefBuilder()
+                         .set_column(extra_col_)
+                         .set_type(extra_col_.type())
+                         .set_is_correlated(false)
+                         .Build());
+    parameter_list.push_back(std::move(extra_param));
+    return absl::OkStatus();
+  }
+
+ private:
+  ResolvedColumn extra_col_;
+  std::vector<std::string> enter_param_names_;
+};
+
+TEST_F(ResolvedASTRewriteVisitorTest,
+       ExitCorrelationScopeMutatesAndReassignsParameterList) {
+  IdStringPool pool;
+  ResolvedColumn col1(1, pool.Make("T"), pool.Make("x"), types::Int64Type());
+  ResolvedColumn col2(2, pool.Make("T"), pool.Make("y"), types::Int64Type());
+  auto left_scan = ResolvedSingleRowScanBuilder();
+  auto right_scan = ResolvedSingleRowScanBuilder();
+  auto join_expr = ResolvedLiteralBuilder()
+                       .set_value(Value::Bool(true))
+                       .set_type(types::BoolType());
+  auto param = ResolvedColumnRefBuilder()
+                   .set_column(col1)
+                   .set_type(types::Int64Type())
+                   .set_is_correlated(false);
+  std::vector<std::unique_ptr<const ResolvedColumnRef>> params;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(params.emplace_back(), std::move(param).Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedJoinScan> join_scan,
+                       ResolvedJoinScanBuilder()
+                           .set_join_type(ResolvedJoinScan::INNER)
+                           .set_left_scan(std::move(left_scan))
+                           .set_right_scan(std::move(right_scan))
+                           .set_join_expr(std::move(join_expr))
+                           .set_is_lateral(true)
+                           .set_parameter_list(std::move(params))
+                           .Build());
+
+  MutatingCorrelationScopeParameterVisitor visitor(col2);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedJoinScan> rewritten,
+      visitor.VisitAll<ResolvedJoinScan>(std::move(join_scan)));
+
+  EXPECT_THAT(visitor.enter_param_names(), testing::ElementsAre("x"));
+  ASSERT_EQ(rewritten->parameter_list_size(), 2);
+  EXPECT_EQ(rewritten->parameter_list(0)->column(), col1);
+  EXPECT_EQ(rewritten->parameter_list(1)->column(), col2);
+}
+
+// Replaces `parameter_list` in ExitCorrelationScope() with a single column and
+// records scope-boundary and ColumnRef visit events to verify that
+// `parameter_list` is visited in the enclosing scope *after*
+// ExitCorrelationScope().
+class ReplacingParameterListOrderVisitor : public ResolvedASTRewriteVisitor {
+ public:
+  explicit ReplacingParameterListOrderVisitor(ResolvedColumn replacement_col)
+      : replacement_col_(replacement_col) {}
+
+  const std::vector<std::string>& enter_param_names() const {
+    return enter_param_names_;
+  }
+  const std::vector<std::pair<std::string, int>>& events() const {
+    return events_;
+  }
+
+ protected:
+  absl::Status EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list)
+      override {
+    ++depth_;
+    for (const auto& param : parameter_list) {
+      enter_param_names_.push_back(param->column().name());
+    }
+    events_.emplace_back("EnterCorrelationScope", depth_);
+    return absl::OkStatus();
+  }
+
+  absl::Status ExitCorrelationScope(
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
+      override {
+    events_.emplace_back("ExitCorrelationScope", depth_);
+    --depth_;
+    parameter_list.clear();
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedColumnRef> replacement_param,
+                     ResolvedColumnRefBuilder()
+                         .set_column(replacement_col_)
+                         .set_type(replacement_col_.type())
+                         .set_is_correlated(false)
+                         .Build());
+    parameter_list.push_back(std::move(replacement_param));
+    return absl::OkStatus();
+  }
+
+  absl::Status PreVisitResolvedColumnRef(
+      const ResolvedColumnRef& node) override {
+    events_.emplace_back(
+        absl::StrCat("ColumnRef:", node.column().name(),
+                     node.is_correlated() ? "(correlated)" : ""),
+        depth_);
+    return absl::OkStatus();
+  }
+
+ private:
+  ResolvedColumn replacement_col_;
+  int depth_ = 0;
+  std::vector<std::string> enter_param_names_;
+  std::vector<std::pair<std::string, int>> events_;
+};
+
+TEST_F(ResolvedASTRewriteVisitorTest,
+       SubqueryParameterListVisitedAfterExitCorrelationScope) {
+  IdStringPool pool;
+  ResolvedColumn col1(1, pool.Make("T"), pool.Make("x"), types::Int64Type());
+  ResolvedColumn col2(2, pool.Make("T"), pool.Make("y"), types::Int64Type());
+  std::vector<std::unique_ptr<const ResolvedColumnRef>> params;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(params.emplace_back(), ResolvedColumnRefBuilder()
+                                                  .set_column(col1)
+                                                  .set_type(types::Int64Type())
+                                                  .set_is_correlated(false)
+                                                  .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedSubqueryExpr> subquery_expr,
+      ResolvedSubqueryExprBuilder()
+          .set_type(types::BoolType())
+          .set_subquery_type(ResolvedSubqueryExpr::EXISTS)
+          .set_parameter_list(std::move(params))
+          .set_subquery(ResolvedSingleRowScanBuilder())
+          .Build());
+
+  ReplacingParameterListOrderVisitor visitor(col2);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedSubqueryExpr> rewritten,
+      visitor.VisitAll<ResolvedSubqueryExpr>(std::move(subquery_expr)));
+
+  EXPECT_THAT(visitor.enter_param_names(), testing::ElementsAre("x"));
+  // Pruned `x` is never visited in the enclosing scope; replacement `y` is
+  // visited at depth 0 after ExitCorrelationScope().
+  EXPECT_THAT(visitor.events(),
+              testing::ElementsAre(
+                  std::make_pair(std::string("EnterCorrelationScope"), 1),
+                  std::make_pair(std::string("ExitCorrelationScope"), 1),
+                  std::make_pair(std::string("ColumnRef:y"), 0)));
+  ASSERT_EQ(rewritten->parameter_list_size(), 1);
+  EXPECT_EQ(rewritten->parameter_list(0)->column(), col2);
+}
+
+TEST_F(ResolvedASTRewriteVisitorTest,
+       InlineLambdaParameterListVisitedAfterExitCorrelationScope) {
+  IdStringPool pool;
+  ResolvedColumn col1(1, pool.Make("T"), pool.Make("x"), types::Int64Type());
+  ResolvedColumn col2(2, pool.Make("T"), pool.Make("y"), types::Int64Type());
+  std::vector<std::unique_ptr<const ResolvedColumnRef>> params;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(params.emplace_back(), ResolvedColumnRefBuilder()
+                                                  .set_column(col1)
+                                                  .set_type(types::Int64Type())
+                                                  .set_is_correlated(false)
+                                                  .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedInlineLambda> lambda,
+                       ResolvedInlineLambdaBuilder()
+                           .set_parameter_list(std::move(params))
+                           .set_body(ResolvedLiteralBuilder()
+                                         .set_value(Value::Int64(1))
+                                         .set_type(types::Int64Type()))
+                           .Build());
+
+  ReplacingParameterListOrderVisitor visitor(col2);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedInlineLambda> rewritten,
+      visitor.VisitAll<ResolvedInlineLambda>(std::move(lambda)));
+
+  EXPECT_THAT(visitor.enter_param_names(), testing::ElementsAre("x"));
+  // Pruned `x` is never visited in the enclosing scope; replacement `y` is
+  // visited at depth 0 after ExitCorrelationScope().
+  EXPECT_THAT(visitor.events(),
+              testing::ElementsAre(
+                  std::make_pair(std::string("EnterCorrelationScope"), 1),
+                  std::make_pair(std::string("ExitCorrelationScope"), 1),
+                  std::make_pair(std::string("ColumnRef:y"), 0)));
+  ASSERT_EQ(rewritten->parameter_list_size(), 1);
+  EXPECT_EQ(rewritten->parameter_list(0)->column(), col2);
 }
 
 }  // namespace googlesql

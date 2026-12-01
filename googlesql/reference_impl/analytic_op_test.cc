@@ -65,6 +65,7 @@ using ::testing::TestParamInfo;
 using ::testing::TestWithParam;
 using ::testing::Values;
 using ::testing::ValuesIn;
+using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
 
 namespace googlesql {
@@ -3816,6 +3817,365 @@ TEST_P(AnalyticOpTest, AnalyticOpTest) {
   EXPECT_THAT(ReadFromTupleIterator(memory_iter.get()),
               StatusIs(absl::StatusCode::kResourceExhausted,
                        HasSubstr("Out of memory")));
+}
+
+// Evaluates COUNT(v) OVER (PARTITION BY keys... ROWS BETWEEN UNBOUNDED
+// PRECEDING AND UNBOUNDED FOLLOWING) over the provided tuple rows and returns
+// whether the EvaluationContext considers the output deterministic.
+absl::StatusOr<bool> RunAnalyticPartitionDeterminism(
+    const std::vector<const Type*>& key_types,
+    std::vector<std::vector<Value>> key_rows, bool preserves_order = true) {
+  const int num_keys = static_cast<int>(key_types.size());
+  std::vector<VariableId> input_vars;
+  input_vars.reserve(key_types.size() + 1);
+  for (int i = 0; i < num_keys; ++i) {
+    input_vars.emplace_back(absl::StrCat("k", i));
+  }
+  VariableId value_var("v");
+  input_vars.push_back(value_var);
+
+  std::vector<TupleData> tuples;
+  tuples.reserve(key_rows.size());
+  for (std::vector<Value>& row : key_rows) {
+    TupleData tuple(/*num_slots=*/num_keys + 1);
+    for (int i = 0; i < num_keys; ++i) {
+      tuple.mutable_slot(i)->SetValue(std::move(row[i]));
+    }
+    tuple.mutable_slot(num_keys)->SetValue(Int64(1));
+    tuples.push_back(std::move(tuple));
+  }
+
+  auto input_op = std::make_unique<TestRelationalOp>(
+      input_vars, std::move(tuples), /*preserves_order=*/true);
+
+  std::vector<std::unique_ptr<KeyArg>> partition_keys;
+  partition_keys.reserve(key_types.size());
+  for (int i = 0; i < num_keys; ++i) {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ValueExpr> deref_key,
+                     DerefExpr::Create(input_vars[i], key_types[i]));
+    partition_keys.push_back(std::make_unique<KeyArg>(
+        input_vars[i], std::move(deref_key), KeyArg::kNotApplicable));
+  }
+
+  GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ValueExpr> deref_value,
+                   DerefExpr::Create(value_var, Int64Type()));
+  std::vector<std::unique_ptr<ValueExpr>> agg_args;
+  agg_args.push_back(std::move(deref_value));
+
+  VariableId count_var("count");
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<AggregateArg> count_agg,
+      AggregateArg::Create(count_var,
+                           std::make_unique<BuiltinAggregateFunction>(
+                               FunctionKind::kCount, Int64Type(),
+                               /*num_input_fields=*/1, Int64Type()),
+                           std::move(agg_args)));
+
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<AggregateAnalyticArg> analytic_arg,
+      AggregateAnalyticArg::Create(
+          AnalyticWindowTest::CreateWindowFrameFromParam(
+              AnalyticWindowTest::CreateUnboundedPrecedingUnboundedFollowing(
+                  WindowFrameArg::kRows)),
+          std::move(count_agg), DEFAULT_ERROR_MODE));
+
+  std::vector<std::unique_ptr<AnalyticArg>> analytic_args;
+  analytic_args.push_back(std::move(analytic_arg));
+
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<AnalyticOp> analytic_op,
+      AnalyticOp::Create(std::move(partition_keys), /*order_keys=*/{},
+                         std::move(analytic_args), std::move(input_op),
+                         preserves_order));
+  GOOGLESQL_RETURN_IF_ERROR(analytic_op->SetSchemasForEvaluation(EmptyParamsSchemas()));
+
+  EvaluationContext context((EvaluationOptions()));
+  GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<TupleIterator> iter,
+                   analytic_op->CreateIterator(
+                       EmptyParams(), /*num_extra_slots=*/0, &context));
+  GOOGLESQL_RETURN_IF_ERROR(ReadFromTupleIterator(iter.get()).status());
+  return context.IsDeterministicOutput();
+}
+
+TEST(AnalyticOpPartitionKeyDeterminismTest, UnorderedArrayKeys) {
+  const std::vector<const Type*> key_types = {Int64ArrayType()};
+
+  // Empty input remains deterministic.
+  EXPECT_THAT(RunAnalyticPartitionDeterminism(key_types, {}),
+              IsOkAndHolds(true));
+
+  // Single row with an unordered array cannot split or merge partitions.
+  EXPECT_THAT(RunAnalyticPartitionDeterminism(
+                  key_types, {{Array({Int64(1), Int64(2)}, kIgnoresOrder)}}),
+              IsOkAndHolds(true));
+
+  // Same permutation across two rows with unordered arrays (single partition)
+  // must still be reported as non-deterministic because element order is
+  // arbitrary.
+  EXPECT_THAT(RunAnalyticPartitionDeterminism(
+                  key_types, {{Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                              {Array({Int64(1), Int64(2)}, kIgnoresOrder)}}),
+              IsOkAndHolds(false));
+
+  // Different permutations across two rows with unordered arrays (split into
+  // separate partitions) must be reported as non-deterministic.
+  EXPECT_THAT(RunAnalyticPartitionDeterminism(
+                  key_types, {{Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                              {Array({Int64(2), Int64(1)}, kIgnoresOrder)}}),
+              IsOkAndHolds(false));
+
+  // Mixed ordered and unordered arrays of the same length (both orders) must be
+  // reported as non-deterministic.
+  EXPECT_THAT(RunAnalyticPartitionDeterminism(
+                  key_types, {{Array({Int64(1), Int64(2)}, kPreservesOrder)},
+                              {Array({Int64(2), Int64(1)}, kIgnoresOrder)}}),
+              IsOkAndHolds(false));
+  EXPECT_THAT(RunAnalyticPartitionDeterminism(
+                  key_types, {{Array({Int64(2), Int64(1)}, kIgnoresOrder)},
+                              {Array({Int64(1), Int64(2)}, kPreservesOrder)}}),
+              IsOkAndHolds(false));
+
+  // Collision across later partition boundaries after an initial distinct
+  // partition must be detected.
+  EXPECT_THAT(RunAnalyticPartitionDeterminism(
+                  key_types, {{Array({Int64(1)}, kPreservesOrder)},
+                              {Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                              {Array({Int64(2), Int64(1)}, kIgnoresOrder)}}),
+              IsOkAndHolds(false));
+
+  // Ordered arrays remain deterministic regardless of equality.
+  EXPECT_THAT(RunAnalyticPartitionDeterminism(
+                  key_types, {{Array({Int64(1), Int64(2)}, kPreservesOrder)},
+                              {Array({Int64(1), Int64(2)}, kPreservesOrder)}}),
+              IsOkAndHolds(true));
+  EXPECT_THAT(RunAnalyticPartitionDeterminism(
+                  key_types, {{Array({Int64(1), Int64(2)}, kPreservesOrder)},
+                              {Array({Int64(2), Int64(1)}, kPreservesOrder)}}),
+              IsOkAndHolds(true));
+
+  // Unordered arrays whose elements are all equal have only one valid
+  // permutation and remain deterministic.
+  EXPECT_THAT(RunAnalyticPartitionDeterminism(
+                  key_types, {{Array({Int64(1), Int64(1)}, kIgnoresOrder)},
+                              {Array({Int64(1), Int64(1)}, kIgnoresOrder)}}),
+              IsOkAndHolds(true));
+
+  // Unordered arrays of distinct lengths spanning a partition boundary must
+  // remain deterministic (also guards against double-counting the peeked tuple
+  // when advancing to the next partition).
+  EXPECT_THAT(RunAnalyticPartitionDeterminism(
+                  key_types, {{Array({Int64(1)}, kPreservesOrder)},
+                              {Array({Int64(1), Int64(2)}, kIgnoresOrder)}}),
+              IsOkAndHolds(true));
+  EXPECT_THAT(
+      RunAnalyticPartitionDeterminism(
+          key_types, {{Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                      {Array({Int64(1), Int64(2), Int64(3)}, kIgnoresOrder)}}),
+      IsOkAndHolds(true));
+
+  // A NULL array paired with a single unordered array remains deterministic.
+  EXPECT_THAT(RunAnalyticPartitionDeterminism(
+                  key_types, {{Value::Null(Int64ArrayType())},
+                              {Array({Int64(1), Int64(2)}, kIgnoresOrder)}}),
+              IsOkAndHolds(true));
+
+  // Also verify with preserves_order = false (wrapped in MaybeReorder).
+  EXPECT_THAT(RunAnalyticPartitionDeterminism(
+                  key_types,
+                  {{Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                   {Array({Int64(2), Int64(1)}, kIgnoresOrder)}},
+                  /*preserves_order=*/false),
+              IsOkAndHolds(false));
+}
+
+TEST(AnalyticOpPartitionKeyDeterminismTest, NestedUnorderedArrayInStruct) {
+  const StructType* struct_type =
+      MakeStructType({{"id", Int64Type()}, {"arr", Int64ArrayType()}});
+  const std::vector<const Type*> key_types = {struct_type};
+
+  EXPECT_THAT(
+      RunAnalyticPartitionDeterminism(
+          key_types,
+          {{Struct({{"id", Int64(1)},
+                    {"arr", Array({Int64(1), Int64(2)}, kIgnoresOrder)}})},
+           {Struct({{"id", Int64(1)},
+                    {"arr", Array({Int64(2), Int64(1)}, kIgnoresOrder)}})}}),
+      IsOkAndHolds(false));
+
+  EXPECT_THAT(
+      RunAnalyticPartitionDeterminism(
+          key_types,
+          {{Struct({{"id", Int64(1)},
+                    {"arr", Array({Int64(1), Int64(2)}, kPreservesOrder)}})},
+           {Struct({{"id", Int64(1)},
+                    {"arr", Array({Int64(2), Int64(1)}, kPreservesOrder)}})}}),
+      IsOkAndHolds(true));
+
+  EXPECT_THAT(
+      RunAnalyticPartitionDeterminism(
+          key_types,
+          {{Struct({{"id", Int64(1)},
+                    {"arr", Array({Int64(1), Int64(2)}, kIgnoresOrder)}})},
+           {Struct({{"id", Int64(1)},
+                    {"arr",
+                     Array({Int64(1), Int64(2), Int64(3)}, kIgnoresOrder)}})}}),
+      IsOkAndHolds(true));
+}
+
+TEST(AnalyticOpPartitionKeyDeterminismTest, MultiplePartitionKeys) {
+  const std::vector<const Type*> key_types = {Int64Type(), Int64ArrayType()};
+
+  EXPECT_THAT(
+      RunAnalyticPartitionDeterminism(
+          key_types, {{Int64(1), Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                      {Int64(1), Array({Int64(2), Int64(1)}, kIgnoresOrder)}}),
+      IsOkAndHolds(false));
+
+  EXPECT_THAT(RunAnalyticPartitionDeterminism(
+                  key_types,
+                  {{Int64(1), Array({Int64(1), Int64(2)}, kPreservesOrder)},
+                   {Int64(1), Array({Int64(1), Int64(2)}, kPreservesOrder)}}),
+              IsOkAndHolds(true));
+}
+
+TEST(AnalyticOpPartitionKeyDeterminismTest,
+     EarlyStopDetectsCollisionOnFirstPartition) {
+  VariableId k("k"), v("v"), count_var("count");
+  std::vector<TupleData> tuples = CreateTestTupleDatas(
+      {{Array({Int64(1), Int64(2)}, kIgnoresOrder), Int64(1)},
+       {Array({Int64(2), Int64(1)}, kIgnoresOrder), Int64(2)}});
+  auto input_op = std::make_unique<TestRelationalOp>(
+      std::vector<VariableId>{k, v}, std::move(tuples),
+      /*preserves_order=*/true);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ValueExpr> deref_k,
+                       DerefExpr::Create(k, Int64ArrayType()));
+  std::vector<std::unique_ptr<KeyArg>> partition_keys;
+  partition_keys.push_back(
+      std::make_unique<KeyArg>(k, std::move(deref_k), KeyArg::kNotApplicable));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ValueExpr> deref_v,
+                       DerefExpr::Create(v, Int64Type()));
+  std::vector<std::unique_ptr<ValueExpr>> agg_args;
+  agg_args.push_back(std::move(deref_v));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<AggregateArg> count_agg,
+      AggregateArg::Create(count_var,
+                           std::make_unique<BuiltinAggregateFunction>(
+                               FunctionKind::kCount, Int64Type(),
+                               /*num_input_fields=*/1, Int64Type()),
+                           std::move(agg_args)));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<AggregateAnalyticArg> analytic_arg,
+      AggregateAnalyticArg::Create(
+          AnalyticWindowTest::CreateWindowFrameFromParam(
+              AnalyticWindowTest::CreateUnboundedPrecedingUnboundedFollowing(
+                  WindowFrameArg::kRows)),
+          std::move(count_agg), DEFAULT_ERROR_MODE));
+  std::vector<std::unique_ptr<AnalyticArg>> analytic_args;
+  analytic_args.push_back(std::move(analytic_arg));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<AnalyticOp> analytic_op,
+      AnalyticOp::Create(std::move(partition_keys), /*order_keys=*/{},
+                         std::move(analytic_args), std::move(input_op),
+                         /*preserves_order=*/true));
+  GOOGLESQL_ASSERT_OK(analytic_op->SetSchemasForEvaluation(EmptyParamsSchemas()));
+
+  EvaluationContext context((EvaluationOptions()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<TupleIterator> iter,
+                       analytic_op->CreateIterator(
+                           EmptyParams(), /*num_extra_slots=*/0, &context));
+  // Loading the first partition peeks the second tuple across the partition
+  // boundary, which is sufficient to flag the collision immediately without
+  // draining the iterator.
+  ASSERT_NE(iter->Next(), nullptr);
+  GOOGLESQL_EXPECT_OK(iter->Status());
+  EXPECT_FALSE(context.IsDeterministicOutput());
+}
+
+TEST(AnalyticOpPartitionKeyDeterminismTest, MapPartitionKeyReturnsError) {
+  Value map_value = Map({{Int64(1), String("a")}});
+  // First-row lookup path.
+  EXPECT_THAT(
+      RunAnalyticPartitionDeterminism({map_value.type()}, {{map_value}}),
+      StatusIs(absl::StatusCode::kInternal));
+  // Partition-loading loop path (first row NULL, second row non-NULL MAP).
+  EXPECT_THAT(
+      RunAnalyticPartitionDeterminism(
+          {map_value.type()}, {{Value::Null(map_value.type())}, {map_value}}),
+      StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(AnalyticOpPartitionKeyDeterminismTest, SortOpBeforeAnalyticOp) {
+  // Mirrors Algebrizer::MaybeCreateSortForAnalyticOperator: a SortOp precedes
+  // AnalyticOp and must preserve the kIgnoresOrder tag on array partition keys.
+  VariableId k("k"), v("v"), count_var("count");
+  std::vector<TupleData> tuples = CreateTestTupleDatas(
+      {{Array({Int64(2), Int64(1)}, kIgnoresOrder), Int64(1)},
+       {Array({Int64(1), Int64(2)}, kIgnoresOrder), Int64(2)}});
+  auto input_op = std::make_unique<TestRelationalOp>(
+      std::vector<VariableId>{k, v}, std::move(tuples),
+      /*preserves_order=*/true);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ValueExpr> sort_deref_k,
+                       DerefExpr::Create(k, Int64ArrayType()));
+  std::vector<std::unique_ptr<KeyArg>> sort_keys;
+  sort_keys.push_back(
+      std::make_unique<KeyArg>(k, std::move(sort_deref_k), KeyArg::kAscending));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ValueExpr> sort_deref_v,
+                       DerefExpr::Create(v, Int64Type()));
+  std::vector<std::unique_ptr<ExprArg>> sort_values;
+  sort_values.push_back(std::make_unique<ExprArg>(v, std::move(sort_deref_v)));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<SortOp> sort_op,
+      SortOp::Create(std::move(sort_keys), std::move(sort_values),
+                     /*limit=*/nullptr, /*offset=*/nullptr, std::move(input_op),
+                     /*is_order_preserving=*/true,
+                     /*is_stable_sort=*/false));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ValueExpr> partition_deref_k,
+                       DerefExpr::Create(k, Int64ArrayType()));
+  std::vector<std::unique_ptr<KeyArg>> partition_keys;
+  partition_keys.push_back(std::make_unique<KeyArg>(
+      k, std::move(partition_deref_k), KeyArg::kNotApplicable));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ValueExpr> deref_v,
+                       DerefExpr::Create(v, Int64Type()));
+  std::vector<std::unique_ptr<ValueExpr>> agg_args;
+  agg_args.push_back(std::move(deref_v));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<AggregateArg> count_agg,
+      AggregateArg::Create(count_var,
+                           std::make_unique<BuiltinAggregateFunction>(
+                               FunctionKind::kCount, Int64Type(),
+                               /*num_input_fields=*/1, Int64Type()),
+                           std::move(agg_args)));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<AggregateAnalyticArg> analytic_arg,
+      AggregateAnalyticArg::Create(
+          AnalyticWindowTest::CreateWindowFrameFromParam(
+              AnalyticWindowTest::CreateUnboundedPrecedingUnboundedFollowing(
+                  WindowFrameArg::kRows)),
+          std::move(count_agg), DEFAULT_ERROR_MODE));
+  std::vector<std::unique_ptr<AnalyticArg>> analytic_args;
+  analytic_args.push_back(std::move(analytic_arg));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<AnalyticOp> analytic_op,
+      AnalyticOp::Create(std::move(partition_keys), /*order_keys=*/{},
+                         std::move(analytic_args), std::move(sort_op),
+                         /*preserves_order=*/false));
+  GOOGLESQL_ASSERT_OK(analytic_op->SetSchemasForEvaluation(EmptyParamsSchemas()));
+
+  EvaluationContext context((EvaluationOptions()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<TupleIterator> iter,
+                       analytic_op->CreateIterator(
+                           EmptyParams(), /*num_extra_slots=*/0, &context));
+  GOOGLESQL_ASSERT_OK(ReadFromTupleIterator(iter.get()));
+  EXPECT_FALSE(context.IsDeterministicOutput());
 }
 
 }  // namespace

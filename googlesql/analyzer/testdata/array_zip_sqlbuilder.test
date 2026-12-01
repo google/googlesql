@@ -227,3 +227,296 @@ SELECT
 SELECT
   ARRAY_ZIP(ARRAY< INT64 >[1, 2], ARRAY< STRING >["s", "t"], ARRAY< BOOL >[true], ARRAY< BYTES >[b""],
     (a_2, a_3, a_4, a_5) -> 1, mode  => CAST("PAD" AS ARRAY_ZIP_MODE)) AS a_1;
+==
+
+# Unaliased arguments whose unparsed form is a path or struct field access are
+# wrapped in CASE WHEN TRUE THEN ... END to avoid inferring an implicit alias
+# during re-analysis (b/418286058).
+SELECT ARRAY_ZIP(CAST(s.a AS ARRAY<INT64>), CAST(b AS ARRAY<STRING>))
+FROM (SELECT STRUCT([1, 2] AS a) AS s, ['x', 'y'] AS b)
+--
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_ZIP(
+    CASE
+      WHEN TRUE THEN projectscan_3.a_1.a
+    END,
+    CASE
+      WHEN TRUE THEN projectscan_3.a_2
+    END, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_4
+FROM
+  (
+    SELECT
+      STRUCT< a ARRAY< INT64 > > (ARRAY< INT64 >[1, 2]) AS a_1,
+      ARRAY< STRING >["x", "y"] AS a_2
+  ) AS projectscan_3;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  STRUCT< a ARRAY< INT64 > > (ARRAY< INT64 >[1, 2]) AS a_1,
+  ARRAY< STRING >["x", "y"] AS a_2
+|> AS projectscan_3
+|> SELECT
+     ARRAY_ZIP(
+       CASE
+         WHEN TRUE THEN projectscan_3.a_1.a
+       END,
+       CASE
+         WHEN TRUE THEN projectscan_3.a_2
+       END, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_4;
+==
+
+# Repro from b/418286058: without wrapping `struct_col.field_arr`, re-analysis
+# infers a duplicate field name `field_arr`, making `.field_arr` ambiguous.
+WITH t AS (
+  SELECT STRUCT<INT64, field_arr ARRAY<STRING>>(1, ['a']) AS struct_col
+)
+SELECT ARRAY_LAST(ARRAY_ZIP(CAST(struct_col.field_arr AS ARRAY<STRING>),
+                            [10] AS field_arr)).field_arr
+FROM t
+--
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+WITH
+  t AS (
+    SELECT
+      STRUCT< INT64, field_arr ARRAY< STRING > > (1, ARRAY< STRING >["a"]) AS a_1
+  )
+SELECT
+  ARRAY_LAST(ARRAY_ZIP(
+      CASE
+        WHEN TRUE THEN withrefscan_2.a_1.field_arr
+      END, ARRAY< INT64 >[10] AS field_arr, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE))).field_arr AS field_arr
+FROM
+  t AS withrefscan_2;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+WITH
+  t AS (
+    SELECT
+      STRUCT< INT64, field_arr ARRAY< STRING > > (1, ARRAY< STRING >["a"]) AS a_1
+  )
+FROM
+  t AS withrefscan_2
+|> SELECT
+     ARRAY_LAST(ARRAY_ZIP(
+         CASE
+           WHEN TRUE THEN withrefscan_2.a_1.field_arr
+         END, ARRAY< INT64 >[10] AS field_arr, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE))).field_arr AS field_arr;
+==
+
+# Unaliased path argument with minimal features (no STRUCT_POSITIONAL_ACCESSOR).
+[language_features=NONE,+ARRAY_ZIP,+NAMED_ARGUMENTS]
+SELECT ARRAY_ZIP(CAST(a AS ARRAY<INT64>), b)
+FROM (SELECT [1, 2] AS a, ['x', 'y'] AS b)
+--
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_ZIP(
+    CASE
+      WHEN TRUE THEN projectscan_3.a_1
+    END, projectscan_3.a_2 AS b, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_4
+FROM
+  (
+    SELECT
+      ARRAY< INT64 >[1, 2] AS a_1,
+      ARRAY< STRING >["x", "y"] AS a_2
+  ) AS projectscan_3;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY< INT64 >[1, 2] AS a_1,
+  ARRAY< STRING >["x", "y"] AS a_2
+|> AS projectscan_3
+|> SELECT
+     ARRAY_ZIP(
+       CASE
+         WHEN TRUE THEN projectscan_3.a_1
+       END, projectscan_3.a_2 AS b, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_4;
+==
+
+# Unaliased ResolvedArgumentRef inside a SQL UDF avoids inferring an implicit
+# alias ("arg0") that would collide with JOIN UNNEST on re-analysis.
+# Because preserve_unnecessary_cast is false by default, the analyzer strips
+# the no-op CAST and passes a direct ResolvedArgumentRef to SQLBuilder.
+[language_features=MAXIMUM,+ARRAY_ZIP,+NAMED_ARGUMENTS,+MULTIWAY_UNNEST]
+CREATE TEMP FUNCTION TestUdf(arg0 ARRAY<BYTES>, arg1 ARRAY<INT64>)
+RETURNS INT64 AS (
+  (SELECT COUNT(*)
+   FROM (
+     SELECT ARRAY_ZIP(CAST(arg0 AS ARRAY<BYTES>), arg1 AS field_1) AS zipped
+   ) AS p
+   JOIN UNNEST(p.zipped AS u1, p.zipped AS u2)
+   WHERE ARRAY_LENGTH(arg0) >= 0)
+)
+--
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+CREATE TEMP FUNCTION TestUdf(arg0 ARRAY< BYTES >, arg1 ARRAY< INT64 >)
+RETURNS INT64 AS (
+  (
+    SELECT
+      COUNT(*) AS a_5
+    FROM
+      (
+        SELECT
+          ARRAY_ZIP(
+            CASE
+              WHEN TRUE THEN arg0
+            END, arg1 AS field_1, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_1
+      ) AS projectscan_2
+      JOIN
+      UNNEST(projectscan_2.a_1 AS a_3, projectscan_2.a_1 AS a_4, mode  => CAST("PAD" AS ARRAY_ZIP_MODE))
+    WHERE
+      (ARRAY_LENGTH(arg0)) >= 0
+  )
+);
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+CREATE TEMP FUNCTION TestUdf(arg0 ARRAY< BYTES >, arg1 ARRAY< INT64 >)
+RETURNS INT64 AS (
+  (
+    SELECT
+      ARRAY_ZIP(
+        CASE
+          WHEN TRUE THEN arg0
+        END, arg1 AS field_1, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_1
+    |> AS projectscan_2
+    |> JOIN
+       UNNEST(projectscan_2.a_1 AS a_3, projectscan_2.a_1 AS a_4, mode  => CAST("PAD" AS ARRAY_ZIP_MODE))
+    |> WHERE
+         (ARRAY_LENGTH(arg0)) >= 0
+    |> AGGREGATE
+         COUNT(*) AS a_5)
+);
+==
+
+# Non-path unaliased expressions (parameters, positional struct field accesses,
+# function calls) do not infer implicit aliases and are not wrapped.
+SELECT ARRAY_ZIP(@test_param_array_int64, s[OFFSET(0)], ARRAY_CONCAT([1], [2]))
+FROM (SELECT STRUCT([1] AS a) AS s)
+--
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_ZIP(@test_param_array_int64, projectscan_2.a_1[OFFSET(0)], ARRAY_CONCAT(ARRAY< INT64 >[1], ARRAY<
+      INT64 >[2]), mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_3
+FROM
+  (
+    SELECT
+      STRUCT< a ARRAY< INT64 > > (ARRAY< INT64 >[1]) AS a_1
+  ) AS projectscan_2;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  STRUCT< a ARRAY< INT64 > > (ARRAY< INT64 >[1]) AS a_1
+|> AS projectscan_2
+|> SELECT
+     ARRAY_ZIP(@test_param_array_int64, projectscan_2.a_1[OFFSET(0)], ARRAY_CONCAT(ARRAY< INT64 >[1], ARRAY<
+         INT64 >[2]), mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_3;
+==
+
+# CAST over a non-path expression (query parameter) is not wrapped.
+SELECT ARRAY_ZIP(CAST(@test_param_array_struct_int64 AS ARRAY<STRUCT<b INT64>>), [2])
+--
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_ZIP(CAST(@test_param_array_struct_int64 AS ARRAY< STRUCT< b INT64 > >), ARRAY< INT64 >[2], mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_ZIP(CAST(@test_param_array_struct_int64 AS ARRAY< STRUCT< b INT64 > >), ARRAY< INT64 >[2], mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_1;
+==
+
+# Preserved no-op CAST over a column is conservatively wrapped so changes to
+# VisitResolvedCast elision cannot reintroduce implicit aliases.
+[preserve_unnecessary_cast]
+SELECT ARRAY_ZIP(CAST(a AS ARRAY<INT64>), [1] AS field_1)
+FROM (SELECT [1] AS a)
+--
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_ZIP(
+    CASE
+      WHEN TRUE THEN CAST(projectscan_2.a_1 AS ARRAY< INT64 >)
+    END, ARRAY< INT64 >[1] AS field_1, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_3
+FROM
+  (
+    SELECT
+      ARRAY< INT64 >[1] AS a_1
+  ) AS projectscan_2;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY< INT64 >[1] AS a_1
+|> AS projectscan_2
+|> SELECT
+     ARRAY_ZIP(
+       CASE
+         WHEN TRUE THEN CAST(projectscan_2.a_1 AS ARRAY< INT64 >)
+       END, ARRAY< INT64 >[1] AS field_1, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_3;
+==
+
+# Unaliased proto field access (ResolvedGetProtoField) is wrapped to prevent an
+# implicit alias ("repeated_int64_val").
+SELECT ARRAY_ZIP(CAST(@test_param_proto.repeated_int64_val AS ARRAY<INT64>), [1] AS field_1)
+--
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_ZIP(
+    CASE
+      WHEN TRUE THEN @test_param_proto.repeated_int64_val
+    END, ARRAY< INT64 >[1] AS field_1, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_ZIP(
+    CASE
+      WHEN TRUE THEN @test_param_proto.repeated_int64_val
+    END, ARRAY< INT64 >[1] AS field_1, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_1;
+==
+
+# Already-wrapped CASE expression is not double-wrapped on SQLBuilder output.
+SELECT ARRAY_ZIP(CASE WHEN TRUE THEN a END, b)
+FROM (SELECT [1, 2] AS a, ['x', 'y'] AS b)
+--
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_ZIP(
+    CASE
+      WHEN true THEN(projectscan_3.a_1)
+      ELSE CAST(NULL AS ARRAY< INT64 >)
+    END, projectscan_3.a_2 AS b, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_4
+FROM
+  (
+    SELECT
+      ARRAY< INT64 >[1, 2] AS a_1,
+      ARRAY< STRING >["x", "y"] AS a_2
+  ) AS projectscan_3;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY< INT64 >[1, 2] AS a_1,
+  ARRAY< STRING >["x", "y"] AS a_2
+|> AS projectscan_3
+|> SELECT
+     ARRAY_ZIP(
+       CASE
+         WHEN true THEN(projectscan_3.a_1)
+         ELSE CAST(NULL AS ARRAY< INT64 >)
+       END, projectscan_3.a_2 AS b, mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_4;

@@ -48,6 +48,7 @@
 #include "googlesql/public/evaluator.h"
 #include "googlesql/public/function.h"
 #include "googlesql/public/functions/date_time_util.h"
+#include "googlesql/public/id_string.h"
 #include "googlesql/public/language_options.h"
 #include "googlesql/public/literal_remover.h"
 #include "googlesql/public/measure_expression.h"
@@ -97,6 +98,7 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/algorithm/container.h"
+#include "absl/base/no_destructor.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/container/node_hash_map.h"
@@ -107,6 +109,7 @@
 #include "absl/functional/bind_front.h"
 #include "googlesql/base/check.h"
 #include "absl/log/log.h"
+#include "absl/log/vlog_is_on.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
 #include "absl/status/statusor.h"
@@ -124,6 +127,8 @@
 #include "file_based_test_driver/file_based_test_driver.h"
 #include "file_based_test_driver/run_test_case_result.h"
 #include "file_based_test_driver/test_case_options.h"
+#include "google/protobuf/arena.h"
+#include "google/protobuf/descriptor.h"
 #include "google/protobuf/text_format.h"
 #include "re2/re2.h"
 #include "googlesql/base/map_util.h"
@@ -180,76 +185,138 @@ static std::string AddFailure(absl::string_view str) {
   return std::string(str);
 }
 
-static AllowedHintsAndOptions GetAllowedHintsAndOptions(
-    TypeFactory* type_factory) {
-  const std::string kQualifier = "qual";
-  AllowedHintsAndOptions allowed(kQualifier);
-
-  const googlesql::Type* enum_type;
-  GOOGLESQL_CHECK_OK(type_factory->MakeEnumType(googlesql_test::TestEnum_descriptor(),
-                                      &enum_type));
-
-  const googlesql::Type* extra_proto_type;
-  GOOGLESQL_CHECK_OK(type_factory->MakeProtoType(
-      googlesql_test::TestExtraPB::descriptor(), &extra_proto_type));
-
-  const googlesql::Type* enum_array_type;
-  GOOGLESQL_CHECK_OK(type_factory->MakeArrayType(enum_type, &enum_array_type));
-
-  const googlesql::Type* string_array_type;
-  GOOGLESQL_CHECK_OK(
-      type_factory->MakeArrayType(types::StringType(), &string_array_type));
-
-  const googlesql::Type* struct_type;
-  GOOGLESQL_CHECK_OK(type_factory->MakeStructType(
-      {{"a", types::Int32Type()}, {"b", enum_type}}, &struct_type));
-
-  allowed.AddOption("int64_option", types::Int64Type());
-  allowed.AddOption("int32_option", types::Int32Type());
-  allowed.AddOption("string_option", types::StringType(),
-                    /*allow_alter_array=*/true);
-  allowed.AddOption("string_array_option", string_array_type);
-  allowed.AddOption("date_option", types::DateType());
-  allowed.AddOption("enum_option", enum_type);
-  allowed.AddOption("proto_option", extra_proto_type);
-  allowed.AddOption("struct_option", struct_type);
-  allowed.AddOption("enum_array_option", enum_array_type);
-  allowed.AddOption("untyped_option", nullptr);
-  allowed.AddOption("string_array_allow_alter_option", string_array_type,
-                    /*allow_alter_array=*/true);
-  allowed.AddOption("enum_array_allow_alter_option", enum_array_type,
-                    /*allow_alter_array=*/true);
-
-  allowed.AddHint(kQualifier, "int64_hint", types::Int64Type());
-  allowed.AddHint(kQualifier, "int32_hint", types::Int32Type());
-  allowed.AddHint(kQualifier, "string_hint", types::StringType());
-  allowed.AddHint(kQualifier, "string_array_hint", string_array_type);
-  allowed.AddHint(kQualifier, "date_hint", types::DateType());
-  allowed.AddHint(kQualifier, "enum_hint", enum_type);
-  allowed.AddHint(kQualifier, "proto_hint", extra_proto_type);
-  allowed.AddHint(kQualifier, "struct_hint", struct_type);
-  allowed.AddHint(kQualifier, "enum_array_hint", enum_array_type);
-  allowed.AddHint(kQualifier, "untyped_hint", nullptr);
-
-  allowed.AddHint("", "unqual_hint", types::Uint32Type());
-  allowed.AddHint(kQualifier, "qual_hint", types::Uint32Type());
-  allowed.AddHint(kQualifier, "must_qual_hint", types::Uint32Type(),
-                  false /* allow_unqualified */);
-
-  allowed.AddHint("other_qual", "int32_hint", types::Int32Type(),
-                  false /* allow_unqualified */);
-
-  return allowed;
+namespace {
+TypeFactory* SharedTypeFactory() {
+  static absl::NoDestructor<TypeFactory> shared_tf;
+  return shared_tf.get();
 }
 
-namespace {
+const AllowedHintsAndOptions& GetAllowedHintsAndOptions() {
+  static const absl::NoDestructor<AllowedHintsAndOptions> kAllowed([]() {
+    TypeFactory* shared_tf = SharedTypeFactory();
+    const std::string kQualifier = "qual";
+    AllowedHintsAndOptions allowed(kQualifier);
+
+    const googlesql::Type* enum_type;
+    GOOGLESQL_CHECK_OK(shared_tf->MakeEnumType(googlesql_test::TestEnum_descriptor(),
+                                     &enum_type));
+
+    const googlesql::Type* extra_proto_type;
+    GOOGLESQL_CHECK_OK(shared_tf->MakeProtoType(googlesql_test::TestExtraPB::descriptor(),
+                                      &extra_proto_type));
+
+    const googlesql::Type* enum_array_type;
+    GOOGLESQL_CHECK_OK(shared_tf->MakeArrayType(enum_type, &enum_array_type));
+
+    const googlesql::Type* string_array_type;
+    GOOGLESQL_CHECK_OK(shared_tf->MakeArrayType(types::StringType(), &string_array_type));
+
+    const googlesql::Type* struct_type;
+    GOOGLESQL_CHECK_OK(shared_tf->MakeStructType(
+        {{"a", types::Int32Type()}, {"b", enum_type}}, &struct_type));
+
+    allowed.AddOption("int64_option", types::Int64Type());
+    allowed.AddOption("int32_option", types::Int32Type());
+    allowed.AddOption("string_option", types::StringType(),
+                      /*allow_alter_array=*/true);
+    allowed.AddOption("string_array_option", string_array_type);
+    allowed.AddOption("date_option", types::DateType());
+    allowed.AddOption("enum_option", enum_type);
+    allowed.AddOption("proto_option", extra_proto_type);
+    allowed.AddOption("struct_option", struct_type);
+    allowed.AddOption("enum_array_option", enum_array_type);
+    allowed.AddOption("untyped_option", nullptr);
+    allowed.AddOption("string_array_allow_alter_option", string_array_type,
+                      /*allow_alter_array=*/true);
+    allowed.AddOption("enum_array_allow_alter_option", enum_array_type,
+                      /*allow_alter_array=*/true);
+
+    allowed.AddHint(kQualifier, "int64_hint", types::Int64Type());
+    allowed.AddHint(kQualifier, "int32_hint", types::Int32Type());
+    allowed.AddHint(kQualifier, "string_hint", types::StringType());
+    allowed.AddHint(kQualifier, "string_array_hint", string_array_type);
+    allowed.AddHint(kQualifier, "date_hint", types::DateType());
+    allowed.AddHint(kQualifier, "enum_hint", enum_type);
+    allowed.AddHint(kQualifier, "proto_hint", extra_proto_type);
+    allowed.AddHint(kQualifier, "struct_hint", struct_type);
+    allowed.AddHint(kQualifier, "enum_array_hint", enum_array_type);
+    allowed.AddHint(kQualifier, "untyped_hint", nullptr);
+
+    allowed.AddHint("", "unqual_hint", types::Uint32Type());
+    allowed.AddHint(kQualifier, "qual_hint", types::Uint32Type());
+    allowed.AddHint(kQualifier, "must_qual_hint", types::Uint32Type(),
+                    false /* allow_unqualified */);
+
+    allowed.AddHint("other_qual", "int32_hint", types::Int32Type(),
+                    false /* allow_unqualified */);
+
+    return allowed;
+  }());
+  return *kAllowed;
+}
+
+const googlesql::Type* GetKitchenSinkProtoType() {
+  static const googlesql::Type* const kKitchenSinkProtoType = []() {
+    const googlesql::Type* proto_type = nullptr;
+    GOOGLESQL_CHECK_OK(SharedTypeFactory()->MakeProtoType(
+        googlesql_test::KitchenSinkPB::descriptor(), &proto_type));
+    return proto_type;
+  }();
+  return kKitchenSinkProtoType;
+}
+
 class StripParseLocationsVisitor : public ResolvedASTVisitor {
  public:
   absl::Status DefaultVisit(const ResolvedNode* node) override {
-    const_cast<ResolvedNode*>(node)->ClearParseLocationRange();
-    const_cast<ResolvedNode*>(node)->ClearOperatorKeywordLocationRange();
+    if (node->GetParseLocationRangeOrNULL() != nullptr) {
+      const_cast<ResolvedNode*>(node)->ClearParseLocationRange();
+      stripped_any_ = true;
+    }
+    if (node->GetOperatorKeywordLocationRangeOrNULL() != nullptr) {
+      const_cast<ResolvedNode*>(node)->ClearOperatorKeywordLocationRange();
+      stripped_any_ = true;
+    }
     return node->ChildrenAccept(this);
   }
+
+  bool stripped_any() const { return stripped_any_; }
+
+ private:
+  bool stripped_any_ = false;
+};
+
+// Strips all parse location ranges from `node` in place and returns true if
+// any location range was cleared.
+bool StripParseLocationsInPlace(ResolvedNode* node) {
+  StripParseLocationsVisitor strip_visitor;
+  GOOGLESQL_CHECK_OK(node->Accept(&strip_visitor));
+  return strip_visitor.stripped_any();
+}
+
+// Lightweight RAII saver for a single bool flag, avoiding absl::FlagSaver's
+// full global flag-registry scan when [set_flag=...] is not used.
+class ScopedBoolFlag {
+ public:
+  ScopedBoolFlag(absl::Flag<bool>* flag, bool new_value)
+      : flag_(flag),
+        old_value_(absl::GetFlag(*flag)),
+        changed_(old_value_ != new_value) {
+    if (changed_) {
+      absl::SetFlag(flag_, new_value);
+    }
+  }
+  ScopedBoolFlag(const ScopedBoolFlag&) = delete;
+  ScopedBoolFlag& operator=(const ScopedBoolFlag&) = delete;
+  ~ScopedBoolFlag() {
+    if (changed_) {
+      absl::SetFlag(flag_, old_value_);
+    }
+  }
+
+ private:
+  absl::Flag<bool>* flag_;
+  bool old_value_;
+  bool changed_;
 };
 }  // namespace
 
@@ -259,8 +326,7 @@ std::unique_ptr<ResolvedNode> StripParseLocations(const ResolvedNode* node) {
   absl::StatusOr<std::unique_ptr<ResolvedNode>> copy =
       deep_copy_visitor.ConsumeRootNode<ResolvedNode>();
   GOOGLESQL_CHECK_OK(copy.status());
-  StripParseLocationsVisitor strip_visitor;
-  GOOGLESQL_CHECK_OK(copy.value()->Accept(&strip_visitor));
+  StripParseLocationsInPlace(copy.value().get());
   return std::move(copy).value();
 }
 
@@ -545,15 +611,36 @@ class AnalyzerTestRunner {
     }
 
    private:
+    static LanguageOptions NormalizeLanguageOptionsForSampleCatalog(
+        const LanguageOptions& language) {
+      LanguageOptions normalized;
+      normalized.set_product_mode(language.product_mode());
+      normalized.SetEnabledLanguageFeatures(
+          language.GetEnabledLanguageFeatures());
+      normalized.SetSupportsAllStatementKinds();
+      normalized.EnableAllReservableKeywords();
+      return normalized;
+    }
+
     absl::StatusOr<Catalog*> GetSampleCatalog(
         const LanguageOptions& language,
         const std::vector<std::string>& suppressed_functions) const {
-      CacheKey key = {language, suppressed_functions};
+      const LanguageOptions::LanguageFeatureSet& enabled_features =
+          language.GetEnabledLanguageFeatures();
+      CacheKey key;
+      key.product_mode = language.product_mode();
+      key.enabled_features.assign(enabled_features.begin(),
+                                  enabled_features.end());
+      absl::c_sort(key.enabled_features);
+      key.suppressed_functions = suppressed_functions;
       auto it = sample_catalog_cache_.find(key);
       if (it != sample_catalog_cache_.end()) {
         return it->second->catalog();
       }
-      auto sample_catalog = std::make_unique<SampleCatalog>(language);
+      LanguageOptions normalized_language =
+          NormalizeLanguageOptionsForSampleCatalog(language);
+      auto sample_catalog =
+          std::make_unique<SampleCatalog>(normalized_language);
       for (absl::string_view fn_name : suppressed_functions) {
         sample_catalog->catalog()->RemoveFunctions(
             [fn_name](const Function* fn) {
@@ -565,30 +652,24 @@ class AnalyzerTestRunner {
       return output;
     }
 
+    // Keyed only on the options that SampleCatalog construction depends on, so
+    // varying unrelated LanguageOptions fields does not cause cache misses.
     struct CacheKey {
-      LanguageOptions options;
+      ProductMode product_mode = PRODUCT_INTERNAL;
+      std::vector<LanguageFeature> enabled_features;
       std::vector<std::string> suppressed_functions;
-      bool operator==(const CacheKey& rhs) const {
-        if (options != rhs.options ||
-            suppressed_functions.size() != rhs.suppressed_functions.size()) {
-          return false;
-        }
-        for (int i = 0; i < suppressed_functions.size(); ++i) {
-          if (suppressed_functions[i] != rhs.suppressed_functions[i]) {
-            return false;
-          }
-        }
-        return true;
-      }
+
+      bool operator==(const CacheKey& rhs) const = default;
       template <typename H>
       friend H AbslHashValue(H h, const CacheKey& key) {
-        return H::combine(std::move(h), key.options, key.suppressed_functions);
+        return H::combine(std::move(h), key.product_mode, key.enabled_features,
+                          key.suppressed_functions);
       }
     };
 
     mutable std::unique_ptr<SimpleCatalog> special_catalog_;
     mutable std::unique_ptr<SimpleCatalog> tpch_catalog_;
-    mutable absl::node_hash_map<CacheKey, std::unique_ptr<SampleCatalog>>
+    mutable absl::flat_hash_map<CacheKey, std::unique_ptr<SampleCatalog>>
         sample_catalog_cache_;
     absl::node_hash_map<std::string, PreparedDatabase> prepared_databases_map_;
   };
@@ -619,6 +700,30 @@ class AnalyzerTestRunner {
 
     auto type_factory_memory = std::make_unique<TypeFactory>();
     TypeFactory& type_factory = *type_factory_memory;
+
+    // Cache immutable sample query parameters and system variables once per
+    // process so we don't reconstruct dozens of Struct/Array/Proto/Enum/Vector
+    // types on every test case.
+    static const absl::NoDestructor<
+        std::vector<std::pair<std::string, const Type*>>>
+        kSampleQueryParameters([]() {
+          absl::StatusOr<std::vector<std::pair<std::string, const Type*>>>
+              params = GetQueryParameters(SharedTypeFactory());
+          GOOGLESQL_CHECK_OK(params.status());
+          return *std::move(params);
+        }());
+    static const absl::NoDestructor<
+        std::vector<std::pair<std::vector<std::string>, const Type*>>>
+        kSampleSystemVariables([]() {
+          AnalyzerOptions max_opts;
+          max_opts.mutable_language()
+              ->EnableMaximumLanguageFeaturesForDevelopment();
+          SetupSampleSystemVariables(SharedTypeFactory(), &max_opts);
+          return std::vector<std::pair<std::vector<std::string>, const Type*>>(
+              max_opts.system_variables().begin(),
+              max_opts.system_variables().end());
+        }());
+
     AnalyzerOptions options;
 
     options.set_log_impact_of_lateral_column_references(
@@ -647,9 +752,19 @@ class AnalyzerTestRunner {
 
     // Parse the language features first because other checks below may depend
     // on the features that are enabled for the test case.
-    GOOGLESQL_ASSERT_OK_AND_ASSIGN(LanguageOptions::LanguageFeatureSet features,
-                         GetRequiredLanguageFeatures(test_case_options_));
-    options.mutable_language()->SetEnabledLanguageFeatures(features);
+    const std::string& raw_language_features =
+        test_case_options_.GetString(kLanguageFeatures);
+    auto feature_it =
+        parsed_language_features_cache_.find(raw_language_features);
+    if (feature_it == parsed_language_features_cache_.end()) {
+      GOOGLESQL_ASSERT_OK_AND_ASSIGN(LanguageOptions::LanguageFeatureSet parsed_features,
+                           GetRequiredLanguageFeatures(test_case_options_));
+      feature_it =
+          parsed_language_features_cache_
+              .emplace(raw_language_features, std::move(parsed_features))
+              .first;
+    }
+    options.mutable_language()->SetEnabledLanguageFeatures(feature_it->second);
 
     // Enable all reservable keywords so that tests which make use of clauses
     // that require such keywords (e.g. QUALIFY) are able to parse.
@@ -688,14 +803,21 @@ class AnalyzerTestRunner {
     const std::string& rewrite_options_str =
         test_case_options_.GetString(kRewriteOptions);
     if (!rewrite_options_str.empty()) {
-      ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
-          rewrite_options_str, options.mutable_rewrite_options()))
-          << "Invalid rewrite_options: " << rewrite_options_str;
+      auto it = parsed_rewrite_options_cache_.find(rewrite_options_str);
+      if (it == parsed_rewrite_options_cache_.end()) {
+        RewriteOptions parsed;
+        ASSERT_TRUE(
+            google::protobuf::TextFormat::ParseFromString(rewrite_options_str, &parsed))
+            << "Invalid rewrite_options: " << rewrite_options_str;
+        it = parsed_rewrite_options_cache_
+                 .emplace(rewrite_options_str, std::move(parsed))
+                 .first;
+      }
+      *options.mutable_rewrite_options() = it->second;
     }
 
     if (test_case_options_.GetBool(kUseHintsAllowlist)) {
-      options.set_allowed_hints_and_options(
-          GetAllowedHintsAndOptions(&type_factory));
+      options.set_allowed_hints_and_options(GetAllowedHintsAndOptions());
     }
 
     if (test_case_options_.GetBool(kDisallowDuplicateOptions)) {
@@ -721,9 +843,7 @@ class AnalyzerTestRunner {
 
     if (options.parameter_mode() == PARAMETER_NAMED) {
       // Adding some fixed query parameters for testing purposes only.
-      GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto query_parameters,
-                           GetQueryParameters(&type_factory));
-      for (const auto& name_and_type : query_parameters) {
+      for (const auto& name_and_type : *kSampleQueryParameters) {
         if (name_and_type.second->IsSupportedType(options.language())) {
           GOOGLESQL_EXPECT_OK(options.AddQueryParameter(name_and_type.first,
                                               name_and_type.second));
@@ -766,18 +886,25 @@ class AnalyzerTestRunner {
              << "'";
     }
 
-    absl::FlagSaver saver;
+    // Only snapshot the global flag registry when [set_flag=...] is used.
+    // Any other flag modified below must use a scoped guard (such as
+    // ScopedBoolFlag) so it does not leak into subsequent test cases.
+    const std::string& flags = test_case_options_.GetString(kSetFlag);
+    std::optional<absl::FlagSaver> saver;
+    if (!flags.empty()) {
+      saver.emplace();
+    }
     // Column visibility validation is on by default in analyzer tests. These
     // flags provide the defaults for ValidatorOptions everywhere the analyzer
     // (and rewriters) validate the Resolved AST.
-    absl::SetFlag(&FLAGS_googlesql_validate_resolved_ast_column_visibility,
-                  test_case_options_.GetBool(kValidateColumnVisibility));
-    absl::SetFlag(
+    ScopedBoolFlag validate_col_vis_guard(
+        &FLAGS_googlesql_validate_resolved_ast_column_visibility,
+        test_case_options_.GetBool(kValidateColumnVisibility));
+    ScopedBoolFlag compare_col_vis_guard(
         &FLAGS_googlesql_validate_resolved_ast_compare_column_visibility,
         test_case_options_.GetBool(kValidateColumnVisibility) &&
             test_case_options_.GetBool(kCompareColumnVisibility));
-    if (const std::string flags = test_case_options_.GetString(kSetFlag);
-        !flags.empty()) {
+    if (!flags.empty()) {
       if (test_case_options_.GetBool(kRunInJava)) {
         FAIL()
             << "Tests with set_flag should also be marked with no_java, "
@@ -799,14 +926,12 @@ class AnalyzerTestRunner {
       }
     }
 
-    const googlesql::Type* proto_type;
-    GOOGLESQL_ASSERT_OK(type_factory.MakeProtoType(
-        googlesql_test::KitchenSinkPB::descriptor(), &proto_type));
+    const googlesql::Type* proto_type = GetKitchenSinkProtoType();
 
     if (mode != "measure_expression") {
       // Add some expression columns that can be used in AnalyzeStatement cases.
-      GOOGLESQL_EXPECT_OK(options.AddExpressionColumn("column_int32",
-                                            type_factory.get_int32()));
+      GOOGLESQL_EXPECT_OK(
+          options.AddExpressionColumn("column_int32", types::Int32Type()));
       GOOGLESQL_EXPECT_OK(options.AddExpressionColumn("column_KitchenSink", proto_type));
     }
 
@@ -815,8 +940,8 @@ class AnalyzerTestRunner {
         test_case_options_.GetString(kDdlPseudoColumnMode);
     if (ddl_pseudo_column_mode.empty() || ddl_pseudo_column_mode == "list") {
       options.SetDdlPseudoColumns(
-          {{"Pseudo_Column_int32", type_factory.get_int32()},
-           {"pseudo_column_timestamp", type_factory.get_timestamp()},
+          {{"Pseudo_Column_int32", types::Int32Type()},
+           {"pseudo_column_timestamp", types::TimestampType()},
            {"pseudo_column_KitchenSink", proto_type}});
     } else if (ddl_pseudo_column_mode == "callback") {
       options.SetDdlPseudoColumnsCallback(
@@ -985,11 +1110,11 @@ class AnalyzerTestRunner {
     options.set_preserve_unnecessary_cast(
         test_case_options_.GetBool(kPreserveUnnecessaryCast));
 
-    {
+    const std::string& additional_allowed_anonymization_options_string =
+        test_case_options_.GetString(kAdditionalAllowedAnonymizationOptions);
+    if (!additional_allowed_anonymization_options_string.empty()) {
       AllowedHintsAndOptions updated_hints_and_options =
           options.allowed_hints_and_options();
-      std::string additional_allowed_anonymization_options_string =
-          test_case_options_.GetString(kAdditionalAllowedAnonymizationOptions);
       for (const auto& option : absl::StrSplit(
                additional_allowed_anonymization_options_string, ',')) {
         if (option.empty()) continue;
@@ -1002,7 +1127,11 @@ class AnalyzerTestRunner {
         test_case_options_.GetBool(
             kReplaceTableNotFoundErrorWithTvfErrorIfApplicable));
 
-    SetupSampleSystemVariables(&type_factory, &options);
+    for (const auto& [name_path, var_type] : *kSampleSystemVariables) {
+      if (var_type->IsSupportedType(options.language())) {
+        GOOGLESQL_CHECK_OK(options.AddSystemVariable(name_path, var_type));
+      }
+    }
     auto catalog_holder = CreateCatalog(options);
 
     // If requested, add a PreparedExpressionConstantEvaluator to the analyzer
@@ -1016,6 +1145,14 @@ class AnalyzerTestRunner {
       options.set_constant_evaluator(constant_evaluator.get());
     }
 
+    if (test_case_options_.GetString(kPrepareDatabase).empty()) {
+      // Pre-initialize arenas once per test case so repeated analyses share one
+      // Arena/IdStringPool and avoid allocating fresh arenas per check. Skip
+      // when preparing a database so PreparedDatabase does not retain the
+      // shared arenas of transient sub-checks.
+      options.CreateDefaultArenasIfNotSet();
+    }
+
     if (test_case_options_.GetBool(kParseMultiple)) {
       TestMulti(test_case, options, mode, catalog_holder.catalog(),
                 &type_factory, test_result);
@@ -1026,6 +1163,27 @@ class AnalyzerTestRunner {
   }
 
  private:
+  // Cached SQLBuilder verification output from standard syntax mode, reused by
+  // pipe syntax mode when both produce identical SQL.
+  struct SqlBuilderCachedVerification {
+    bool valid = false;
+    std::string builder_sql;
+    std::string formatted_sql;
+    std::string diff_and_shape_suffix;
+  };
+
+  static absl::Status AnalyzeStatementWithOptionalAst(
+      absl::string_view sql, const ASTStatement* parsed_statement,
+      const AnalyzerOptions& options, Catalog* catalog,
+      TypeFactory* type_factory,
+      std::unique_ptr<const AnalyzerOutput>* output) {
+    if (parsed_statement != nullptr && options.AllArenasAreInitialized()) {
+      return AnalyzeStatementFromParserAST(*parsed_statement, options, sql,
+                                           catalog, type_factory, output);
+    }
+    return AnalyzeStatement(sql, options, catalog, type_factory, output);
+  }
+
   void TestOne(const std::string& test_case, const AnalyzerOptions& options,
                absl::string_view mode, Catalog* catalog,
                std::unique_ptr<TypeFactory> type_factory_memory,
@@ -1033,6 +1191,7 @@ class AnalyzerTestRunner {
     TypeFactory* type_factory = type_factory_memory.get();
     std::unique_ptr<const AnalyzerOutput> output;
     absl::Status status;
+    std::optional<std::string> cached_default_debug_string;
     if (mode == "statement") {
       status =
           AnalyzeStatement(test_case, options, catalog, type_factory, &output);
@@ -1040,9 +1199,18 @@ class AnalyzerTestRunner {
 
       if (status.ok()) {
         runtime_info_list_.push_back(output->runtime_info());
+        cached_default_debug_string =
+            output->resolved_statement()->DebugString();
+        GOOGLESQL_EXPECT_OK(output->resolved_statement()->CheckNoFieldsAccessed());
       }
 
-      // For AnalyzeStatementFromASTStatement()
+      // For AnalyzeStatementFromASTStatement(). `parsed_statement_for_reuse` is
+      // kept alive for the remainder of this block by either
+      // `analyze_from_ast_output` (on success) or `failed_stmt_parser_output`
+      // (on failure).
+      const ASTStatement* parsed_statement_for_reuse = nullptr;
+      std::unique_ptr<const AnalyzerOutput> analyze_from_ast_output;
+      std::unique_ptr<ParserOutput> failed_stmt_parser_output;
       if (!test_case_options_.GetBool(kUseSharedIdSequence)) {
         std::unique_ptr<ParserOutput> parser_output;
         ParserOptions parser_options = options.GetParserOptions();
@@ -1050,24 +1218,31 @@ class AnalyzerTestRunner {
         absl::Status parse_status =
             ParseStatement(test_case, parser_options, &parser_output);
         if (parse_status.ok()) {
-          std::unique_ptr<const AnalyzerOutput> analyze_from_ast_output;
+          const ASTStatement* candidate_parsed_statement =
+              parser_output->statement();
           const absl::Status analyze_from_ast_status =
               AnalyzeStatementFromParserOutputOwnedOnSuccess(
                   &parser_output, options, test_case, catalog, type_factory,
                   &analyze_from_ast_output);
           EXPECT_EQ(analyze_from_ast_status, status);
           if (analyze_from_ast_status.ok()) {
+            ASSERT_NE(analyze_from_ast_output, nullptr);
             GOOGLESQL_EXPECT_OK(analyze_from_ast_output->resolved_statement()
                           ->CheckNoFieldsAccessed());
             EXPECT_TRUE(output != nullptr);
             if (output != nullptr) {
               EXPECT_EQ(
                   analyze_from_ast_output->resolved_statement()->DebugString(),
-                  output->resolved_statement()->DebugString());
+                  cached_default_debug_string.has_value()
+                      ? *cached_default_debug_string
+                      : output->resolved_statement()->DebugString());
             }
-            EXPECT_EQ(nullptr, parser_output);
+            ASSERT_EQ(nullptr, parser_output);
+            parsed_statement_for_reuse = candidate_parsed_statement;
           } else {
-            EXPECT_NE(nullptr, parser_output);
+            ASSERT_NE(nullptr, parser_output);
+            parsed_statement_for_reuse = parser_output->statement();
+            failed_stmt_parser_output = std::move(parser_output);
           }
         }
       }
@@ -1076,7 +1251,8 @@ class AnalyzerTestRunner {
       // failing queries.
       EXPECT_EQ(status.ok(), output != nullptr);
       if (test_case_options_.GetBool(kTestExtractTableNames)) {
-        CheckExtractTableNames(test_case, options, output.get());
+        CheckExtractTableNames(test_case, options, output.get(),
+                               parsed_statement_for_reuse);
       }
 
       // Also test ListSelectColumnExpressionsFromFinalSelectClause on both
@@ -1086,7 +1262,8 @@ class AnalyzerTestRunner {
       }
       // Also run the query in strict mode and ensure we get a valid result.
       CheckStrictMode(test_case, options, status, output.get(), catalog,
-                      type_factory, test_result);
+                      type_factory, test_result, cached_default_debug_string,
+                      parsed_statement_for_reuse);
 
       // For successfully analyzed queries, check that replacing literals by
       // parameters produces an equivalent query. Do this only if we aren't
@@ -1101,19 +1278,25 @@ class AnalyzerTestRunner {
                test_case_options_.GetString(kParseLocationRecordType),
                ParseLocationRecordType_Name(PARSE_LOCATION_RECORD_NONE))) &&
           test_case_options_.GetBool(kEnableLiteralReplacement)) {
-        GOOGLESQL_EXPECT_OK(CheckLiteralReplacement(test_case, options, output.get()));
+        GOOGLESQL_EXPECT_OK(CheckLiteralReplacement(test_case, options, catalog,
+                                          output.get(),
+                                          parsed_statement_for_reuse));
       }
 
       if (status.ok()) {
         CheckSupportedStatementKind(test_case, output->resolved_statement(),
-                                    options);
+                                    options, catalog,
+                                    parsed_statement_for_reuse);
 
         // Deep copy the AST and verify that it copies correctly.
-        CheckDeepCopyAST(output.get());
+        std::unique_ptr<ResolvedNode> deep_copy_ast;
+        CheckDeepCopyAST(output.get(), *cached_default_debug_string,
+                         &deep_copy_ast);
 
         // Serialize and deserialize the AST and make sure it's the same.
         CheckSerializeDeserializeAST(options, catalog, type_factory, status,
-                                     *output);
+                                     *output, std::move(deep_copy_ast),
+                                     *cached_default_debug_string);
 
         // Check that Validator covers the full resolved AST.
         CheckValidatorCoverage(options, *output);
@@ -1564,6 +1747,7 @@ class AnalyzerTestRunner {
     debug_string_config.omit_pipe_input_scan_field =
         test_case_options_.GetBool(kDebugStringOmitPipeInputScanField);
 
+    std::string initial_node_debug_string;
     std::string test_result_string;
     if (status.ok()) {
       const ResolvedStatement* resolved_statement =
@@ -1580,7 +1764,10 @@ class AnalyzerTestRunner {
       }
 
       node->ClearFieldsAccessed();
-      test_result_string = node->DebugString(debug_string_config);
+      // Note: DebugString() is always computed, even when kShowResolvedAST is
+      // false, so we verify that DebugString() does not crash and does not
+      // accidentally mark fields as accessed.
+      initial_node_debug_string = node->DebugString(debug_string_config);
       GOOGLESQL_ASSERT_OK(node->CheckNoFieldsAccessed());
       if (test_case_options_.GetBool(kValidateColumnVisibility)) {
         // Rerun ColumnVisibilityChecker alone to check that it doesn't set any
@@ -1590,14 +1777,8 @@ class AnalyzerTestRunner {
         GOOGLESQL_EXPECT_OK(node->CheckNoFieldsAccessed())
             << "ColumnVisibilityChecker should not mark fields accessed";
       }
-      if (!test_case_options_.GetBool(kShowResolvedAST)) {
-        // Hide debug string from test result if not requested in test case
-        // options.
-        //
-        // Note: DebugString() is still computed, even if not requested, so we
-        // can verify that DebugString() does not crash and does not
-        // accidentally mark fields as accessed.
-        test_result_string.clear();
+      if (test_case_options_.GetBool(kShowResolvedAST)) {
+        test_result_string = initial_node_debug_string;
       }
       absl::StripTrailingAsciiWhitespace(&test_result_string);
 
@@ -1653,8 +1834,10 @@ class AnalyzerTestRunner {
 
     if (test_case_options_.GetBool(kShowExtractedTableNames)) {
       std::set<std::vector<std::string>> table_names;
-      const absl::Status extract_status =
-          ExtractTableNamesFromStatement(test_case, options, &table_names);
+      StringLiteralTableNamesSet string_literal_table_names;
+      const absl::Status extract_status = ExtractTableNamesFromStatement(
+          test_case, options, &table_names, /*tvf_names=*/nullptr,
+          &string_literal_table_names);
 
       std::string table_names_string = "Extracted table names:\n";
       if (!extract_status.ok()) {
@@ -1664,6 +1847,11 @@ class AnalyzerTestRunner {
         for (const std::vector<std::string>& path : table_names) {
           absl::StrAppend(&table_names_string, IdentifierPathToString(path),
                           "\n");
+        }
+        // STRING literal table references are shown as literals.
+        for (const std::string& table_literal : string_literal_table_names) {
+          absl::StrAppend(&table_names_string,
+                          ToSingleQuotedStringLiteral(table_literal), "\n");
         }
       }
 
@@ -1747,7 +1935,8 @@ class AnalyzerTestRunner {
         std::string ast_debug;
         std::string sqlbuilder_output;
         std::vector<std::string> rewrite_group_keys;
-        std::string key() {
+        std::unique_ptr<AnalyzerOutput> first_rewrite_output;
+        std::string key() const {
           return std::string(status.ok() ? ast_debug : status.message());
         }
       };
@@ -1759,8 +1948,7 @@ class AnalyzerTestRunner {
       // the templated SQL objects will have different ASTs.
       std::string pre_rewrite_result_string;
       if (output->resolved_statement() != nullptr) {
-        pre_rewrite_result_string =
-            output->resolved_statement()->DebugString(debug_string_config);
+        pre_rewrite_result_string = initial_node_debug_string;
         GOOGLESQL_ASSERT_OK(AddResultStringsForTemplatedSqlObjects(
             output->resolved_statement(), pre_rewrite_result_string));
       }
@@ -1782,8 +1970,10 @@ class AnalyzerTestRunner {
           GOOGLESQL_EXPECT_OK(rewrite_output->resolved_node()->CheckNoFieldsAccessed());
         }
 
-        if (outcome.status.ok() &&
-            rewrite_output->resolved_statement() != nullptr) {
+        const bool is_rewrite_stmt =
+            outcome.status.ok() &&
+            rewrite_output->resolved_statement() != nullptr;
+        if (is_rewrite_stmt) {
           outcome.ast_debug = rewrite_output->resolved_statement()->DebugString(
               debug_string_config);
           // Append strings for any resolved templated objects in 'output'.
@@ -1792,31 +1982,61 @@ class AnalyzerTestRunner {
           if (outcome.ast_debug == pre_rewrite_result_string) {
             continue;
           }
-          if (test_case_options_.GetBool(kRunSqlBuilder)) {
-            TestSqlBuilder(test_case, options, catalog, /*is_statement=*/true,
-                           rewrite_output.get(), &outcome.sqlbuilder_output);
-          }
         } else if (outcome.status.ok()) {
           ASSERT_NE(rewrite_output->resolved_expr(), nullptr);
           outcome.ast_debug =
               rewrite_output->resolved_expr()->DebugString(debug_string_config);
-          if (outcome.ast_debug ==
-              output->resolved_expr()->DebugString(debug_string_config)) {
+          if (outcome.ast_debug == initial_node_debug_string) {
             continue;
-          }
-          if (test_case_options_.GetBool(kRunSqlBuilder)) {
-            TestSqlBuilder(test_case, options, catalog, /*is_statement=*/false,
-                           rewrite_output.get(), &outcome.sqlbuilder_output);
           }
         }
         std::string outcome_key = outcome.key();
+        auto existing_it = rewrite_group_result_map.find(outcome_key);
+        const bool run_sql_builder = test_case_options_.GetBool(kRunSqlBuilder);
+        bool can_skip_duplicate_sql_builder = false;
+        if (outcome.status.ok() && run_sql_builder &&
+            existing_it != rewrite_group_result_map.end()) {
+          const AnalyzerOutput* prev_out =
+              rewrite_group_results[existing_it->second]
+                  .first_rewrite_output.get();
+          ASSERT_NE(prev_out, nullptr);
+          if (InternalAnalyzerOutputProperties::GetTargetSyntaxMap(
+                  rewrite_output->analyzer_output_properties())
+                  .empty() &&
+              InternalAnalyzerOutputProperties::GetTargetSyntaxMap(
+                  prev_out->analyzer_output_properties())
+                  .empty()) {
+            if (is_rewrite_stmt) {
+              ASSERT_NE(prev_out->resolved_statement(), nullptr);
+              can_skip_duplicate_sql_builder =
+                  CompareNode(prev_out->resolved_statement(),
+                              rewrite_output->resolved_statement());
+            } else {
+              ASSERT_NE(prev_out->resolved_expr(), nullptr);
+              can_skip_duplicate_sql_builder = CompareNode(
+                  prev_out->resolved_expr(), rewrite_output->resolved_expr());
+            }
+            if (!can_skip_duplicate_sql_builder) {
+              rewrite_output->resolved_node()->ClearFieldsAccessed();
+            }
+          }
+        }
+        if (outcome.status.ok() && run_sql_builder &&
+            !can_skip_duplicate_sql_builder) {
+          TestSqlBuilder(test_case, options, catalog, is_rewrite_stmt,
+                         rewrite_output.get(), &outcome.sqlbuilder_output);
+        }
         size_t outcome_index = 0;
-        if (rewrite_group_result_map.contains(outcome_key)) {
-          outcome_index = rewrite_group_result_map[outcome_key];
+        if (existing_it != rewrite_group_result_map.end()) {
+          outcome_index = existing_it->second;
         } else {
-          rewrite_group_results.push_back(outcome);
-          outcome_index = rewrite_group_results.size() - 1;
-          rewrite_group_result_map[outcome_key] = outcome_index;
+          if (outcome.status.ok() && run_sql_builder) {
+            outcome.first_rewrite_output = std::move(rewrite_output);
+          }
+          outcome_index = rewrite_group_results.size();
+          rewrite_group_results.push_back(std::move(outcome));
+          rewrite_group_result_map.emplace(std::move(outcome_key),
+                                           outcome_index);
         }
         rewrite_group_results[outcome_index].rewrite_group_keys.push_back(key);
       }
@@ -2033,27 +2253,38 @@ class AnalyzerTestRunner {
 
   void CheckExtractTableNames(absl::string_view test_case,
                               const AnalyzerOptions& options,
-                              const AnalyzerOutput* analyzer_output) {
+                              const AnalyzerOutput* analyzer_output,
+                              const ASTStatement* parsed_statement = nullptr) {
     {
       // For ExtractTableNamesFromStatement()
       std::set<std::vector<std::string>> extracted_table_names;
+      StringLiteralTableNamesSet extracted_string_literal_table_names;
       const absl::Status find_tables_status = ExtractTableNamesFromStatement(
-          test_case, options, &extracted_table_names);
+          test_case, options, &extracted_table_names, /*tvf_names=*/nullptr,
+          &extracted_string_literal_table_names);
       CheckExtractTableResult(find_tables_status, extracted_table_names,
+                              extracted_string_literal_table_names,
                               analyzer_output);
     }
     {
       // For ExtractTableNamesFromASTStatement()
       std::set<std::vector<std::string>> extracted_table_names;
+      StringLiteralTableNamesSet extracted_string_literal_table_names;
 
       std::unique_ptr<ParserOutput> parser_output;
-      if (ParseStatement(test_case, options.GetParserOptions(), &parser_output)
+      const ASTStatement* stmt = parsed_statement;
+      if (stmt == nullptr &&
+          ParseStatement(test_case, options.GetParserOptions(), &parser_output)
               .ok()) {
+        stmt = parser_output->statement();
+      }
+      if (stmt != nullptr) {
         const absl::Status find_tables_status =
-            ExtractTableNamesFromASTStatement(*parser_output->statement(),
-                                              options, test_case,
-                                              &extracted_table_names);
+            ExtractTableNamesFromASTStatement(
+                *stmt, options, test_case, &extracted_table_names,
+                /*tvf_names=*/nullptr, &extracted_string_literal_table_names);
         CheckExtractTableResult(find_tables_status, extracted_table_names,
+                                extracted_string_literal_table_names,
                                 analyzer_output);
       }
     }
@@ -2064,10 +2295,13 @@ class AnalyzerTestRunner {
       const ParseResumeLocation& location_for_analysis,
       const AnalyzerOutput* analyzer_output) {
     std::set<std::vector<std::string>> extracted_table_names;
+    StringLiteralTableNamesSet extracted_string_literal_table_names;
     bool at_end_of_input;
     const absl::Status find_tables_status = ExtractTableNamesFromNextStatement(
-        location, options, &extracted_table_names, &at_end_of_input);
+        location, options, &extracted_table_names, &at_end_of_input,
+        /*tvf_names=*/nullptr, &extracted_string_literal_table_names);
     CheckExtractTableResult(find_tables_status, extracted_table_names,
+                            extracted_string_literal_table_names,
                             analyzer_output);
     EXPECT_EQ(location->byte_position(), location_for_analysis.byte_position());
   }
@@ -2075,6 +2309,7 @@ class AnalyzerTestRunner {
   void CheckExtractTableResult(
       const absl::Status& find_tables_status,
       const std::set<std::vector<std::string>>& extracted_table_names,
+      const StringLiteralTableNamesSet& extracted_string_literal_table_names,
       const AnalyzerOutput* analyzer_output) {
     if (!find_tables_status.ok()) {
       // If ExtractTableNames failed, analysis should have failed too.
@@ -2090,36 +2325,77 @@ class AnalyzerTestRunner {
       return;
     }
 
-    std::set<std::vector<std::string>> actual_tables_scanned;
-    std::vector<const ResolvedNode*> nodes;
-    analyzer_output->resolved_statement()->GetDescendantsWithKinds(
-        {RESOLVED_TABLE_SCAN, RESOLVED_FOREIGN_KEY}, &nodes);
-    int table_scan_cnt_for_alter_table_stmt = 0;
-    for (const ResolvedNode* node : nodes) {
-      const Table* table;
-      if (node->Is<ResolvedTableScan>()) {
-        const ResolvedTableScan* table_scan = node->GetAs<ResolvedTableScan>();
-        table = table_scan->table();
-        // We don't extract the target table for ALTER TABLE statement, but
-        // it may contains a table scan on the target table when there's ADD
-        // COLUMN actions for generated columns.
-        if (analyzer_output->resolved_statement()
-                ->Is<ResolvedAlterTableStmt>()) {
-          table_scan_cnt_for_alter_table_stmt++;
-          continue;
+    class ScannedTablesCollector : public ResolvedASTVisitor {
+     public:
+      explicit ScannedTablesCollector(bool is_alter_table_stmt)
+          : is_alter_table_stmt_(is_alter_table_stmt) {}
+
+      absl::Status VisitResolvedTableScan(
+          const ResolvedTableScan* node) override {
+        if (!node->name_string().empty()) {
+          // A STRING literal table reference (FROM 'path'), which
+          // ExtractTableNames returns separately.
+          actual_string_literal_tables_scanned_.insert(node->name_string());
+          return DefaultVisit(node);
         }
-      } else {
-        const ResolvedForeignKey* foreign_key =
-            node->GetAs<ResolvedForeignKey>();
-        table = foreign_key->referenced_table();
+        // We don't extract the target table for ALTER TABLE statement, but it
+        // may contain a table scan on the target table when there are ADD
+        // COLUMN actions for generated columns.
+        if (is_alter_table_stmt_) {
+          ++table_scan_cnt_for_alter_table_stmt_;
+        } else {
+          AddTable(node->table());
+        }
+        // Traverse children (e.g., for_system_time_expr may contain subqueries
+        // scanning additional tables).
+        return DefaultVisit(node);
       }
 
-      // This splitting is not generally correct because table names could
-      // have dots, but it's good enough for the test schema we have.
-      const std::vector<std::string> table_path =
-          ToLower(absl::StrSplit(table->FullName(), '.'));
-      actual_tables_scanned.insert(table_path);
-    }
+      absl::Status VisitResolvedForeignKey(
+          const ResolvedForeignKey* node) override {
+        AddTable(node->referenced_table());
+        return DefaultVisit(node);
+      }
+
+      const std::set<std::vector<std::string>>& actual_tables_scanned() const {
+        return actual_tables_scanned_;
+      }
+
+      int table_scan_cnt_for_alter_table_stmt() const {
+        return table_scan_cnt_for_alter_table_stmt_;
+      }
+
+      const StringLiteralTableNamesSet& actual_string_literal_tables_scanned()
+          const {
+        return actual_string_literal_tables_scanned_;
+      }
+
+     private:
+      void AddTable(const Table* table) {
+        // This splitting is not generally correct because table names could
+        // have dots, but it's good enough for the test schema we have.
+        const std::vector<std::string> table_path =
+            ToLower(absl::StrSplit(table->FullName(), '.'));
+        actual_tables_scanned_.insert(table_path);
+      }
+
+      bool is_alter_table_stmt_;
+      std::set<std::vector<std::string>> actual_tables_scanned_;
+      // The literals of the STRING literal table references (FROM 'path') that
+      // were scanned.
+      StringLiteralTableNamesSet actual_string_literal_tables_scanned_;
+      int table_scan_cnt_for_alter_table_stmt_ = 0;
+    };
+
+    ScannedTablesCollector collector(
+        analyzer_output->resolved_statement()->Is<ResolvedAlterTableStmt>());
+    GOOGLESQL_EXPECT_OK(analyzer_output->resolved_statement()->Accept(&collector));
+    const std::set<std::vector<std::string>>& actual_tables_scanned =
+        collector.actual_tables_scanned();
+    const int table_scan_cnt_for_alter_table_stmt =
+        collector.table_scan_cnt_for_alter_table_stmt();
+    const StringLiteralTableNamesSet& actual_string_literal_tables_scanned =
+        collector.actual_string_literal_tables_scanned();
 
     // Templated SQL TVFs and UDFs can have tables referenced in their
     // SQL expressions, but only the SQL expression text appears in the
@@ -2136,6 +2412,7 @@ class AnalyzerTestRunner {
             ->signature()
             .IsTemplated()) {
       EXPECT_TRUE(actual_tables_scanned.empty());
+      EXPECT_TRUE(actual_string_literal_tables_scanned.empty());
       return;
     } else if (analyzer_output->resolved_statement()->node_kind() ==
                    RESOLVED_CREATE_FUNCTION_STMT &&
@@ -2144,12 +2421,18 @@ class AnalyzerTestRunner {
                    ->signature()
                    .IsTemplated()) {
       EXPECT_TRUE(actual_tables_scanned.empty());
+      EXPECT_TRUE(actual_string_literal_tables_scanned.empty());
       return;
     }
 
     // At most one target table scan on the target table when there's ADD
     // COLUMN actions for generated columns.
     EXPECT_LE(table_scan_cnt_for_alter_table_stmt, 1);
+
+    // Every STRING literal table reference that was scanned is extracted, and
+    // vice versa.
+    EXPECT_EQ(extracted_string_literal_table_names,
+              actual_string_literal_tables_scanned);
 
     std::set<std::vector<std::string>> extracted_table_names_lower;
     for (const std::vector<std::string>& path : extracted_table_names) {
@@ -2200,12 +2483,13 @@ class AnalyzerTestRunner {
     }
   }
 
-  void CheckStrictMode(absl::string_view test_case,
-                       const AnalyzerOptions& orig_options,
-                       const absl::Status& orig_status,
-                       const AnalyzerOutput* orig_output, Catalog* catalog,
-                       TypeFactory* type_factory,
-                       file_based_test_driver::RunTestCaseResult* test_result) {
+  void CheckStrictMode(
+      absl::string_view test_case, const AnalyzerOptions& orig_options,
+      const absl::Status& orig_status, const AnalyzerOutput* orig_output,
+      Catalog* catalog, TypeFactory* type_factory,
+      file_based_test_driver::RunTestCaseResult* test_result,
+      const std::optional<std::string>& cached_orig_debug_string,
+      const ASTStatement* parsed_statement = nullptr) {
     AnalyzerOptions strict_options = orig_options;
     strict_options.mutable_language()->set_name_resolution_mode(
         NAME_RESOLUTION_STRICT);
@@ -2213,17 +2497,25 @@ class AnalyzerTestRunner {
     strict_options.set_column_id_sequence_number(nullptr);
 
     std::unique_ptr<const AnalyzerOutput> strict_output;
-    const absl::Status strict_status = AnalyzeStatement(
-        test_case, strict_options, catalog, type_factory, &strict_output);
+    const absl::Status strict_status = AnalyzeStatementWithOptionalAst(
+        test_case, parsed_statement, strict_options, catalog, type_factory,
+        &strict_output);
     if (orig_status.ok() && strict_status.ok()) {
       // If column_id_sequence_number was set, we'll get different column_ids
       // in the new resolved tree, so skip the diff.
-      if (orig_options.column_id_sequence_number() == nullptr &&
-          orig_output->resolved_statement()->DebugString() !=
-              strict_output->resolved_statement()->DebugString()) {
-        test_result->AddTestOutput(AddFailure(
-            absl::StrCat("FAILURE: Strict mode resolved AST differs:\n",
-                         strict_output->resolved_statement()->DebugString())));
+      if (orig_options.column_id_sequence_number() == nullptr) {
+        const std::string strict_debug_string =
+            strict_output->resolved_statement()->DebugString();
+        const bool differs =
+            cached_orig_debug_string.has_value()
+                ? (*cached_orig_debug_string != strict_debug_string)
+                : (orig_output->resolved_statement()->DebugString() !=
+                   strict_debug_string);
+        if (differs) {
+          test_result->AddTestOutput(AddFailure(
+              absl::StrCat("FAILURE: Strict mode resolved AST differs:\n",
+                           strict_debug_string)));
+        }
       }
     } else if (orig_status != strict_status) {
       if (test_case_options_.GetBool(kShowStrictMode)) {
@@ -2238,11 +2530,9 @@ class AnalyzerTestRunner {
     }
   }
 
-  void CheckDeepCopyAST(const AnalyzerOutput* orig_output) {
-    // Get the debug string of the regular AST.
-    const std::string original_debug_string =
-        orig_output->resolved_statement()->DebugString();
-
+  void CheckDeepCopyAST(const AnalyzerOutput* orig_output,
+                        absl::string_view original_debug_string,
+                        std::unique_ptr<ResolvedNode>* out_deep_copy) {
     // Create deep copy visitor.
     ResolvedASTDeepCopyVisitor visitor;
     // Accept the visitor on the resolved query.
@@ -2259,31 +2549,80 @@ class AnalyzerTestRunner {
 
     // Verify that the debug string matches.
     EXPECT_EQ(original_debug_string, deep_copy_ast->DebugString());
+    ASSERT_NE(out_deep_copy, nullptr);
+    *out_deep_copy = std::move(deep_copy_ast);
   }
 
-  void CheckSerializeDeserializeAST(const AnalyzerOptions& options_in,
-                                    Catalog* catalog, TypeFactory* type_factory,
-                                    const absl::Status& orig_status,
-                                    const AnalyzerOutput& orig_output) {
+  void CheckSerializeDeserializeAST(
+      const AnalyzerOptions& options_in, Catalog* catalog,
+      TypeFactory* type_factory, const absl::Status& orig_status,
+      const AnalyzerOutput& orig_output,
+      std::unique_ptr<ResolvedNode> deep_copy_ast,
+      absl::string_view original_unstripped_debug_string) {
     if (!orig_status.ok() || !test_case_options_.GetBool(kRunDeserializer)) {
       return;
     }
-    AnalyzerOptions options = options_in;
-    options.CreateDefaultArenasIfNotSet();
+    std::unique_ptr<IdStringPool> local_id_string_pool;
+    IdStringPool* id_string_pool = options_in.id_string_pool().get();
+    // Can be null when kPrepareDatabase skips pre-initializing shared arenas.
+    if (id_string_pool == nullptr) {
+      local_id_string_pool = std::make_unique<IdStringPool>();
+      id_string_pool = local_id_string_pool.get();
+    }
 
     // Parse locations are not preserved across serialization, so strip them
-    // when generating expected output.
-    std::unique_ptr<ResolvedNode> stripped =
-        StripParseLocations(orig_output.resolved_statement());
+    // when generating expected output. Reuse the already-created deep copy
+    // from CheckDeepCopyAST.
+    ASSERT_NE(deep_copy_ast, nullptr);
+    std::string stripped_debug_string;
+    absl::string_view original_debug_string;
+    if (StripParseLocationsInPlace(deep_copy_ast.get())) {
+      stripped_debug_string = deep_copy_ast->DebugString();
+      original_debug_string = stripped_debug_string;
+    } else {
+      original_debug_string = original_unstripped_debug_string;
+    }
 
-    std::string original_debug_string = stripped->DebugString();
+    // Reuse the immutable DescriptorPool::generated_pool() entry at index 0
+    // across test cases to avoid deep-copying large compiled-in FileDescriptors
+    // (e.g. kitchen_sink.proto) on every query, while discarding any custom
+    // pool entries at the end of each case. PopulateDistinctFileDescriptorSets
+    // assigns indices sequentially as `map.size() - 1`, so keeping
+    // generated_pool at index 0 ensures custom pools receive indices 1, 2, ...
+    const google::protobuf::DescriptorPool* const generated_pool =
+        google::protobuf::DescriptorPool::generated_pool();
+    if (serialize_fds_map_.empty()) {
+      auto entry = std::make_unique<Type::FileDescriptorEntry>();
+      entry->descriptor_set_index = 0;
+      serialize_fds_map_.emplace(generated_pool, std::move(entry));
+    }
+    struct CustomPoolCleanup {
+      FileDescriptorSetMap& map;
+      const google::protobuf::DescriptorPool* gen_pool;
+      ~CustomPoolCleanup() {
+        for (auto it = map.begin(); it != map.end();) {
+          if (it->first != gen_pool) {
+            it = map.erase(it);
+          } else {
+            ++it;
+          }
+        }
+      }
+    } fds_cleanup{serialize_fds_map_, generated_pool};
 
-    AnyResolvedStatementProto proto;
-    FileDescriptorSetMap map;
-    GOOGLESQL_ASSERT_OK(orig_output.resolved_statement()->SaveTo(&map, &proto));
+    google::protobuf::Arena proto_arena;
+    AnyResolvedStatementProto* proto =
+        google::protobuf::Arena::Create<AnyResolvedStatementProto>(&proto_arena);
+    GOOGLESQL_ASSERT_OK(
+        orig_output.resolved_statement()->SaveTo(&serialize_fds_map_, proto));
 
-    std::vector<const google::protobuf::DescriptorPool*> pools;
-    for (const auto& elem : map) pools.push_back(elem.first);
+    std::vector<const google::protobuf::DescriptorPool*> pools(serialize_fds_map_.size(),
+                                                     nullptr);
+    for (const auto& elem : serialize_fds_map_) {
+      ASSERT_GE(elem.second->descriptor_set_index, 0);
+      ASSERT_LT(elem.second->descriptor_set_index, pools.size());
+      pools[elem.second->descriptor_set_index] = elem.first;
+    }
 
     // If there are owned functions (e.g., proxies for function-typed UDF
     // parameters), we need to make them available to the deserializer so that
@@ -2312,11 +2651,10 @@ class AnalyzerTestRunner {
     }
 
     ResolvedNode::RestoreParams restore_params(pools, restoration_catalog,
-                                               type_factory,
-                                               options.id_string_pool().get());
+                                               type_factory, id_string_pool);
 
-    auto restored = ResolvedStatement::RestoreFrom(proto, restore_params);
-    GOOGLESQL_ASSERT_OK(restored.status()) << "error restoring: " << proto.DebugString();
+    auto restored = ResolvedStatement::RestoreFrom(*proto, restore_params);
+    GOOGLESQL_ASSERT_OK(restored.status()) << "error restoring: " << proto->DebugString();
     EXPECT_EQ(original_debug_string, restored.value()->DebugString());
   }
 
@@ -3431,9 +3769,10 @@ class AnalyzerTestRunner {
     }
   }
 
-  void CheckSupportedStatementKind(absl::string_view sql,
-                                   const ResolvedStatement* stmt,
-                                   AnalyzerOptions options) {
+  void CheckSupportedStatementKind(
+      absl::string_view sql, const ResolvedStatement* stmt,
+      AnalyzerOptions options, Catalog* catalog,
+      const ASTStatement* parsed_statement = nullptr) {
     // We want `stmt`'s kind to be the only supported statement kind.
     options.mutable_language()->SetSupportedStatementKinds({});
 
@@ -3480,17 +3819,15 @@ class AnalyzerTestRunner {
     TypeFactory factory;
     std::unique_ptr<const AnalyzerOutput> output;
 
-    auto catalog_holder = CreateCatalog(options);
-
     // Analyzer should work when the statement kind is supported.
-    GOOGLESQL_EXPECT_OK(AnalyzeStatement(sql, options, catalog_holder.catalog(), &factory,
-                               &output));
+    GOOGLESQL_EXPECT_OK(AnalyzeStatementWithOptionalAst(sql, parsed_statement, options,
+                                              catalog, &factory, &output));
 
     // Analyzer should fail when the statement kind is not supported.
     options.mutable_language()->SetSupportedStatementKinds(
         {RESOLVED_EXPLAIN_STMT});
-    EXPECT_FALSE(AnalyzeStatement(sql, options, catalog_holder.catalog(),
-                                  &factory, &output)
+    EXPECT_FALSE(AnalyzeStatementWithOptionalAst(sql, parsed_statement, options,
+                                                 catalog, &factory, &output)
                      .ok());
   }
 
@@ -3501,7 +3838,8 @@ class AnalyzerTestRunner {
   // parse_locations.test.
   absl::Status CheckLiteralReplacement(
       absl::string_view sql, const AnalyzerOptions& original_options,
-      const AnalyzerOutput* original_analyzer_output) {
+      Catalog* catalog, const AnalyzerOutput* original_analyzer_output,
+      const ASTStatement* parsed_statement = nullptr) {
     // Do not attempt literal replacement, since query parameters are disallowed
     // in all of below cases.
     if (original_analyzer_output->resolved_statement()->node_kind() ==
@@ -3539,42 +3877,59 @@ class AnalyzerTestRunner {
 
     TypeFactory type_factory;
     std::unique_ptr<const AnalyzerOutput> analyzer_output;
-    auto catalog_holder = CreateCatalog(options);
-    GOOGLESQL_RET_CHECK_OK(AnalyzeStatement(sql, options, catalog_holder.catalog(),
-                                  &type_factory, &analyzer_output));
-
-    std::string dbg_info = absl::StrCat(
-        "\n[QUERY WITH LITERALS]:\n", sql, "\n Initial resolved AST:\n",
-        analyzer_output->resolved_statement()->DebugString());
+    GOOGLESQL_RET_CHECK_OK(AnalyzeStatementWithOptionalAst(sql, parsed_statement, options,
+                                                 catalog, &type_factory,
+                                                 &analyzer_output));
 
     std::string new_sql;
+    bool has_replaced_sql = false;
+    auto make_dbg_info = [&](const AnalyzerOutput* new_output = nullptr) {
+      std::string info = absl::StrCat(
+          "\n[QUERY WITH LITERALS]:\n", sql, "\n Initial resolved AST:\n",
+          analyzer_output->resolved_statement()->DebugString());
+      if (has_replaced_sql) {
+        absl::StrAppend(&info, "\n[REPLACED LITERALS]:\n", new_sql);
+      }
+      if (new_output != nullptr) {
+        absl::StrAppend(&info, "\n New resolved AST:\n",
+                        new_output->resolved_statement()->DebugString());
+      }
+      return info;
+    };
+
     LiteralReplacementMap literal_map;
     GeneratedParameterMap generated_parameters;
     absl::Status status = ReplaceLiteralsByParameters(
         sql, literal_replacement_options_, options,
         analyzer_output->resolved_statement(), &literal_map,
         &generated_parameters, &new_sql);
-    GOOGLESQL_EXPECT_OK(status) << dbg_info;
+    GOOGLESQL_EXPECT_OK(status) << make_dbg_info();
     GOOGLESQL_RETURN_IF_ERROR(status);
 
-    absl::StrAppend(&dbg_info, "\n[REPLACED LITERALS]:\n", new_sql);
+    has_replaced_sql = true;
+
+    // If no literals were replaced and the SQL text is unchanged, re-analyzing
+    // `new_sql` with identical `options` and running
+    // ReplaceLiteralsByParameters a second time would repeat the exact same
+    // work on identical inputs.
+    if (literal_map.empty() && generated_parameters.empty() && new_sql == sql) {
+      return absl::OkStatus();
+    }
 
     TypeFactory new_type_factory;
+    std::unique_ptr<const AnalyzerOutput> new_analyzer_output;
 
     // Make sure that re-analyzing the statement produces the same output types.
-    std::unique_ptr<const AnalyzerOutput> new_analyzer_output;
     AnalyzerOptions new_options = options;
     for (const auto& pair : generated_parameters) {
       const std::string& parameter_name = pair.first;
       const Type* parameter_type = pair.second.type();
       GOOGLESQL_RET_CHECK_OK(
           new_options.AddQueryParameter(parameter_name, parameter_type))
-          << dbg_info;
+          << make_dbg_info();
     }
-    auto new_catalog_holder = CreateCatalog(new_options);
-    status =
-        AnalyzeStatement(new_sql, new_options, new_catalog_holder.catalog(),
-                         &new_type_factory, &new_analyzer_output);
+    status = AnalyzeStatement(new_sql, new_options, catalog, &new_type_factory,
+                              &new_analyzer_output);
     // analyzer_function_test.cc has a test that introduces a test function
     // NULL_OF_TYPE that only accepts literals, no parameters. Conversion to
     // parameters will fail for that function. We could introduce an extra
@@ -3620,10 +3975,8 @@ class AnalyzerTestRunner {
                           "the group-by expression list")) {
       return absl::OkStatus();
     }
-    GOOGLESQL_EXPECT_OK(status) << dbg_info;
+    GOOGLESQL_EXPECT_OK(status) << make_dbg_info(new_analyzer_output.get());
     GOOGLESQL_RETURN_IF_ERROR(status);
-    absl::StrAppend(&dbg_info, "\n New resolved AST:\n",
-                    new_analyzer_output->resolved_statement()->DebugString());
 
     // Check the return types of old and new output.
     if (analyzer_output->resolved_statement()->node_kind() ==
@@ -3634,7 +3987,8 @@ class AnalyzerTestRunner {
       const auto& new_columns = new_analyzer_output->resolved_statement()
                                     ->GetAs<ResolvedQueryStmt>()
                                     ->output_column_list();
-      EXPECT_EQ(columns.size(), new_columns.size()) << dbg_info;
+      EXPECT_EQ(columns.size(), new_columns.size())
+          << make_dbg_info(new_analyzer_output.get());
       for (int i = 0; i < std::min(columns.size(), new_columns.size()); i++) {
         EXPECT_EQ(columns[i]->column().type()->DebugString(),
                   new_columns[i]->column().type()->DebugString())
@@ -3642,7 +3996,7 @@ class AnalyzerTestRunner {
             << "]: " << columns[i]->column().type()->DebugString()
             << "\nnew_columns[" << i
             << "]: " << new_columns[i]->column().type()->DebugString() << "\n"
-            << dbg_info;
+            << make_dbg_info(new_analyzer_output.get());
       }
     }
     // Replacing literals by parameters again should not change the output nor
@@ -3654,11 +4008,13 @@ class AnalyzerTestRunner {
         new_sql, literal_replacement_options_, new_options,
         new_analyzer_output->resolved_statement(), &new_literal_map,
         &new_generated_parameters, &new_new_sql);
-    GOOGLESQL_EXPECT_OK(status) << dbg_info;
+    GOOGLESQL_EXPECT_OK(status) << make_dbg_info(new_analyzer_output.get());
     GOOGLESQL_RETURN_IF_ERROR(status);
-    EXPECT_EQ(new_sql, new_new_sql) << dbg_info;
-    EXPECT_EQ(new_literal_map.size(), 0) << dbg_info;
-    EXPECT_EQ(new_generated_parameters.size(), 0) << dbg_info;
+    EXPECT_EQ(new_sql, new_new_sql) << make_dbg_info(new_analyzer_output.get());
+    EXPECT_EQ(new_literal_map.size(), 0)
+        << make_dbg_info(new_analyzer_output.get());
+    EXPECT_EQ(new_generated_parameters.size(), 0)
+        << make_dbg_info(new_analyzer_output.get());
     return absl::OkStatus();
   }
 
@@ -3682,14 +4038,17 @@ class AnalyzerTestRunner {
           kSqlBuilderTargetSyntaxModeStandard, false, orig_options, catalog,
           is_statement, analyzer_output, result_string);
     } else if (target_syntax_mode == kSqlBuilderTargetSyntaxModeBoth) {
+      SqlBuilderCachedVerification standard_result;
       TestSqlBuilderForTargetSyntaxMode(
           test_case, SQLBuilder::TargetSyntaxMode::kStandard,
           kSqlBuilderTargetSyntaxModeStandard, true, orig_options, catalog,
-          is_statement, analyzer_output, result_string);
+          is_statement, analyzer_output, result_string,
+          /*cached_standard_result=*/nullptr, &standard_result);
       TestSqlBuilderForTargetSyntaxMode(
           test_case, SQLBuilder::TargetSyntaxMode::kPipe,
           kSqlBuilderTargetSyntaxModePipe, true, orig_options, catalog,
-          is_statement, analyzer_output, result_string);
+          is_statement, analyzer_output, result_string,
+          /*cached_standard_result=*/&standard_result, /*out_result=*/nullptr);
     } else {
       FAIL() << "Unrecognized value for " << kSqlBuilderTargetSyntaxMode
              << ": '" << target_syntax_mode << "'";
@@ -3721,7 +4080,9 @@ class AnalyzerTestRunner {
       SQLBuilder::TargetSyntaxMode target_syntax_mode,
       absl::string_view target_syntax_mode_name, bool show_target_syntax_mode,
       const AnalyzerOptions& orig_options, Catalog* catalog, bool is_statement,
-      const AnalyzerOutput* analyzer_output, std::string* result_string) {
+      const AnalyzerOutput* analyzer_output, std::string* result_string,
+      const SqlBuilderCachedVerification* cached_standard_result = nullptr,
+      SqlBuilderCachedVerification* out_result = nullptr) {
     const ResolvedNode* ast;
     if (is_statement) {
       ast = analyzer_output->resolved_statement();
@@ -3795,31 +4156,62 @@ class AnalyzerTestRunner {
       FAIL() << *result_string;
     }
 
-    std::string formatted_sql;
-    if (is_statement) {
-      const absl::Status status = FormatSql(builder_sql, &formatted_sql);
-      if (!status.ok()) {
-        GOOGLESQL_VLOG(1) << "FormatSql error: " << FormatError(status);
+    // If kPipe SQLBuilder produced the exact same SQL string as kStandard,
+    // reuse the verified FormatSql, re-analysis, and tree/shape comparison
+    // results from kStandard. Enabling FEATURE_PIPES is purely additive syntax
+    // (never reserves keywords or alters parsing/resolution/builtins of a
+    // non-pipe query that already succeeded without FEATURE_PIPES).
+    if (cached_standard_result != nullptr && cached_standard_result->valid &&
+        builder_sql == cached_standard_result->builder_sql) {
+      if (test_case_options_.GetBool(kShowSqlBuilderOutput)) {
+        if (show_target_syntax_mode) {
+          absl::StrAppend(result_string, "[SQLBUILDER_TARGET_SYNTAX_MODE ",
+                          target_syntax_mode_name, "]\n");
+        }
+        absl::StrAppend(result_string, "[SQLBUILDER_OUTPUT]\n",
+                        cached_standard_result->formatted_sql, "\n\n");
       }
-    } else {
-      formatted_sql = builder_sql;
+      absl::StrAppend(result_string,
+                      cached_standard_result->diff_and_shape_suffix);
+      return;
     }
 
+    std::string formatted_sql;
+    bool has_formatted_sql = false;
+    auto ensure_formatted_sql = [&]() -> const std::string& {
+      if (!has_formatted_sql) {
+        has_formatted_sql = true;
+        if (is_statement) {
+          const absl::Status status = FormatSql(builder_sql, &formatted_sql);
+          if (!status.ok()) {
+            GOOGLESQL_VLOG(1) << "FormatSql error: " << FormatError(status);
+          }
+        } else {
+          formatted_sql = builder_sql;
+        }
+      }
+      return formatted_sql;
+    };
+
     // Enable Pipes syntax in reanalyzer if the target syntax mode is kPipe.
-    if (builder_options.target_syntax_mode ==
-        QueryExpression::TargetSyntaxMode::kPipe) {
+    // Reuse `catalog` rather than calling CreateCatalog(options): neither
+    // FEATURE_WITH_ON_SUBQUERY nor FEATURE_PIPES changes SampleCatalog, and
+    // rebuilding would miss the catalog cache on [language_features=NONE]
+    // tests.
+    if (target_syntax_mode == QueryExpression::TargetSyntaxMode::kPipe) {
       options.mutable_language()->EnableLanguageFeature(FEATURE_PIPES);
     }
     TypeFactory type_factory;
-    auto catalog_holder = CreateCatalog(options);
 
     std::unique_ptr<const AnalyzerOutput> sqlbuilder_output;
     absl::Status re_analyze_status =
-        is_statement
-            ? AnalyzeStatement(builder_sql, options, catalog_holder.catalog(),
-                               &type_factory, &sqlbuilder_output)
-            : AnalyzeExpression(builder_sql, options, catalog_holder.catalog(),
-                                &type_factory, &sqlbuilder_output);
+        is_statement ? AnalyzeStatement(builder_sql, options, catalog,
+                                        &type_factory, &sqlbuilder_output)
+                     : AnalyzeExpression(builder_sql, options, catalog,
+                                         &type_factory, &sqlbuilder_output);
+    if (GOOGLESQL_VLOG_IS_ON(1)) {
+      ensure_formatted_sql();
+    }
     bool sqlbuilder_tree_matches_original_tree = false;
     // Re-analyzing the query should never fail.
     if (!re_analyze_status.ok()) {
@@ -3833,7 +4225,7 @@ class AnalyzerTestRunner {
       RE2::GlobalReplace(&status_string, *kHeaderRegex, "~~~ \\1 ~~~");
       *result_string = absl::StrCat(
           "ERROR while analyzing SQLBuilder output: ", status_string,
-          "\n[SQLBUILDER SQL]\n", formatted_sql);
+          "\n[SQLBUILDER SQL]\n", ensure_formatted_sql());
 
       FAIL() << *result_string;
     }
@@ -3849,8 +4241,8 @@ class AnalyzerTestRunner {
         absl::StrAppend(result_string, "[SQLBUILDER_TARGET_SYNTAX_MODE ",
                         target_syntax_mode_name, "]\n");
       }
-      absl::StrAppend(result_string, "[SQLBUILDER_OUTPUT]\n", formatted_sql,
-                      "\n\n");
+      absl::StrAppend(result_string, "[SQLBUILDER_OUTPUT]\n",
+                      ensure_formatted_sql(), "\n\n");
     }
 
     // Skip printing analysis of the SQLBuilder output if positional parameters
@@ -3858,9 +4250,15 @@ class AnalyzerTestRunner {
     if (options.parameter_mode() == PARAMETER_POSITIONAL &&
         builder_options.positional_parameter_mode ==
             SQLBuilder::SQLBuilderOptions::kNamed) {
+      if (out_result != nullptr) {
+        out_result->valid = true;
+        out_result->builder_sql = std::move(builder_sql);
+        out_result->formatted_sql = std::move(formatted_sql);
+      }
       return;
     }
 
+    const size_t suffix_start = result_string->size();
     if (!sqlbuilder_tree_matches_original_tree &&
         test_case_options_.GetBool(kShowSqlBuilderResolvedASTDiff)) {
       absl::StrAppend(
@@ -3881,8 +4279,8 @@ class AnalyzerTestRunner {
                                      sqlbuilder_output->resolved_expr());
     if (!shape_matches) {
       if (!test_case_options_.GetBool(kShowSqlBuilderOutput)) {
-        absl::StrAppend(result_string, "[SQLBUILDER_OUTPUT]\n", formatted_sql,
-                        "\n\n");
+        absl::StrAppend(result_string, "[SQLBUILDER_OUTPUT]\n",
+                        ensure_formatted_sql(), "\n\n");
       }
       absl::StrAppend(result_string, "[SQLBUILDER_RESOLVED_AST_SHAPE]\n",
                       "* Resolved tree of SQLBuilder output does not have the "
@@ -3890,6 +4288,12 @@ class AnalyzerTestRunner {
                       "\n[SQLBUILDER_RESOLVED_AST]\n",
                       sqlbuilder_output->resolved_statement()->DebugString(),
                       "\n");
+    }
+    if (out_result != nullptr) {
+      out_result->valid = true;
+      out_result->builder_sql = std::move(builder_sql);
+      out_result->formatted_sql = std::move(formatted_sql);
+      out_result->diff_and_shape_suffix = result_string->substr(suffix_start);
     }
   }
 
@@ -3902,6 +4306,11 @@ class AnalyzerTestRunner {
   LiteralReplacementOptions literal_replacement_options_;
   CatalogFactory catalog_factory_;
   std::string prev_prepare_database_name_;
+  absl::flat_hash_map<std::string, RewriteOptions>
+      parsed_rewrite_options_cache_;
+  absl::flat_hash_map<std::string, LanguageOptions::LanguageFeatureSet>
+      parsed_language_features_cache_;
+  FileDescriptorSetMap serialize_fds_map_;
 };
 
 void ValidateRuntimeInfo(const AnalyzerRuntimeInfo& info) {

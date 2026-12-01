@@ -290,14 +290,17 @@ cc_test(
     deps = [
         ":format_max_output_width",
         ":string_format",
-        "//googlesql/base",
+        "//googlesql/base:check",
         "//googlesql/base:map_util",
         "//googlesql/base:status",
         "//googlesql/base/testing:googlesql_gtest_main",
         "//googlesql/base/testing:status_matchers",
         "//googlesql/compliance:functions_testlib",
         "//googlesql/public:civil_time",
+        "//googlesql/public:json_value",
         "//googlesql/public:language_options",
+        "//googlesql/public:numeric_value",
+        "//googlesql/public:uuid_value",
         "//googlesql/public:value",
         "//googlesql/public/types",
         "//googlesql/testdata:test_schema_cc_proto",
@@ -307,10 +310,12 @@ cc_test(
         "@com_google_absl//absl/cleanup",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/functional:bind_front",
+        "@com_google_absl//absl/log",
         "@com_google_absl//absl/random",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/types:span",
     ],
 )
@@ -702,12 +707,12 @@ cc_library(
     deps = [
         ":normalize_mode_cc_proto",
         ":util",
-        "//googlesql/base",
         "//googlesql/base:check",
         "//googlesql/base:map_util",
         "//googlesql/base:status",
         "//googlesql/base:stl_util",
-        "//googlesql/base:strings",
+        "//googlesql/base:strings",  # keep: copybara inserts strings/numbers.h for OSS.
+        "//googlesql/common:string_search",
         "//googlesql/common:utf_util",
         "//googlesql/public:strings",
         "@com_google_absl//absl/algorithm:container",
@@ -781,10 +786,10 @@ cc_test(
     deps = [
         ":normalize_mode_cc_proto",
         ":string",
-        "//googlesql/base",
         "//googlesql/base:check",
         "//googlesql/base/testing:googlesql_gtest_main",
         "//googlesql/base/testing:status_matchers",
+        "//googlesql/common:string_search",
         "//googlesql/compliance:functions_testlib",
         "//googlesql/public:type",
         "//googlesql/public:type_cc_proto",
@@ -1011,6 +1016,22 @@ cc_proto_library(
 java_proto_library(
     name = "array_zip_mode_java_proto",
     deps = [":array_zip_mode_proto"],
+)
+
+proto_library(
+    name = "array_sort_enums_proto",
+    srcs = ["array_sort_enums.proto"],
+    deps = ["//googlesql/public:type_proto"],
+)
+
+cc_proto_library(
+    name = "array_sort_enums_cc_proto",
+    deps = [":array_sort_enums_proto"],
+)
+
+java_proto_library(
+    name = "array_sort_enums_java_proto",
+    deps = [":array_sort_enums_proto"],
 )
 
 proto_library(

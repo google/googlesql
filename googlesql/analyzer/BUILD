@@ -88,6 +88,7 @@ cc_test(
         "//googlesql/base/testing:googlesql_gtest_main",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/types:span",
     ],
 )
 
@@ -210,6 +211,44 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "graph_cross_entity_context",
+    srcs = ["graph_cross_entity_context.cc"],
+    hdrs = ["graph_cross_entity_context.h"],
+    deps = [
+        "//googlesql/base:map_util",
+        "//googlesql/base:ret_check",
+        "//googlesql/base:status",
+        "//googlesql/public:catalog",
+        "//googlesql/public:simple_catalog",
+        "//googlesql/public/types",
+        "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/memory",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+cc_test(
+    name = "graph_cross_entity_context_test",
+    size = "small",
+    srcs = ["graph_cross_entity_context_test.cc"],
+    deps = [
+        ":graph_cross_entity_context",
+        "//googlesql/base/testing:googlesql_gtest_main",
+        "//googlesql/base/testing:status_matchers",
+        "//googlesql/public:catalog",
+        "//googlesql/public/types",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
 cc_test(
     name = "json_comparison_analyzer_test",
     srcs = ["json_comparison_analyzer_test.cc"],
@@ -301,6 +340,7 @@ cc_library(
         "//googlesql/common:measure_utils",
         "//googlesql/common:reflection_cc_proto",
         "//googlesql/common:reflection_helper",
+        "//googlesql/common:sql_function_utils",
         "//googlesql/common:status_payload_utils",
         "//googlesql/common:thread_stack",
         "//googlesql/common:type_and_argument_kind_visitor",
@@ -645,6 +685,7 @@ cc_test(
         "//googlesql/public:language_options",
         "//googlesql/public:literal_remover",
         "//googlesql/public:options_cc_proto",
+        "//googlesql/public:parse_location",
         "//googlesql/public:parse_resume_location",
         "//googlesql/public:rewriter_interface",
         "//googlesql/public:simple_catalog",
@@ -916,6 +957,7 @@ cc_library(
         "//googlesql/public:error_helpers",
         "//googlesql/public:evaluator",
         "//googlesql/public:function",
+        "//googlesql/public:id_string",
         "//googlesql/public:language_options",
         "//googlesql/public:literal_remover",
         "//googlesql/public:measure_expression",
@@ -954,6 +996,7 @@ cc_library(
         "//googlesql/testdata:special_catalog",
         "//googlesql/testdata:test_schema_cc_proto",
         "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/base:no_destructor",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/container:node_hash_map",
@@ -962,6 +1005,7 @@ cc_library(
         "@com_google_absl//absl/flags:reflection",
         "@com_google_absl//absl/functional:bind_front",
         "@com_google_absl//absl/log",
+        "@com_google_absl//absl/log:vlog_is_on",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
@@ -1010,12 +1054,11 @@ cc_library(
         "//googlesql/base:ret_check",
         "//googlesql/base:status",
         "//googlesql/common:errors",
+        "//googlesql/common:sql_function_utils",
         "//googlesql/parser:parse_tree",
         "//googlesql/public:analyzer_options",
         "//googlesql/public:function_headers",
         "//googlesql/public:options_cc_proto",
-        "//googlesql/public:sql_function",
-        "//googlesql/public:templated_sql_function",
         "//googlesql/public/annotation:collation",
         "//googlesql/public/annotation:is_versioned",
         "//googlesql/public/annotation:vector_dims",

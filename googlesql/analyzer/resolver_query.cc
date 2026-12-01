@@ -4744,6 +4744,12 @@ absl::Status Resolver::ResolveQueryExpression(
       // standalone query expression (not as a TVF argument, which resolves via
       // `ResolveTVFArg`).
       const ASTTableClause* table_clause = query_expr->GetAs<ASTTableClause>();
+      // TODO: Implement Versioned AT in TABLE clauses.
+      if (table_clause->versioned_table_path() != nullptr) {
+        return MakeSqlErrorAt(
+                   table_clause->versioned_table_path()->at_version_clause())
+               << "AT versioning clause in TABLE clause is not supported";
+      }
       if (table_clause->table_subquery() != nullptr ||
           table_clause->partition_by() != nullptr ||
           table_clause->order_by() != nullptr) {
@@ -5253,7 +5259,7 @@ absl::Status Resolver::ResolveSelectAfterFrom(
     query_resolution_info->SetHasAggregation(has_aggregation);
   }
 
-  if (resolving_gql_dml_with_insert_ &&
+  if (resolving_gql_dml_with_insert_ && query_resolution_info->IsGqlReturn() &&
       (select->group_by() != nullptr ||
        query_resolution_info->HasGroupByOrAggregation())) {
     return MakeSqlErrorAt(select)
@@ -7317,9 +7323,11 @@ absl::Status Resolver::ResolveSelectColumnFirstPass(
 
   switch (ast_select_expr->node_kind()) {
     case AST_UNPACK_EXPRESSION: {
+      // Resolve against the FROM clause scope, not `current_name_scope`, so
+      // that lateral aliases of earlier SELECT list items are not visible to
+      // `**`.
       return ResolveUnpackExpressionInSelectList(
-          ast_select_column, from_clause_name_list, current_name_scope.get(),
-          query_resolution_info);
+          ast_select_column, from_scan_scope, query_resolution_info);
     }
     case AST_STAR:
     case AST_STAR_WITH_MODIFIERS:
@@ -13183,25 +13191,21 @@ absl::Status Resolver::ResolveInClauseInPivotClause(
 
     if (CollationAnnotation::ExistsIn(
             resolved_in_expr->type_annotation_map())) {
-      GOOGLESQL_RETURN_IF_ERROR(AddDeprecationWarning(
-          ast_pivot_value->value(),
-          DeprecationWarning::PIVOT_VALUE_HAS_COLLATION,
-          "PIVOT IN list item has collation which will be ignored"));
+      return MakeSqlErrorAt(ast_pivot_value->value())
+             << "Collation "
+             << resolved_in_expr->type_annotation_map()->DebugString(
+                    CollationAnnotation::GetId())
+             << " in PIVOT IN clause is not supported";
     }
 
     if (!AnnotationMap::IsNullOrEmpty(
             resolved_in_expr->type_annotation_map())) {
-      std::unique_ptr<AnnotationMap> clone =
+      std::unique_ptr<AnnotationMap> annotations_to_block =
           resolved_in_expr->type_annotation_map()->Clone();
-      // Remove collation to check if there are any other annotations.
-      clone->UnsetAnnotationRecursively<CollationAnnotation>();
 
-      if (!clone->Empty()) {
-        GOOGLESQL_RETURN_IF_ERROR(AddDeprecationWarning(
-            ast_pivot_value->value(),
-            DeprecationWarning::PIVOT_VALUE_HAS_OTHER_ANNOTATIONS,
-            "PIVOT IN list item has annotations other than collation or "
-            "timestamp precision which will be ignored"));
+      if (!annotations_to_block->Empty()) {
+        return MakeSqlErrorAt(ast_pivot_value->value())
+               << "Annotations in PIVOT IN clause are not supported";
       }
     }
 
@@ -15223,6 +15227,39 @@ static bool ShouldResolveSuffixAsArrayScan(
          suffix->num_names() <= path_expr->num_names();
 }
 
+// Validates that the version type in `for_version_clause` is supported, and
+// returns the version property name (e.g. "SYSTEM_TIME", "TIMESTAMP", or
+// "VERSION").
+static absl::StatusOr<absl::string_view> ValidateForVersionClause(
+    const ASTForVersionClause* for_version_clause,
+    const LanguageOptions& language) {
+  GOOGLESQL_RET_CHECK(for_version_clause != nullptr);
+  absl::string_view property;
+  bool is_supported = false;
+  switch (for_version_clause->version_type()) {
+    // TODO: Implement TIMESTAMP and VERSION property support.
+    case ASTForVersionClause::TIMESTAMP:
+      property = "TIMESTAMP";
+      break;
+    case ASTForVersionClause::VERSION:
+      property = "VERSION";
+      break;
+    case ASTForVersionClause::SYSTEM_TIME:
+      property = "SYSTEM_TIME";
+      is_supported =
+          language.LanguageFeatureEnabled(FEATURE_FOR_SYSTEM_TIME_AS_OF);
+      break;
+    case ASTForVersionClause::VERSION_TYPE_UNSPECIFIED:
+      GOOGLESQL_RET_CHECK_FAIL() << "Unexpected version_type: "
+                       << for_version_clause->version_type();
+  }
+  if (!is_supported) {
+    return MakeSqlErrorAt(for_version_clause)
+           << "FOR " << property << " AS OF is not supported";
+  }
+  return property;
+}
+
 // This is a self-contained table expression.  It can be an UNNEST, but
 // only as a leaf - not one that has to wrap another scan and flatten it.
 absl::Status Resolver::ResolveTablePathExpression(
@@ -15231,15 +15268,23 @@ absl::Status Resolver::ResolveTablePathExpression(
     std::shared_ptr<const NameList>* output_name_list) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
 
+  // TODO: Implement Versioned AT on tables.
+  if (table_ref->at_version_clause() != nullptr) {
+    return MakeSqlErrorAt(table_ref->at_version_clause())
+           << "AT versioning clause on tables is not supported";
+  }
+
   const ASTForVersionClause* for_version_clause =
       table_ref->for_version_clause();
-  if (for_version_clause != nullptr &&
-      !language().LanguageFeatureEnabled(FEATURE_FOR_SYSTEM_TIME_AS_OF)) {
-    return MakeSqlErrorAt(for_version_clause)
-           << "FOR SYSTEM_TIME AS OF is not supported";
+  absl::string_view for_version_property;
+  if (for_version_clause != nullptr) {
+    GOOGLESQL_ASSIGN_OR_RETURN(for_version_property,
+                     ValidateForVersionClause(for_version_clause, language()));
   }
 
   const ASTStringLiteral* string_literal = table_ref->string_literal();
+  // ResolveStringLiteralAsTableScan checks this too, but checking it here
+  // reports it ahead of the array scan and WITH OFFSET errors below.
   if (string_literal != nullptr &&
       !language().LanguageFeatureEnabled(
           FEATURE_STRING_LITERAL_TABLE_REFERENCES)) {
@@ -15252,7 +15297,8 @@ absl::Status Resolver::ResolveTablePathExpression(
   if (resolve_as_array_scan) {
     if (for_version_clause != nullptr) {
       return MakeSqlErrorAt(for_version_clause)
-             << "FOR SYSTEM_TIME AS OF is not allowed with array scans";
+             << "FOR " << for_version_property
+             << " AS OF is not allowed with array scans";
     }
     if (!table_ref->postfix_operators().empty()) {
       const auto* first_op = table_ref->postfix_operators(0);
@@ -15308,8 +15354,8 @@ absl::Status Resolver::ResolveTablePathExpression(
     // Catalog::FindTableFromString, never as a WITH entry or a TVF argument.
     std::unique_ptr<const ResolvedTableScan> table_scan;
     GOOGLESQL_RETURN_IF_ERROR(ResolveStringLiteralAsTableScan(
-        string_literal, table_ref->alias(), table_ref->hint(),
-        for_version_clause, &table_scan, &name_list));
+        string_literal, table_ref->alias(), /*derive_implicit_alias=*/true,
+        table_ref->hint(), for_version_clause, &table_scan, &name_list));
     this_scan = std::move(table_scan);
   } else if (named_subquery_map_.contains(path_expr->ToIdStringVector())) {
     if (for_version_clause != nullptr) {
@@ -16205,12 +16251,12 @@ absl::Status Resolver::ResolveJoinRhs(
                << "Array scan is not allowed with FULL JOIN: " << error_label;
       }
       if (table_ref->for_version_clause() != nullptr) {
-        if (!language().LanguageFeatureEnabled(FEATURE_FOR_SYSTEM_TIME_AS_OF)) {
-          return MakeSqlErrorAt(table_ref->for_version_clause())
-                 << "FOR SYSTEM_TIME AS OF is not supported";
-        }
+        GOOGLESQL_ASSIGN_OR_RETURN(absl::string_view version_property,
+                         ValidateForVersionClause(
+                             table_ref->for_version_clause(), language()));
         return MakeSqlErrorAt(table_ref->for_version_clause())
-               << "FOR SYSTEM_TIME AS OF is not allowed with array scan";
+               << "FOR " << version_property
+               << " AS OF is not allowed with array scan";
       }
     }
     // For backward compatibility, we decided not to update the error message of
@@ -16317,13 +16363,12 @@ absl::Status Resolver::ResolveJoinRhs(
                  << error_label;
       }
       if (table_ref->for_version_clause() != nullptr) {
-        if (!language().LanguageFeatureEnabled(FEATURE_FOR_SYSTEM_TIME_AS_OF)) {
-          return MakeSqlErrorAt(table_ref->for_version_clause())
-                 << "FOR SYSTEM_TIME AS OF is not supported";
-        }
+        GOOGLESQL_ASSIGN_OR_RETURN(absl::string_view version_property,
+                         ValidateForVersionClause(
+                             table_ref->for_version_clause(), language()));
         return MakeSqlErrorAt(table_ref->for_version_clause())
-               << "FOR SYSTEM_TIME AS OF is not allowed with correlated array "
-                  "reference";
+               << "FOR " << version_property
+               << " AS OF is not allowed with correlated array reference";
       }
 
       std::optional<PathExpressionSpan> path_expr =
@@ -18355,6 +18400,12 @@ absl::StatusOr<bool> Resolver::ResolveTVFArg(
         const auto* candidate_table_clause =
             expr_subquery->query()->query_expr()->GetAs<ASTTableClause>();
         if (candidate_table_clause->table_subquery() != nullptr ||
+            candidate_table_clause->versioned_table_path() != nullptr ||
+            // Like the forms above, a STRING literal is resolved as a TABLE
+            // clause argument even without
+            // FEATURE_TABLE_ARGUMENT_PARTITION_AND_ORDER, as positional
+            // tvf(TABLE 'path') is.
+            candidate_table_clause->string_literal() != nullptr ||
             candidate_table_clause->partition_by() != nullptr ||
             candidate_table_clause->order_by() != nullptr ||
             language().LanguageFeatureEnabled(
@@ -19167,6 +19218,16 @@ absl::Status Resolver::ResolveTableClause(
     bool resolve_argument_first, const std::string& read_as_row_type_error_kind,
     std::unique_ptr<const ResolvedScan>* output_scan,
     std::shared_ptr<const NameList>* output_name_list) {
+  // No caller sets `read_as_row_type_error_kind` for a TABLE clause yet. One
+  // that does must remove this check, add the parameter to
+  // ResolveStringLiteralAsTableScan, and add a test.
+  GOOGLESQL_RET_CHECK(read_as_row_type_error_kind.empty());
+  // TODO: Implement Versioned AT in TABLE clauses.
+  if (ast_table_clause->versioned_table_path() != nullptr) {
+    return MakeSqlErrorAt(
+               ast_table_clause->versioned_table_path()->at_version_clause())
+           << "AT versioning clause in TABLE clause is not supported";
+  }
   if ((ast_table_clause->table_subquery() != nullptr ||
        ast_table_clause->partition_by() != nullptr ||
        ast_table_clause->order_by() != nullptr) &&
@@ -19191,6 +19252,18 @@ absl::Status Resolver::ResolveTableClause(
     GOOGLESQL_RETURN_IF_ERROR(ResolveTVF(ast_table_clause->tvf(), external_scope,
                                /*pipe_input_arg=*/nullptr, output_scan,
                                output_name_list));
+  } else if (const ASTStringLiteral* string_literal =
+                 ast_table_clause->string_literal();
+             string_literal != nullptr) {
+    // TABLE 'path' is resolved like SELECT * FROM 'path', only through
+    // Catalog::FindTableFromString, but it never has a range variable, so the
+    // scan is anonymous. See (broken link).
+    std::unique_ptr<const ResolvedTableScan> table_scan;
+    GOOGLESQL_RETURN_IF_ERROR(ResolveStringLiteralAsTableScan(
+        string_literal, /*explicit_alias=*/nullptr,
+        /*derive_implicit_alias=*/false, /*hints=*/nullptr,
+        /*for_version_clause=*/nullptr, &table_scan, output_name_list));
+    *output_scan = std::move(table_scan);
   } else {
     // Table name can be a WITH clause entry, a table-valued argument if
     // resolving inside a function, or a table from the <catalog_>.
@@ -19412,6 +19485,13 @@ absl::Status Resolver::ResolveArrayScan(
   // There might not be a lhs_scan, but the unique_ptr should be non-NULL.
   GOOGLESQL_RET_CHECK(resolved_input_scan != nullptr);
   GOOGLESQL_RET_CHECK_EQ(*resolved_input_scan == nullptr, name_list_input == nullptr);
+
+  // TODO: Reject AT with array scans at the call sites once
+  // Versioned AT is implemented.
+  if (table_ref->at_version_clause() != nullptr) {
+    return MakeSqlErrorAt(table_ref->at_version_clause())
+           << "AT versioning clause on tables is not supported";
+  }
 
   for (const auto* op : table_ref->postfix_operators()) {
     if (language().LanguageFeatureEnabled(
@@ -20568,7 +20648,7 @@ absl::Status Resolver::ResolvePathExpressionAsTableScan(
 
 absl::Status Resolver::ResolveStringLiteralAsTableScan(
     const ASTStringLiteral* /*absl_nonnull*/ literal,
-    const ASTAlias* /*absl_nullable*/ explicit_alias,
+    const ASTAlias* /*absl_nullable*/ explicit_alias, bool derive_implicit_alias,
     const ASTHint* /*absl_nullable*/ hints,
     const ASTForVersionClause* /*absl_nullable*/ for_version_clause,
     std::unique_ptr<const ResolvedTableScan>* /*absl_nonnull*/ output,
@@ -20576,8 +20656,11 @@ absl::Status Resolver::ResolveStringLiteralAsTableScan(
   GOOGLESQL_RET_CHECK(literal != nullptr);
   GOOGLESQL_RET_CHECK(output != nullptr);
   GOOGLESQL_RET_CHECK(output_name_list != nullptr);
-  GOOGLESQL_RET_CHECK(language().LanguageFeatureEnabled(
-      FEATURE_STRING_LITERAL_TABLE_REFERENCES));
+  if (!language().LanguageFeatureEnabled(
+          FEATURE_STRING_LITERAL_TABLE_REFERENCES)) {
+    return MakeSqlErrorAt(literal)
+           << "String literal table references are not supported";
+  }
 
   if (analyzing_partition_by_clause_name_ != nullptr) {
     return MakeSqlErrorAt(literal) << analyzing_partition_by_clause_name_
@@ -20613,16 +20696,19 @@ absl::Status Resolver::ResolveStringLiteralAsTableScan(
     alias = explicit_alias->GetAsIdString();
     alias_location = explicit_alias;
   } else {
-    // Derive the range variable from the path, e.g. `events` for
-    // '/cns/cell/logs/events@100.tfrecords'. If there's no single name
-    // (e.g. 'a.csv,b.csv'), the scan is anonymous: it gets an internal alias
-    // and no range variable, so only unqualified column names work.
+    // If `derive_implicit_alias`, derive the range variable from the path,
+    // e.g. `events` for '/cns/cell/logs/events@100.tfrecords'. Otherwise
+    // (TABLE 'path'), or if there's no single name (e.g. 'a.csv,b.csv'), the
+    // scan is anonymous: it gets an internal alias and no range variable, so
+    // only unqualified column names work.
     // TODO: b/584541414 - Pseudo-columns of an anonymous scan are dropped by
     // `|> AS` on a value table (UpdateNameListForTableAlias) and aren't passed
     // through passthrough TVFs without FEATURE_TVF_PSEUDO_COLUMNS
     // (NameList::GetColumnsForPassthrough), as for unaliased TVF outputs.
     const std::string implicit_alias =
-        DeriveImplicitAliasForStringLiteralTable(table_literal);
+        derive_implicit_alias
+            ? DeriveImplicitAliasForStringLiteralTable(table_literal)
+            : "";
     if (implicit_alias.empty()) {
       alias = AllocateSubqueryName();
       add_range_variable = false;
@@ -20656,10 +20742,8 @@ absl::Status Resolver::ResolveStringLiteralAsTableScan(
 absl::Status Resolver::ResolveForSystemTimeExpr(
     const ASTForVersionClause* for_version_clause,
     std::unique_ptr<const ResolvedExpr>* resolved) {
-  if (!language().LanguageFeatureEnabled(FEATURE_FOR_SYSTEM_TIME_AS_OF)) {
-    return MakeSqlErrorAt(for_version_clause)
-           << "FOR SYSTEM_TIME AS OF is not supported";
-  }
+  GOOGLESQL_RETURN_IF_ERROR(
+      ValidateForVersionClause(for_version_clause, language()).status());
   // Resolve against an empty NameScope, because column references don't
   // make sense in this clause (it needs to be constant).
   GOOGLESQL_RETURN_IF_ERROR(ResolveScalarExpr(for_version_clause->expression(),
@@ -21080,6 +21164,15 @@ absl::StatusOr<ResolvedColumn> Resolver::LookupUnpackColumn(
 
   NameTarget target;
   GOOGLESQL_ASSIGN_OR_RETURN(bool name_found, scope->LookupName(column_name, &target));
+  // Aliases of earlier SELECT list items are added to the SELECT list scope as
+  // column targets without a ResolvedColumn, to support lateral references
+  // (see AddSelectColumnAliasToScopeForLateralReferences). `**` expands
+  // columns of the FROM clause only, as `*` does, so such an alias is not
+  // visible to it; this matters for `**` nested in a SELECT list expression,
+  // e.g. in a window PARTITION BY, which is resolved in that scope.
+  if (name_found && target.IsColumn() && !target.column().IsInitialized()) {
+    name_found = false;
+  }
   if (!name_found) {
     return MakeSqlErrorAt(ast_location)
            << "Name " << column_name << " not found in the current scope";
@@ -21095,9 +21188,7 @@ absl::StatusOr<ResolvedColumn> Resolver::LookupUnpackColumn(
 }
 
 absl::Status Resolver::ResolveUnpackExpressionInSelectList(
-    const ASTSelectColumn* ast_select_column,
-    const std::shared_ptr<const NameList>& from_clause_name_list,
-    const NameScope* from_scan_scope,
+    const ASTSelectColumn* ast_select_column, const NameScope* from_scan_scope,
     QueryResolutionInfo* query_resolution_info) {
   const ASTExpression* ast_expression = ast_select_column->expression();
   if (!language().LanguageFeatureEnabled(FEATURE_COLUMN_LIST_SPEC)) {
@@ -21105,7 +21196,6 @@ absl::Status Resolver::ResolveUnpackExpressionInSelectList(
            << "Unpack expression (**) is not supported";
   }
 
-  GOOGLESQL_RET_CHECK(from_clause_name_list != nullptr);
   if (ast_select_column->alias() != nullptr) {
     return MakeSqlErrorAt(ast_select_column->alias())
            << "** expression cannot be aliased";
@@ -21115,9 +21205,12 @@ absl::Status Resolver::ResolveUnpackExpressionInSelectList(
   const ASTUnpackExpression* unpack_expression =
       ast_expression->GetAsOrDie<ASTUnpackExpression>();
 
-  if (from_clause_name_list->num_columns() == 0) {
+  // Like `SELECT *`, `**` expands columns of the FROM clause, so it needs one.
+  // Unlike `*`, it is allowed in every select form that has an input, such as
+  // pipe EXTEND and AGGREGATE.
+  if (query_resolution_info->select_form() == SelectForm::kNoFrom) {
     return MakeSqlErrorAt(unpack_expression)
-           << "No columns found in the FROM clause to resolve **";
+           << "Unpack expression (**) must have a FROM clause";
   }
 
   ExprResolutionInfo expr_resolution_info(

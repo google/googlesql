@@ -960,7 +960,7 @@ absl::Status InitializeExecuteQueryConfig(ExecuteQueryConfig& config) {
 
   config.set_constant_evaluator(
       std::make_unique<PreparedExpressionConstantEvaluator>(
-          config.evaluator_options()));
+          config.evaluator_options(), config.analyzer_options().language()));
 
   return absl::OkStatus();
 }

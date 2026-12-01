@@ -536,20 +536,26 @@ class RegisteredCatalogState : public GenericState {
       return table;
     }
 
+    // Temporarily set DEFAULT ColumnListMode to allow using normal Table APIs.
+    const Table::ColumnListMode column_list_mode = table->GetColumnListMode();
+    table->set_column_list_mode(Table::ColumnListMode::DEFAULT);
+
     const TableData& table_data = table_content->table_data();
 
     std::vector<std::vector<Value>> content;
     for (const auto& row : table_data.row()) {
       std::vector<Value> googlesql_row;
       for (int i = 0; i < row.cell_size(); i++) {
-        GOOGLESQL_ASSIGN_OR_RETURN(
-            auto googlesql_value,
-            Value::Deserialize(row.cell(i), table->GetColumn(i)->GetType()));
+        const Column* column = table->GetColumn(i);
+        GOOGLESQL_RET_CHECK_NE(column, nullptr);
+        GOOGLESQL_ASSIGN_OR_RETURN(auto googlesql_value,
+                         Value::Deserialize(row.cell(i), column->GetType()));
         googlesql_row.push_back(googlesql_value);
       }
       content.push_back(std::move(googlesql_row));
     }
     table->SetContents(std::move(content));
+    table->set_column_list_mode(column_list_mode);
 
     return table;
   }

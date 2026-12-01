@@ -29,9 +29,9 @@
 #include "googlesql/resolved_ast/resolved_ast_builder.h"
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "absl/status/status.h"
+#include "googlesql/base/status_macros.h"
 #include "absl/status/statusor.h"
 #include "googlesql/base/ret_check.h"
-#include "googlesql/base/status_macros.h"
 
 namespace googlesql {
 
@@ -44,7 +44,7 @@ ResolvedASTRewriteVisitor::DefaultVisit(
   # actually need one
   #}
  # set default_visit_ns = namespace(found=false)
- # for field in (node.fields + node.inherited_fields)
+ # for field in node.rewrite_visit_fields
   {# TODO: Handle enums and other similar things? #}
   # if (field.is_node_ptr or field.is_node_vector or field.is_visitable_scalar) and default_visit_ns.found == false
    {# The first time we actually need a builder, create one. #}
@@ -55,9 +55,15 @@ ResolvedASTRewriteVisitor::DefaultVisit(
   if (builder.{{field.name}}() != nullptr) {
     {{field.member_type}} tmp =
         builder.release_{{field.name}}();
+    # if field.enters_correlation_scope
+    absl::StatusOr<{{field.member_type}}> result = VisitCorrelationChild(
+        {{'builder.' + field.enters_correlation_scope_condition + '()' if field.enters_correlation_scope_condition else 'true'}},
+        std::move(tmp), builder);
+    # else
     absl::StatusOr<{{field.member_type}}> result =
         Dispatch<{{field.member_type}}::element_type>(
             std::move(tmp));
+    # endif
     if (!result.ok()) {
       return std::move(result).status();
     }

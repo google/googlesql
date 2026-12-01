@@ -30,8 +30,22 @@ message SimpleAnonymizationInfoProto {
   repeated string userid_column_name = 1;
 }
 
-// Next ID: 12
+// Next ID: 13
 message SimpleTableProto {
+  // Mirrors C++ googlesql::Table::ColumnListMode.
+  enum ColumnListMode {
+    // TODO: The UNSPECIFIED value is included as a best practice
+    // ((broken link)), but until all code is updated to
+    // provide a value explicitly, it must be assumed that UNSPECIFIED means
+    // DEFAULT. A future cleanup could ensure that all SimpleTableProtos are
+    // constructed with this field explicitly set, after which UNSPECIFIED could
+    // become an error.
+    COLUMN_LIST_MODE_UNSPECIFIED = 0;
+    COLUMN_LIST_MODE_DEFAULT = 1;
+    COLUMN_LIST_MODE_LAZY = 2;
+    COLUMN_LIST_MODE_FIND_ONLY = 3;
+  }
+
   optional string name = 1;
   optional int64 serialization_id = 2;
   optional bool is_value_table = 3;
@@ -51,6 +65,7 @@ message SimpleTableProto {
   // in an anonymization context, and not contain private data.
   optional SimpleAnonymizationInfoProto anonymization_info = 8;
   optional string full_name = 10;
+  optional ColumnListMode column_list_mode = 12;
 }
 
 message ExpressionAttributeProto {

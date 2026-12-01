@@ -45,10 +45,10 @@ QueryStmt
       +-ProjectScan
         +-column_list=[$groupby.normal_col_1#4, $aggregate.$agg1#3{Collation:"und:ci"}]
         +-expr_list=
-        | +-$agg1#3 := ColumnRef(type=STRING, column=$aggregate.constituent_aggregate_1#6)
+        | +-$agg1#3 := ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.constituent_aggregate_1#6{Collation:"und:ci"})
         +-input_scan=
           +-AggregateScan
-            +-column_list=[$groupby.normal_col_1#4, $aggregate.constituent_aggregate_1#6]
+            +-column_list=[$groupby.normal_col_1#4, $aggregate.constituent_aggregate_1#6{Collation:"und:ci"}]
             +-input_scan=
             | +-ProjectScan
             |   +-column_list=[tvf_returning_annotated_measure_row_type.normal_col_1#1, tvf_returning_annotated_measure_row_type.row_type_col#2, $aggregate.agg_arg#5]
@@ -164,10 +164,10 @@ QueryStmt
       +-ProjectScan
         +-column_list=[$aggregate.$agg1#4{Collation:"und:ci"}]
         +-expr_list=
-        | +-$agg1#4 := ColumnRef(type=STRING, column=$aggregate.constituent_aggregate_1#5)
+        | +-$agg1#4 := ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.constituent_aggregate_1#5{Collation:"und:ci"})
         +-input_scan=
           +-AggregateScan
-            +-column_list=[$aggregate.constituent_aggregate_1#5]
+            +-column_list=[$aggregate.constituent_aggregate_1#5{Collation:"und:ci"}]
             +-input_scan=
             | +-ProjectScan
             |   +-column_list=[$subquery1.m_col#3<<{Collation:"und:ci"}>,_>]
@@ -399,10 +399,10 @@ QueryStmt
   +-ProjectScan
     +-column_list=[$groupby.normal_col_1#6, $aggregate.$agg1#5{Collation:"und:ci"}]
     +-expr_list=
-    | +-$agg1#5 := ColumnRef(type=STRING, column=$aggregate.constituent_aggregate_1#8)
+    | +-$agg1#5 := ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.constituent_aggregate_1#8{Collation:"und:ci"})
     +-input_scan=
       +-AggregateScan
-        +-column_list=[$groupby.normal_col_1#6, $aggregate.constituent_aggregate_1#8]
+        +-column_list=[$groupby.normal_col_1#6, $aggregate.constituent_aggregate_1#8{Collation:"und:ci"}]
         +-input_scan=
         | +-ProjectScan
         |   +-column_list=[$pipe_select.r2#4, tvf_returning_annotated_measure_row_type.normal_col_1#1, $aggregate.agg_arg#7]
@@ -578,10 +578,10 @@ QueryStmt
           +-ProjectScan
             +-column_list=[$groupby.normal_col_1#6, $aggregate.$agg1#5{Collation:"und:ci"}]
             +-expr_list=
-            | +-$agg1#5 := ColumnRef(type=STRING, column=$aggregate.constituent_aggregate_1#8)
+            | +-$agg1#5 := ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.constituent_aggregate_1#8{Collation:"und:ci"})
             +-input_scan=
               +-AggregateScan
-                +-column_list=[$groupby.normal_col_1#6, $aggregate.constituent_aggregate_1#8]
+                +-column_list=[$groupby.normal_col_1#6, $aggregate.constituent_aggregate_1#8{Collation:"und:ci"}]
                 +-input_scan=
                 | +-ProjectScan
                 |   +-column_list=[cte.normal_col_1#3, cte.row_type_col#4, $aggregate.agg_arg#7]
@@ -700,10 +700,10 @@ QueryStmt
       +-ProjectScan
         +-column_list=[$groupby.normal_col_1#4, $aggregate.$agg1#3{Collation:"und:ci"}]
         +-expr_list=
-        | +-$agg1#3 := ColumnRef(type=STRING, column=$aggregate.constituent_aggregate_1#6)
+        | +-$agg1#3 := ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.constituent_aggregate_1#6{Collation:"und:ci"})
         +-input_scan=
           +-AggregateScan
-            +-column_list=[$groupby.normal_col_1#4, $aggregate.constituent_aggregate_1#6]
+            +-column_list=[$groupby.normal_col_1#4, $aggregate.constituent_aggregate_1#6{Collation:"und:ci"}]
             +-input_scan=
             | +-ProjectScan
             |   +-column_list=[tvf_returning_annotated_measure_row_type.normal_col_1#1, tvf_returning_annotated_measure_row_type.$row_type_col$scanrow#9<{Collation:"und:ci"},_>, $aggregate.agg_arg#5]
@@ -817,11 +817,11 @@ QueryStmt
         | +-$agg1#3 :=
         |   +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
         |     +-type_annotation_map={Collation:"und:ci"}
-        |     +-ColumnRef(type=STRING, column=$aggregate.constituent_aggregate_1#8)
+        |     +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.constituent_aggregate_1#8{Collation:"und:ci"})
         |     +-Literal(type=STRING, value="-suffix")
         +-input_scan=
           +-AggregateScan
-            +-column_list=[$groupby.normal_col_1#4, $aggregate.constituent_aggregate_1#8]
+            +-column_list=[$groupby.normal_col_1#4, $aggregate.constituent_aggregate_1#8{Collation:"und:ci"}]
             +-input_scan=
             | +-ProjectScan
             |   +-column_list=[tvf_returning_annotated_measure_row_type.normal_col_1#1, tvf_returning_annotated_measure_row_type.row_type_col#2, $aggregate.agg_arg#5, $aggregate.dep_closure#7]
@@ -968,12 +968,12 @@ QueryStmt
         |     +-type_annotation_map={Collation:"und:ci"}
         |     +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
         |     | +-type_annotation_map={Collation:"und:ci"}
-        |     | +-ColumnRef(type=STRING, column=$aggregate.constituent_aggregate_1#10)
+        |     | +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.constituent_aggregate_1#10{Collation:"und:ci"})
         |     | +-Literal(type=STRING, value="-l1")
         |     +-Literal(type=STRING, value="-l2")
         +-input_scan=
           +-AggregateScan
-            +-column_list=[$groupby.normal_col_1#4, $aggregate.constituent_aggregate_1#10]
+            +-column_list=[$groupby.normal_col_1#4, $aggregate.constituent_aggregate_1#10{Collation:"und:ci"}]
             +-input_scan=
             | +-ProjectScan
             |   +-column_list=[tvf_returning_annotated_measure_row_type.normal_col_1#1, tvf_returning_annotated_measure_row_type.row_type_col#2, $aggregate.agg_arg#5, $aggregate.dep_closure#7, $aggregate.dep_closure#9]
@@ -1176,11 +1176,11 @@ QueryStmt
             | +-$agg1#5 :=
             |   +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
             |     +-type_annotation_map={Collation:"und:ci"}
-            |     +-ColumnRef(type=STRING, column=$aggregate.constituent_aggregate_1#10)
+            |     +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.constituent_aggregate_1#10{Collation:"und:ci"})
             |     +-Literal(type=STRING, value="-suffix")
             +-input_scan=
               +-AggregateScan
-                +-column_list=[$groupby.normal_col_1#6, $aggregate.constituent_aggregate_1#10]
+                +-column_list=[$groupby.normal_col_1#6, $aggregate.constituent_aggregate_1#10{Collation:"und:ci"}]
                 +-input_scan=
                 | +-ProjectScan
                 |   +-column_list=[cte.normal_col_1#3, cte.row_type_col#4, $aggregate.agg_arg#7, $aggregate.dep_closure#9]
@@ -1279,3 +1279,129 @@ QueryStmt
                               |   +-field_idx=0
                               +-field_idx=0
 ==
+
+# Collated unaggregated row measure standalone and inside MakeStruct with
+# FEATURE_MEASURES_IN_STRUCT, REWRITE_MEASURE_TYPE, and REWRITE_ROW_TYPE
+# enabled. Verifies unaggregated row measures are not erased and collation
+# annotations are preserved when bound into the replacement STRUCT.
+[enabled_ast_rewrites=DEFAULTS,+MEASURE_TYPE,+ROW_TYPE]
+SELECT normal_col_1
+FROM (
+  SELECT
+    normal_col_1,
+    row_type_col.measure_ci AS m_ci,
+    STRUCT(row_type_col.measure_ci AS inner_m) AS s_ci
+  FROM tvf_returning_annotated_measure_row_type()
+);
+--
+QueryStmt
++-output_column_list=
+| +-tvf_returning_annotated_measure_row_type.normal_col_1#1 AS normal_col_1 [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_returning_annotated_measure_row_type.normal_col_1#1]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[tvf_returning_annotated_measure_row_type.normal_col_1#1, $subquery1.m_ci#3<{Collation:"und:ci"}>, $subquery1.s_ci#4<<{Collation:"und:ci"}>>]
+        +-expr_list=
+        | +-m_ci#3 :=
+        | | +-GetRowField
+        | |   +-type=MEASURE<STRING>
+        | |   +-type_annotation_map=<{Collation:"und:ci"}>
+        | |   +-expr=
+        | |   | +-ColumnRef(type=ROW<MeasureTable_SingleKey_WithAnnotations>, column=tvf_returning_annotated_measure_row_type.row_type_col#2)
+        | |   +-column=MeasureTable_SingleKey_WithAnnotations.measure_ci
+        | +-s_ci#4 :=
+        |   +-MakeStruct
+        |     +-type=STRUCT<inner_m MEASURE<STRING>>
+        |     +-type_annotation_map=<<{Collation:"und:ci"}>>
+        |     +-field_list=
+        |       +-GetRowField
+        |         +-type=MEASURE<STRING>
+        |         +-type_annotation_map=<{Collation:"und:ci"}>
+        |         +-expr=
+        |         | +-ColumnRef(type=ROW<MeasureTable_SingleKey_WithAnnotations>, column=tvf_returning_annotated_measure_row_type.row_type_col#2)
+        |         +-column=MeasureTable_SingleKey_WithAnnotations.measure_ci
+        +-input_scan=
+          +-TVFScan(column_list=tvf_returning_annotated_measure_row_type.[normal_col_1#1, row_type_col#2], tvf=tvf_returning_annotated_measure_row_type, signature=() -> TABLE<normal_col_1 STRING, row_type_col ROW<MeasureTable_SingleKey_WithAnnotations>> (table: table_for_tvf_returning_annotated_measure_row_type), column_index_list=[0, 1], function_call_signature=() -> ANY TABLE)
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-tvf_returning_annotated_measure_row_type.normal_col_1#1 AS normal_col_1 [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_returning_annotated_measure_row_type.normal_col_1#1]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[tvf_returning_annotated_measure_row_type.normal_col_1#1, $subquery1.m_ci#3<{Collation:"und:ci"}>, $subquery1.s_ci#4<<{Collation:"und:ci"}>>]
+        +-expr_list=
+        | +-m_ci#3 :=
+        | | +-GetStructField
+        | |   +-type=MEASURE<STRING>
+        | |   +-type_annotation_map=<{Collation:"und:ci"}>
+        | |   +-expr=
+        | |   | +-ColumnRef(type=STRUCT<measure_ci MEASURE<STRING>>, type_annotation_map=<<{Collation:"und:ci"}>>, column=tvf_returning_annotated_measure_row_type.$row_type_col$scanrow#5<<{Collation:"und:ci"}>>)
+        | |   +-field_idx=0
+        | +-s_ci#4 :=
+        |   +-MakeStruct
+        |     +-type=STRUCT<inner_m MEASURE<STRING>>
+        |     +-type_annotation_map=<<{Collation:"und:ci"}>>
+        |     +-field_list=
+        |       +-GetStructField
+        |         +-type=MEASURE<STRING>
+        |         +-type_annotation_map=<{Collation:"und:ci"}>
+        |         +-expr=
+        |         | +-ColumnRef(type=STRUCT<measure_ci MEASURE<STRING>>, type_annotation_map=<<{Collation:"und:ci"}>>, column=tvf_returning_annotated_measure_row_type.$row_type_col$scanrow#5<<{Collation:"und:ci"}>>)
+        |         +-field_idx=0
+        +-input_scan=
+          +-TVFScan(column_list=tvf_returning_annotated_measure_row_type.[normal_col_1#1, $row_type_col$scanrow#5], tvf=tvf_returning_annotated_measure_row_type, signature=() -> TABLE<normal_col_1 STRING, row_type_col STRUCT<measure_ci MEASURE<STRING>>>, column_index_list=[0, 1], function_call_signature=() -> ANY TABLE)
+==
+
+# Collated unaggregated row measure with FEATURE_MEASURES_IN_STRUCT disabled
+# and REWRITE_MEASURE_TYPE and REWRITE_ROW_TYPE enabled. Verifies collation
+# annotations are stripped when rewriting to STRUCT<>.
+[language_features=MAXIMUM,+ENABLE_MEASURES,+ROW_TYPE,-MEASURES_IN_STRUCT,+ANNOTATION_FRAMEWORK,+COLLATION_SUPPORT]
+[enabled_ast_rewrites=DEFAULTS,+MEASURE_TYPE,+ROW_TYPE]
+SELECT normal_col_1
+FROM (
+  SELECT
+    normal_col_1,
+    row_type_col.measure_ci AS m_ci
+  FROM tvf_returning_annotated_measure_row_type()
+);
+--
+QueryStmt
++-output_column_list=
+| +-tvf_returning_annotated_measure_row_type.normal_col_1#1 AS normal_col_1 [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_returning_annotated_measure_row_type.normal_col_1#1]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[tvf_returning_annotated_measure_row_type.normal_col_1#1, $subquery1.m_ci#3<{Collation:"und:ci"}>]
+        +-expr_list=
+        | +-m_ci#3 :=
+        |   +-GetRowField
+        |     +-type=MEASURE<STRING>
+        |     +-type_annotation_map=<{Collation:"und:ci"}>
+        |     +-expr=
+        |     | +-ColumnRef(type=ROW<MeasureTable_SingleKey_WithAnnotations>, column=tvf_returning_annotated_measure_row_type.row_type_col#2)
+        |     +-column=MeasureTable_SingleKey_WithAnnotations.measure_ci
+        +-input_scan=
+          +-TVFScan(column_list=tvf_returning_annotated_measure_row_type.[normal_col_1#1, row_type_col#2], tvf=tvf_returning_annotated_measure_row_type, signature=() -> TABLE<normal_col_1 STRING, row_type_col ROW<MeasureTable_SingleKey_WithAnnotations>> (table: table_for_tvf_returning_annotated_measure_row_type), column_index_list=[0, 1], function_call_signature=() -> ANY TABLE)
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-tvf_returning_annotated_measure_row_type.normal_col_1#1 AS normal_col_1 [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_returning_annotated_measure_row_type.normal_col_1#1]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[tvf_returning_annotated_measure_row_type.normal_col_1#1, $subquery1.m_ci#3]
+        +-expr_list=
+        | +-m_ci#3 := Literal(type=STRUCT<>, value={})
+        +-input_scan=
+          +-TVFScan(column_list=tvf_returning_annotated_measure_row_type.[normal_col_1#1, $row_type_col$scanrow#4], tvf=tvf_returning_annotated_measure_row_type, signature=() -> TABLE<normal_col_1 STRING, row_type_col STRUCT<>>, column_index_list=[0, 1], function_call_signature=() -> ANY TABLE)

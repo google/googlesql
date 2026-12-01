@@ -153,7 +153,7 @@ class FunctionResolver {
       const ASTNode* ast_location, const TemplatedSQLFunction& function,
       const AnalyzerOptions& analyzer_options,
       absl::Span<const InputArgumentType> actual_arguments,
-      absl::Span<const std::unique_ptr<const ResolvedExpr>> argument_list,
+      absl::Span<const ResolvedExpr* const> argument_list,
       const FunctionSignature& concrete_signature,
       std::shared_ptr<ResolvedFunctionCallInfo>* function_call_info_out);
 
@@ -162,9 +162,32 @@ class FunctionResolver {
       const ASTNode* ast_location, const SQLFunction& function,
       const AnalyzerOptions& analyzer_options,
       absl::Span<const InputArgumentType> actual_arguments,
-      absl::Span<const std::unique_ptr<const ResolvedExpr>> argument_list,
+      absl::Span<const ResolvedExpr* const> argument_list,
       const FunctionSignature& concrete_signature,
       std::shared_ptr<ResolvedFunctionCallInfo>* function_call_info_out);
+
+  // Checks that a resolved lambda argument (an inline lambda or a function
+  // reference such as `FUNCTION p`) matches the concrete lambda signature of
+  // `concrete_argument`: argument count, argument types, and result type.
+  // Errors are reported at `arg_location`.
+  absl::Status CheckLambdaArgumentMatchesSignature(
+      const ResolvedFunctionArgument& argument,
+      const FunctionArgumentType& concrete_argument,
+      const ASTNode* arg_location) const;
+
+  // Checks the closure-capture rule for an inline lambda passed to an
+  // aggregate function `function` for a lambda parameter marked
+  // NOT AGGREGATE. The lambda must be group-invariant, so it may not capture
+  // columns of the current query block (pre-grouping or grouping columns),
+  // AGGREGATE arguments of an enclosing SQL aggregate function, or expression
+  // columns. Correlated outer columns, enclosing lambda arguments, literals,
+  // query parameters, and NOT AGGREGATE arguments are allowed. Function
+  // references (`FUNCTION p`) are always allowed. No-op for non-aggregate
+  // functions and other arguments.
+  absl::Status CheckNotAggregateLambdaArgumentCaptures(
+      const Function& function, const ResolvedFunctionArgument& argument,
+      const FunctionArgumentType& concrete_argument,
+      const ASTNode* arg_location) const;
 
   // This is a helper method when parsing or analyzing the function's SQL
   // expression.  If 'status' is OK, also returns OK. Otherwise, returns a
@@ -525,7 +548,7 @@ class FunctionResolver {
       const ParseResumeLocation& parse_resume_location,
       Catalog* resolution_catalog, const AnalyzerOptions& analyzer_options,
       absl::Span<const InputArgumentType> actual_arguments,
-      absl::Span<const std::unique_ptr<const ResolvedExpr>> argument_list,
+      absl::Span<const ResolvedExpr* const> argument_list,
       const FunctionSignature& concrete_signature,
       std::shared_ptr<ResolvedFunctionCallInfo>* function_call_info_out);
 
@@ -538,7 +561,7 @@ class FunctionResolver {
       const ParseResumeLocation& parse_resume_location,
       Catalog* resolution_catalog, const AnalyzerOptions& analyzer_options,
       absl::Span<const InputArgumentType> actual_arguments,
-      absl::Span<const std::unique_ptr<const ResolvedExpr>> argument_list,
+      absl::Span<const ResolvedExpr* const> argument_list,
       const FunctionSignature& concrete_signature,
       std::shared_ptr<ResolvedFunctionCallInfo>* function_call_info_out);
 

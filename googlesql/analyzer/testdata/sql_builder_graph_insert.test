@@ -1520,3 +1520,108 @@ INSERT
   (IS Person { id : 1 }) -[IS PersonOwnAccount]-> (IS Account { id : 2 });
 ==
 
+# Scalar-only working table with anonymous INSERT allows RETURN * without
+# SQL_GRAPH_EXPOSE_GRAPH_ELEMENT.
+GRAPH aml
+MATCH (p:Person)
+WITH p.id AS pid
+INSERT (:Person {id: pid, name: "John"})
+RETURN *
+--
+GeneralizedQueryStmt
++-output_schema=
+| +-OutputSchema
+|   +-output_column_list=
+|     +-$graph_table.pid#4 AS pid [INT64]
++-query=
+  +-GraphTableScan
+    +-column_list=[$graph_table.pid#4]
+    +-property_graph=aml
+    +-input_scan=
+      +-GraphLinearScan
+        +-column_list=[$graph_table.pid#4]
+        +-scan_list=
+          +-GraphLinearScan
+            +-column_list=[$graph_table.pid#4]
+            +-scan_list=
+              +-GraphScan
+              | +-column_list=[$element_table.p#1]
+              | +-input_scan_list=
+              | | +-GraphPathScan
+              | |   +-column_list=[$element_table.p#1]
+              | |   +-input_scan_list=
+              | |   | +-GraphNodeScan
+              | |   |   +-column_list=[$element_table.p#1]
+              | |   |   +-label_expr=
+              | |   |   | +-GraphLabel(parse_location=19-25, label=aml.Person)
+              | |   |   +-target_element_table_list=[aml.Person]
+              | |   +-head=$element_table.p#1
+              | |   +-tail=$element_table.p#1
+              | +-input_scan=
+              |   +-SingleRowScan
+              +-ProjectScan
+              | +-column_list=[$graph_table.pid#2]
+              | +-expr_list=
+              | | +-pid#2 :=
+              | |   +-GraphGetElementProperty
+              | |     +-type=INT64
+              | |     +-expr=
+              | |     | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.p#1)
+              | |     +-property=id(INT64)
+              | +-input_scan=
+              |   +-GraphRefScan(column_list=[$element_table.p#1])
+              +-GraphInsertScan
+              | +-column_list=[$graph_table.pid#2]
+              | +-input_scan=
+              | | +-GraphRefScan(column_list=[$graph_table.pid#2])
+              | +-insert_node_list=
+              | | +-$insert_node#3 :=
+              | |   +-GraphInsertElement
+              | |     +-type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>
+              | |     +-property_list=
+              | |     | +-GraphDMLPropertyItem
+              | |     | | +-property_name="id"
+              | |     | | +-property=id(INT64)
+              | |     | | +-property_value=
+              | |     | |   +-ColumnRef(type=INT64, column=$graph_table.pid#2)
+              | |     | +-GraphDMLPropertyItem
+              | |     |   +-property_name="name"
+              | |     |   +-property=name(STRING)
+              | |     |   +-property_value=
+              | |     |     +-Literal(type=STRING, value="John")
+              | |     +-label_list=
+              | |     | +-GraphLabel(label=aml.Person)
+              | |     +-element_table=Person
+              | +-path_element_list=[$element_table.$insert_node#3]
+              +-ProjectScan
+                +-column_list=[$graph_table.pid#4]
+                +-expr_list=
+                | +-pid#4 := ColumnRef(type=INT64, column=$graph_table.pid#2)
+                +-input_scan=
+                  +-GraphRefScan(column_list=[$graph_table.pid#2])
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+GRAPH aml
+MATCH
+  (a_1 IS Person)
+WITH
+  a_1.id AS a_2
+INSERT
+  (IS Person { id : a_2, name : "John" })
+RETURN
+  a_2 AS a_3;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+GRAPH aml
+MATCH
+  (a_1 IS Person)
+WITH
+  a_1.id AS a_2
+INSERT
+  (IS Person { id : a_2, name : "John" })
+RETURN
+  a_2 AS a_3;
+==
+

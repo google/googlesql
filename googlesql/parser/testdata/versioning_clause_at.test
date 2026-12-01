@@ -1,0 +1,151 @@
+SELECT *
+FROM d.t AT (version => 123, timestamp => "2026-01-01", other_property => @p);
+--
+QueryStatement [0-86] [SELECT * FROM...roperty => @p)]
+  Query [0-86] [SELECT * FROM...roperty => @p)]
+    Select [0-86] [SELECT * FROM...roperty => @p)]
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-86] [FROM d.t AT..._property => @p)]
+        TablePathExpression [14-86] [d.t AT (version...perty => @p)]
+          PathExpression [14-17] [d.t]
+            Identifier(d) [14-15] [d]
+            Identifier(t) [16-17] [t]
+          AtVersionClause [18-86] [AT (version..._property => @p)]
+            NamedArgument [22-36] [version => 123]
+              Identifier(version) [22-29] [version]
+              IntLiteral(123) [33-36] [123]
+            NamedArgument [38-63] [timestamp => "2026-01-01"]
+              Identifier(timestamp) [38-47] [timestamp]
+              StringLiteral [51-63] ["2026-01-01"]
+                StringLiteralComponent("2026-01-01") [51-63] ["2026-01-01"]
+            NamedArgument [65-85] [other_property => @p]
+              Identifier(other_property) [65-79] [other_property]
+              ParameterExpr [83-85] [@p]
+                Identifier(p) [84-85] [p]
+--
+SELECT
+  *
+FROM
+  d.t AT (version  => 123, timestamp  => "2026-01-01", other_property  => @p)
+==
+
+# Kitchen sink test
+SELECT *
+FROM
+  t @{hint=foo} AT (version => 2) AS a WITH OFFSET AS off
+  FOR VERSION AS OF 3;
+--
+QueryStatement [0-93] [SELECT * FROM...ERSION AS OF 3]
+  Query [0-93] [SELECT * FROM...ERSION AS OF 3]
+    Select [0-93] [SELECT * FROM...ERSION AS OF 3]
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-93] [FROM   t @...VERSION AS OF 3]
+        TablePathExpression [16-93] [t @{hint=foo...VERSION AS OF 3]
+          PathExpression [16-17] [t]
+            Identifier(t) [16-17] [t]
+          Hint [18-29] [@{hint=foo}]
+            HintEntry [20-28] [hint=foo]
+              Identifier(hint) [20-24] [hint]
+              PathExpression [25-28] [foo]
+                Identifier(foo) [25-28] [foo]
+          AtVersionClause [30-47] [AT (version => 2)]
+            NamedArgument [34-46] [version => 2]
+              Identifier(version) [34-41] [version]
+              IntLiteral(2) [45-46] [2]
+          Alias [48-52] [AS a]
+            Identifier(a) [51-52] [a]
+          WithOffset [53-71] [WITH OFFSET AS off]
+            Alias [65-71] [AS off]
+              Identifier(off) [68-71] [off]
+          ForVersionClause(version_type=VERSION) [74-93] [FOR VERSION AS OF 3]
+            IntLiteral(3) [92-93] [3]
+--
+SELECT
+  *
+FROM
+  t @{ hint = foo } AT (version  => 2) AS a WITH OFFSET AS off FOR VERSION AS OF 3
+==
+
+SELECT *
+FROM t, t.arr AT (version => 1), UNNEST(t.arr) AT (version => 2);
+--
+QueryStatement [0-73] [SELECT * FROM...version => 2)]
+  Query [0-73] [SELECT * FROM...version => 2)]
+    Select [0-73] [SELECT * FROM...version => 2)]
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-73] [FROM t, t....version => 2)]
+        Join(COMMA) [14-73] [t, t.arr AT...version => 2)]
+          Join(COMMA) [14-40] [t, t.arr AT (version => 1)]
+            TablePathExpression [14-15] [t]
+              PathExpression [14-15] [t]
+                Identifier(t) [14-15] [t]
+            Location [15-16] [,]
+            TablePathExpression [17-40] [t.arr AT (version => 1)]
+              PathExpression [17-22] [t.arr]
+                Identifier(t) [17-18] [t]
+                Identifier(arr) [19-22] [arr]
+              AtVersionClause [23-40] [AT (version => 1)]
+                NamedArgument [27-39] [version => 1]
+                  Identifier(version) [27-34] [version]
+                  IntLiteral(1) [38-39] [1]
+          Location [40-41] [,]
+          TablePathExpression [42-73] [UNNEST(t.arr...version => 2)]
+            UnnestExpression [42-55] [UNNEST(t.arr)]
+              ExpressionWithOptAlias [49-54] [t.arr]
+                PathExpression [49-54] [t.arr]
+                  Identifier(t) [49-50] [t]
+                  Identifier(arr) [51-54] [arr]
+            AtVersionClause [56-73] [AT (version => 2)]
+              NamedArgument [60-72] [version => 2]
+                Identifier(version) [60-67] [version]
+                IntLiteral(2) [71-72] [2]
+--
+SELECT
+  *
+FROM
+  t,
+  t.arr AT (version  => 1),
+  UNNEST(t.arr) AT (version  => 2)
+==
+
+# Error cases
+
+SELECT * FROM t AT ();
+--
+ERROR: Syntax error: Unexpected ")" [at 1:21]
+SELECT * FROM t AT ();
+                    ^
+==
+
+SELECT * FROM t AT (123);
+--
+ERROR: Syntax error: Unexpected integer literal "123" [at 1:21]
+SELECT * FROM t AT (123);
+                    ^
+==
+
+SELECT * FROM t AT (ts_col);
+--
+ERROR: Syntax error: Expected => but got ")" [at 1:27]
+SELECT * FROM t AT (ts_col);
+                          ^
+==
+
+SELECT * FROM t AT (other_property => (x) -> x);
+--
+ERROR: Syntax error: Expected ")" or "," but got "->" [at 1:43]
+SELECT * FROM t AT (other_property => (x) -> x);
+                                          ^
+==
+
+SELECT * FROM t AS alias AT (version => 1);
+--
+ERROR: Syntax error: Expected end of input but got keyword AT [at 1:26]
+SELECT * FROM t AS alias AT (version => 1);
+                         ^

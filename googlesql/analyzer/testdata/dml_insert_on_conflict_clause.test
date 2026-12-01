@@ -460,3 +460,201 @@ InsertStmt
     | +-ColumnRef(type=INT64, column=TableWithGeneratedColumn.A#1)
     | +-ColumnRef(type=INT64, column=TableWithGeneratedColumn.B#2)
     +-ColumnRef(type=INT64, column=TableWithGeneratedColumn.C#3)
+==
+
+# DO UPDATE on a field or an array element modifies part of the existing column
+# value, so the target column is read as well as written, same as in UPDATE.
+INSERT INTO ComplexTypes(key) VALUES(1) ON CONFLICT(key)
+DO UPDATE SET {{KitchenSink.int32_val|TestStruct.c|Int32Array[OFFSET(0)]}} = 1;
+--
+ALTERNATION GROUP: KitchenSink.int32_val
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=ComplexTypes.[key#1, KitchenSink#3], table=ComplexTypes, column_index_list=[0, 2])
++-insert_column_list=[ComplexTypes.key#1]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=INT32, value=1)
++-column_access_list=READ_WRITE,READ_WRITE
++-on_conflict_clause=
+  +-OnConflictClause
+    +-conflict_action=UPDATE
+    +-conflict_target_column_list=[ComplexTypes.key#1]
+    +-update_item_list=
+      +-UpdateItem
+        +-target=
+        | +-GetProtoField
+        |   +-type=INT32
+        |   +-expr=
+        |   | +-ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=ComplexTypes.KitchenSink#3)
+        |   +-field_descriptor=int32_val
+        |   +-default_value=77
+        +-set_value=
+          +-DMLValue
+            +-value=
+              +-Literal(type=INT32, value=1)
+--
+ALTERNATION GROUP: TestStruct.c
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=ComplexTypes.[key#1, TestStruct#5], table=ComplexTypes, column_index_list=[0, 4])
++-insert_column_list=[ComplexTypes.key#1]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=INT32, value=1)
++-column_access_list=READ_WRITE,READ_WRITE
++-on_conflict_clause=
+  +-OnConflictClause
+    +-conflict_action=UPDATE
+    +-conflict_target_column_list=[ComplexTypes.key#1]
+    +-update_item_list=
+      +-UpdateItem
+        +-target=
+        | +-GetStructField
+        |   +-type=INT32
+        |   +-expr=
+        |   | +-ColumnRef(type=STRUCT<c INT32, d STRUCT<a INT32, b STRING>>, column=ComplexTypes.TestStruct#5)
+        |   +-field_idx=0
+        +-set_value=
+          +-DMLValue
+            +-value=
+              +-Literal(type=INT32, value=1)
+--
+ALTERNATION GROUP: Int32Array[OFFSET(0)]
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=ComplexTypes.[key#1, Int32Array#4], table=ComplexTypes, column_index_list=[0, 3])
++-insert_column_list=[ComplexTypes.key#1]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=INT32, value=1)
++-column_access_list=READ_WRITE,READ_WRITE
++-on_conflict_clause=
+  +-OnConflictClause
+    +-conflict_action=UPDATE
+    +-conflict_target_column_list=[ComplexTypes.key#1]
+    +-update_item_list=
+      +-UpdateItem
+        +-target=
+        | +-ColumnRef(type=ARRAY<INT32>, column=ComplexTypes.Int32Array#4)
+        +-element_column=
+        | +-ColumnHolder(column=$array.$element#13)
+        +-update_item_element_list=
+          +-UpdateItemElement
+            +-subscript=
+            | +-Literal(type=INT64, value=0)
+            +-update_item=
+            | +-UpdateItem
+            |   +-target=
+            |   | +-ColumnRef(type=INT32, column=$array.$element#13)
+            |   +-set_value=
+            |     +-DMLValue
+            |       +-value=
+            |         +-Literal(type=INT32, value=1)
+            +-update_item_mode=ELEMENT_PRESENCE_REQUIRED
+==
+
+# DO UPDATE on a JSON subfield also reads the target column.
+INSERT INTO SimpleTypes(int64) VALUES(1) ON CONFLICT(int64)
+DO UPDATE SET json.a = JSON '1';
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=SimpleTypes.[int64#2, json#18], table=SimpleTypes, column_index_list=[1, 17])
++-insert_column_list=[SimpleTypes.int64#2]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=INT64, value=1)
++-column_access_list=READ_WRITE,READ_WRITE
++-on_conflict_clause=
+  +-OnConflictClause
+    +-conflict_action=UPDATE
+    +-conflict_target_column_list=[SimpleTypes.int64#2]
+    +-update_item_list=
+      +-UpdateItem
+        +-target=
+        | +-GetJsonField
+        |   +-type=JSON
+        |   +-expr=
+        |   | +-ColumnRef(type=JSON, column=SimpleTypes.json#18)
+        |   +-field_name="a"
+        +-set_value=
+          +-DMLValue
+            +-value=
+              +-Literal(type=JSON, value=1, has_explicit_type=TRUE)
+==
+
+# With several SET items, only the columns updated through a field or an array
+# element are read. A plain column target between them stays WRITE.
+INSERT INTO ComplexTypes(key) VALUES(1) ON CONFLICT(key)
+DO UPDATE SET KitchenSink.int32_val = 1, TestStruct = NULL,
+              Int32Array[OFFSET(0)] = 1;
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=ComplexTypes.[key#1, KitchenSink#3, Int32Array#4, TestStruct#5], table=ComplexTypes, column_index_list=[0, 2, 3, 4])
++-insert_column_list=[ComplexTypes.key#1]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=INT32, value=1)
++-column_access_list=READ_WRITE,READ_WRITE,READ_WRITE,WRITE
++-on_conflict_clause=
+  +-OnConflictClause
+    +-conflict_action=UPDATE
+    +-conflict_target_column_list=[ComplexTypes.key#1]
+    +-update_item_list=
+      +-UpdateItem
+      | +-target=
+      | | +-GetProtoField
+      | |   +-type=INT32
+      | |   +-expr=
+      | |   | +-ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=ComplexTypes.KitchenSink#3)
+      | |   +-field_descriptor=int32_val
+      | |   +-default_value=77
+      | +-set_value=
+      |   +-DMLValue
+      |     +-value=
+      |       +-Literal(type=INT32, value=1)
+      +-UpdateItem
+      | +-target=
+      | | +-ColumnRef(type=STRUCT<c INT32, d STRUCT<a INT32, b STRING>>, column=ComplexTypes.TestStruct#5)
+      | +-set_value=
+      |   +-DMLValue
+      |     +-value=
+      |       +-Literal(type=STRUCT<c INT32, d STRUCT<a INT32, b STRING>>, value=NULL)
+      +-UpdateItem
+        +-target=
+        | +-ColumnRef(type=ARRAY<INT32>, column=ComplexTypes.Int32Array#4)
+        +-element_column=
+        | +-ColumnHolder(column=$array.$element#13)
+        +-update_item_element_list=
+          +-UpdateItemElement
+            +-subscript=
+            | +-Literal(type=INT64, value=0)
+            +-update_item=
+            | +-UpdateItem
+            |   +-target=
+            |   | +-ColumnRef(type=INT32, column=$array.$element#13)
+            |   +-set_value=
+            |     +-DMLValue
+            |       +-value=
+            |         +-Literal(type=INT32, value=1)
+            +-update_item_mode=ELEMENT_PRESENCE_REQUIRED

@@ -260,10 +260,11 @@ class Catalog {
       int* num_names_consumed, const Table** table);
 
   // Resolves a STRING literal in a table reference position, such as
-  // FROM '/path/to/file.csv', into a Table.  `table_literal` is the
-  // unescaped literal content, and the engine decides how to interpret it (for
-  // example, as a file path, URI, or glob).  Catalogs that don't override this
-  // never resolve a STRING literal as a regular table name.
+  // FROM '/path/to/file.csv' or TABLE '/path/to/file.csv', into a Table.
+  // `table_literal` is the unescaped literal content, and the engine decides
+  // how to interpret it (for example, as a file path, URI, or glob).  Catalogs
+  // that don't override this never resolve a STRING literal as a regular table
+  // name.
   //
   // Returns kNotFound if this catalog doesn't resolve the literal.  As with
   // FindTable, kNotFound only means "not found in this catalog", so callers
@@ -1037,9 +1038,9 @@ class Table {
 
   // Returns an iterator over this table.
   //
-  // Not used for googlesql analysis.
-  // Used only for evaluating queries on this table with the reference
-  // implementation, using the interfaces in evaluator.h.
+  // Not used for GoogleSQL analysis. Used only for evaluating queries on this
+  // table with the reference implementation, using the interfaces in
+  // evaluator.h.
   virtual absl::StatusOr<std::unique_ptr<EvaluatorTableIterator>>
   CreateEvaluatorTableIterator(absl::Span<const int> column_idxs) const {
     return googlesql_base::UnimplementedErrorBuilder()
@@ -1047,9 +1048,14 @@ class Table {
            << " does not support the API in evaluator.h";
   }
   // Same as above but using a list of Columns (from this Table).
+  //
   // This is the API called by the reference implementation, so if this is
   // implemented, the method above doesn't need to be.
-  // This has a default implementation that calls the method above.
+  // For default ColumnListMode, the default implementation calls the method
+  // above. For non-default ColumnListMode, this needs to be implemented.
+  //
+  // Note: This has a different name rather than being an overload of
+  // CreateEvaluatorTableIterator to avoid ambiguities for calls with {} or {0}.
   virtual absl::StatusOr<std::unique_ptr<EvaluatorTableIterator>>
   CreateEvaluatorTableIteratorFromColumns(
       absl::Span<const Column* const> column_list) const;

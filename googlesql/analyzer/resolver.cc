@@ -438,30 +438,12 @@ absl::Status Resolver::ResolveQueryStatementWithFunctionArguments(
     absl::string_view sql, const ASTQueryStatement* query_stmt,
     const std::optional<TVFRelation>& specified_output_schema,
     bool allow_query_parameters,
-    IdStringHashMapCase<std::unique_ptr<ResolvedArgumentRef>>*
-        function_arguments,
-    IdStringHashMapCase<TVFRelation>* function_table_arguments,
+    std::unique_ptr<const FunctionArgumentInfo> function_arguments,
     std::unique_ptr<const ResolvedStatement>* output_stmt,
     std::shared_ptr<const NameList>* output_name_list) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   Reset(sql);
-  auto arg_info = std::make_unique<FunctionArgumentInfo>();
-  for (auto& [arg_name, resolved_arg] : *function_arguments) {
-    GOOGLESQL_RETURN_IF_ERROR(
-        arg_info->AddScalarArg(arg_name, resolved_arg->argument_kind(),
-                               FunctionArgumentType(resolved_arg->type()),
-                               resolved_arg->type_annotation_map()));
-  }
-  for (auto& [arg_name, tvf_relation] : *function_table_arguments) {
-    // The 'extra_relation_input_columns_allowed' argument value does not matter
-    // in this case. It is used when matching TVF function signatures while this
-    // code is invoked only after a signature is matched.
-    FunctionArgumentTypeOptions argument_type_options(
-        tvf_relation, /*extra_relation_input_columns_allowed=*/true);
-    FunctionArgumentType arg_type(ARG_KIND_RELATION, argument_type_options);
-    GOOGLESQL_RETURN_IF_ERROR(arg_info->AddRelationArg(arg_name, arg_type));
-  }
-  auto scoped_reset = SetArgumentInfo(arg_info.get());
+  auto scoped_reset = SetArgumentInfo(function_arguments.get());
   if (!allow_query_parameters) {
     disallowing_query_parameters_with_error_ =
         "Query parameters cannot be used inside SQL function bodies";
@@ -969,7 +951,9 @@ absl::Status Resolver::ResolveHintOrOptionAndAppend(
           }
 
           resolved_expr = MakeResolvedLiteral(
-              ast_value, Value::String(path_expr->first_name()->GetAsString()));
+              ast_value, Value::String(path_expr->first_name()->GetAsString()),
+              false,
+              /*preserve_in_literal_remover=*/false);
         }
       }
 
@@ -2191,23 +2175,42 @@ Resolver::release_referenced_property_graphs() {
 }
 
 absl::Status Resolver::RecordImpliedAccess(const ResolvedStatement* statement) {
-  // ResolvedUpdateStmt and ResolvedMergeStmt are both supported and we return
-  // immediately if statement is not one of these two. This saves us from
-  // wasteful parsing of the AST and potentially unintended actions on
-  // statements where this was not designed to run.
-  if (statement->node_kind() != googlesql::RESOLVED_UPDATE_STMT &&
-      statement->node_kind() != googlesql::RESOLVED_MERGE_STMT) {
-    return absl::OkStatus();
+  // Collect the top-level ResolvedUpdateItems to analyze. Only
+  // ResolvedUpdateStmt, ResolvedMergeStmt and ResolvedInsertStmt can contain
+  // them, and we return immediately for any other statement. This saves us
+  // from wasteful traversal of the Resolved AST and potentially unintended
+  // actions on statements where this was not designed to run.
+  std::vector<const ResolvedNode*> update_items;
+  switch (statement->node_kind()) {
+    case googlesql::RESOLVED_UPDATE_STMT:
+    case googlesql::RESOLVED_MERGE_STMT:
+      // For ResolvedUpdateStmt, this finds the ResolvedUpdateItems specified
+      // directly after UPDATE.
+      // For ResolvedMergeStmt, this finds the ResolvedUpdateItems under the
+      // WHEN clauses that have an UPDATE action.
+      statement->GetDescendantsWithKinds({googlesql::RESOLVED_UPDATE_ITEM},
+                                         &update_items);
+      break;
+    case googlesql::RESOLVED_INSERT_STMT: {
+      // For ResolvedInsertStmt, the only ResolvedUpdateItems are those in the
+      // SET clause of ON CONFLICT DO UPDATE. They modify existing rows of the
+      // target table, so they imply the same READs as in an UPDATE statement.
+      const ResolvedOnConflictClause* on_conflict_clause =
+          statement->GetAs<ResolvedInsertStmt>()->on_conflict_clause();
+      if (on_conflict_clause == nullptr) {
+        return absl::OkStatus();
+      }
+      update_items.reserve(on_conflict_clause->update_item_list().size());
+      for (const std::unique_ptr<const ResolvedUpdateItem>& update_item :
+           on_conflict_clause->update_item_list()) {
+        update_items.push_back(update_item.get());
+      }
+      break;
+    }
+    default:
+      return absl::OkStatus();
   }
 
-  std::vector<const ResolvedNode*> update_items;
-  // Call GetDescendantsWithKinds to find all ResolvedUpdateItems to analyze.
-  // For ResolvedUpdateStmt, these include the set of ResolvedUpdateItems
-  // specified directly after UPDATE.
-  // For ResolvedMergeStmt, it will return the set of ResolvedUpdateItems
-  // under the WHEN clause if the MERGE includes an UPDATE statement.
-  statement->GetDescendantsWithKinds({googlesql::RESOLVED_UPDATE_ITEM},
-                                     &update_items);
   for (auto node : update_items) {
     const ResolvedUpdateItem* updateItem = node->GetAs<ResolvedUpdateItem>();
     // For every encountered update item, determine whether we need to

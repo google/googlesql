@@ -47,6 +47,7 @@ import com.google.googlesql.Table;
 import com.google.googlesql.TableValuedFunction;
 import com.google.googlesql.Type;
 import com.google.googlesql.TypeAnnotationProto.FieldFormat;
+import com.google.googlesql.TypeModifiers;
 import com.google.googlesql.TypeParameters;
 import com.google.googlesql.Value;
 import com.google.googlesql.resolvedast.ResolvedFunctionCallBaseEnums.ErrorMode;

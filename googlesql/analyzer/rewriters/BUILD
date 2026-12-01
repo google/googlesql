@@ -30,10 +30,10 @@ cc_library(
     deps = [
         "//googlesql/base:ret_check",
         "//googlesql/base:status",
+        "//googlesql/common:sql_function_utils",
         "//googlesql/public:builtin_function_cc_proto",
         "//googlesql/public:function_headers",
         "//googlesql/public:options_cc_proto",
-        "//googlesql/public:sql_function",
         "//googlesql/public:sql_tvf",
         "//googlesql/public:sql_view",
         "//googlesql/public:templated_sql_function",
@@ -91,10 +91,51 @@ cc_library(
 )
 
 cc_library(
+    name = "unaggregated_row_measure_eraser",
+    srcs = ["unaggregated_row_measure_eraser.cc"],
+    hdrs = ["unaggregated_row_measure_eraser.h"],
+    deps = [
+        "//googlesql/base:ret_check",
+        "//googlesql/base:status",
+        "//googlesql/common:type_visitors",
+        "//googlesql/public:builtin_function_cc_proto",
+        "//googlesql/public:function",
+        "//googlesql/public:value",
+        "//googlesql/public/types",
+        "//googlesql/resolved_ast",
+        "//googlesql/resolved_ast:resolved_ast_rewrite_visitor",
+        "//googlesql/resolved_ast:rewrite_utils",
+        "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+    ],
+)
+
+cc_test(
+    name = "unaggregated_row_measure_eraser_test",
+    srcs = ["unaggregated_row_measure_eraser_test.cc"],
+    deps = [
+        ":unaggregated_row_measure_eraser",
+        "//googlesql/base/testing:googlesql_gtest_main",
+        "//googlesql/base/testing:status_matchers",
+        "//googlesql/public:builtin_function_cc_proto",
+        "//googlesql/public:function_cc_proto",
+        "//googlesql/public:function_headers",
+        "//googlesql/public:id_string",
+        "//googlesql/public:simple_catalog",
+        "//googlesql/public/types",
+        "//googlesql/resolved_ast",
+        "//googlesql/resolved_ast:resolved_ast_builder",
+        "@com_google_absl//absl/status",
+    ],
+)
+
+cc_library(
     name = "row_type_rewriter",
     srcs = ["row_type_rewriter.cc"],
     hdrs = ["row_type_rewriter.h"],
     deps = [
+        ":unaggregated_row_measure_eraser",
         "//googlesql/analyzer:annotation_propagator",
         "//googlesql/base:check",
         "//googlesql/base:map_util",
@@ -129,20 +170,16 @@ cc_library(
     srcs = ["sql_function_inliner.cc"],
     hdrs = ["sql_function_inliner.h"],
     deps = [
-        "//googlesql/base:map_util",
         "//googlesql/base:ret_check",
         "//googlesql/base:status",
         "//googlesql/common:errors",
+        "//googlesql/common:sql_function_utils",
         "//googlesql/public:analyzer_options",
         "//googlesql/public:analyzer_output_properties",
         "//googlesql/public:catalog",
         "//googlesql/public:function",
-        "//googlesql/public:parse_location",
         "//googlesql/public:rewriter_interface",
-        "//googlesql/public:sql_function",
         "//googlesql/public:sql_tvf",
-        "//googlesql/public:templated_sql_function",
-        "//googlesql/public:templated_sql_tvf",
         "//googlesql/public:value",
         "//googlesql/public/types",
         "//googlesql/resolved_ast",
@@ -152,16 +189,13 @@ cc_library(
         "//googlesql/resolved_ast:resolved_ast_rewrite_visitor",
         "//googlesql/resolved_ast:resolved_node_kind_cc_proto",
         "//googlesql/resolved_ast:rewrite_utils",
-        "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/base:no_destructor",
         "@com_google_absl//absl/base:nullability",
-        "@com_google_absl//absl/container:btree",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
-        "@com_google_absl//absl/memory",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
-        "@com_google_absl//absl/types:span",
     ],
 )
 

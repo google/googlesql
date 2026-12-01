@@ -572,9 +572,6 @@ AlterRowAccessPolicyStmt
 ==
 
 # Filter using: with function and subquery.
-# The ExtractTableNames tests don't work because the table in the subquery
-# is not included in extracted tables.
-[no_test_extract_table_names]
 alter row access policy p1 on KeyValue filter using(abs(key) in (select key from KeyValue2));
 --
 AlterRowAccessPolicyStmt
@@ -600,9 +597,6 @@ AlterRowAccessPolicyStmt
 ==
 
 # Filter using: with function and subquery with multiple actions.
-# The ExtractTableNames tests don't work because the table in the subquery
-# is not included in extracted tables.
-[no_test_extract_table_names]
 alter row access policy p1 on KeyValue rename to p2, filter using(abs(key) in
 (select key from KeyValue2));
 --

@@ -1,0 +1,858 @@
+[load_proto_files=googlesql/testdata/test_schema.proto]
+[load_proto_names=googlesql_test.TestOptionalFields]
+[default required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE]
+
+[prepare_database]
+CREATE TABLE T AS
+  SELECT e AS ele FROM UNNEST([1, 2, 3]) AS e;
+--
+ARRAY<STRUCT<ele INT64>>[{1}, {2}, {3}]
+==
+
+[prepare_database]
+CREATE TABLE ArrayTable AS
+  SELECT 1 AS id, 10 AS factor, [1, 2, 3] AS arr, false AS skip_nulls UNION ALL
+  SELECT 2 AS id, 20 AS factor, CAST([] AS ARRAY<INT64>) AS arr, true AS skip_nulls UNION ALL
+  SELECT 3 AS id, 30 AS factor, CAST(NULL AS ARRAY<INT64>) AS arr, false AS skip_nulls UNION ALL
+  SELECT 4 AS id, 40 AS factor, [10, NULL, 20] AS arr, true AS skip_nulls UNION ALL
+  SELECT 5 AS id, 50 AS factor, [10, NULL, 20] AS arr, false AS skip_nulls UNION ALL
+  SELECT 6 AS id, 60 AS factor, [10, NULL, 20] AS arr, CAST(NULL AS BOOL) AS skip_nulls;
+--
+ARRAY<STRUCT<id INT64, factor INT64, arr ARRAY<>, skip_nulls BOOL>>[
+  {
+    1,
+    10,
+    ARRAY<INT64>[1, 2, 3],
+    false
+  },
+  {2, 20, ARRAY<INT64>[], true},
+  {3, 30, ARRAY<INT64>(NULL), false},
+  {
+    4,
+    40,
+    ARRAY<INT64>[10, NULL, 20],
+    true
+  },
+  {
+    5,
+    50,
+    ARRAY<INT64>[10, NULL, 20],
+    false
+  },
+  {
+    6,
+    60,
+    ARRAY<INT64>[10, NULL, 20],
+    NULL
+  }
+]
+==
+
+# -----------------------------------------------------------------------------
+# Section 1: Basic Reductions with Initial Value (No Finisher)
+# -----------------------------------------------------------------------------
+
+[name=array_reduce_null_input]
+SELECT ARRAY_REDUCE(CAST(NULL AS ARRAY<INT64>), 0, (acc, e)->acc+e)
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+[name=array_reduce_empty_array]
+SELECT ARRAY_REDUCE(CAST([] AS ARRAY<INT64>), 42, (acc, e)->acc+e)
+--
+ARRAY<STRUCT<INT64>>[{42}]
+==
+
+[name=array_reduce_single_element_with_init]
+SELECT ARRAY_REDUCE([10], 5, (acc, e)->acc+e)
+--
+ARRAY<STRUCT<INT64>>[{15}]
+==
+
+[name=array_reduce_simple_sum]
+SELECT ARRAY_REDUCE([1, 2, 3, 4, 5], 0, (acc, e)->acc+e)
+--
+ARRAY<STRUCT<INT64>>[{15}]
+==
+
+# Directional string formatting with delimiter to confirm left-to-right ordering.
+[name=array_reduce_string_concat_order]
+SELECT ARRAY_REDUCE(['a', 'b', 'c'], 'start', (acc, e)->CONCAT(acc, '->', e))
+--
+ARRAY<STRUCT<STRING>>[{"start->a->b->c"}]
+==
+
+# 3-argument reducer lambda: (acc, e, i) where i is the 0-based offset.
+[name=array_reduce_with_index]
+SELECT ARRAY_REDUCE([10, 20, 30], 0, (acc, e, i)->acc + e * (i + 1))
+--
+ARRAY<STRUCT<INT64>>[{140}]
+==
+
+[name=array_reduce_null_element]
+SELECT ARRAY_REDUCE([1, NULL, 3], 0, (acc, e)->acc + IFNULL(e, 0))
+--
+ARRAY<STRUCT<INT64>>[{4}]
+==
+
+[name=array_reduce_typed_null_initial_value]
+SELECT ARRAY_REDUCE([1, 2, 3], CAST(NULL AS INT64), (acc, e)->IFNULL(acc, 0) + e)
+--
+ARRAY<STRUCT<INT64>>[{6}]
+==
+
+[name=array_reduce_intermediate_null_accumulator]
+SELECT ARRAY_REDUCE([1, 2, 3], 0, (acc, e)->IF(e = 2, NULL, IFNULL(acc, 0) + e))
+--
+ARRAY<STRUCT<INT64>>[{3}]
+==
+
+[name=array_reduce_struct_accumulator]
+SELECT ARRAY_REDUCE([10, 20, 30], STRUCT(0 AS sum, 0 AS count), (acc, e)->STRUCT(acc.sum + e, acc.count + 1))
+--
+ARRAY<STRUCT<STRUCT<sum INT64, count INT64>>>[{{60, 3}}]
+==
+
+[name=array_reduce_array_accumulator]
+SELECT ARRAY_REDUCE(
+  [1, 2, 3],
+  CAST([] AS ARRAY<INT64>),
+  (acc, e) -> ARRAY_CONCAT(acc, [e, e * 10])
+)
+--
+ARRAY<STRUCT<ARRAY<>>>[{ARRAY<INT64>[known order:1, 10, 2, 20, 3, 30]}]
+==
+
+# -----------------------------------------------------------------------------
+# Section 2: Reductions with Initial Value and Finisher Lambda
+# -----------------------------------------------------------------------------
+
+[name=array_reduce_with_finisher]
+SELECT ARRAY_REDUCE([1, 2, 3, 4], 0, (acc, e)->acc+e, acc->CAST(acc * 10 AS STRING))
+--
+ARRAY<STRUCT<STRING>>[{"100"}]
+==
+
+[name=array_reduce_with_index_and_finisher]
+SELECT ARRAY_REDUCE([10, 20, 30], 0, (acc, e, i)->acc + e * (i + 1), acc->acc * 2)
+--
+ARRAY<STRUCT<INT64>>[{280}]
+==
+
+[name=array_reduce_finisher_empty_array]
+SELECT ARRAY_REDUCE(CAST([] AS ARRAY<INT64>), 5, (acc, e)->acc+e, acc->acc * 10)
+--
+ARRAY<STRUCT<INT64>>[{50}]
+==
+
+# On an empty array with initial value, finisher evaluates the initial value.
+[name=array_reduce_finisher_empty_array_null_init]
+SELECT ARRAY_REDUCE(CAST([] AS ARRAY<INT64>), CAST(NULL AS INT64), (acc, e)->acc+e, acc->IFNULL(acc, 999))
+--
+ARRAY<STRUCT<INT64>>[{999}]
+==
+
+[name=array_reduce_finisher_null_array]
+SELECT ARRAY_REDUCE(CAST(NULL AS ARRAY<INT64>), 5, (acc, e)->acc+e, acc->IFNULL(acc, 999))
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+[name=array_reduce_struct_accumulator_with_finisher]
+SELECT ARRAY_REDUCE(
+  [10, 20, 30],
+  STRUCT(0 AS total, 0 AS count),
+  (acc, e) -> STRUCT(acc.total + e, acc.count + 1),
+  acc -> acc.total / acc.count
+)
+--
+ARRAY<STRUCT<DOUBLE>>[{20}]
+==
+
+[name=array_reduce_finisher_returns_null]
+SELECT ARRAY_REDUCE([1, 2, 3], 0, (acc, e)->acc+e, acc->CAST(NULL AS STRING))
+--
+ARRAY<STRUCT<STRING>>[{NULL}]
+==
+
+[name=array_reduce_outer_column_reference_in_finisher]
+SELECT
+  t.mult,
+  ARRAY_REDUCE(t.arr, 0, (acc, e) -> acc + e, acc -> acc * t.mult) AS res
+FROM (SELECT 10 AS mult, [1, 2, 3] AS arr) t
+--
+ARRAY<STRUCT<mult INT64, res INT64>>[{10, 60}]
+==
+
+# -----------------------------------------------------------------------------
+# Section 3: Reductions Without Initial Value (No Finisher)
+# -----------------------------------------------------------------------------
+
+[name=array_reduce_no_init_null_input]
+SELECT ARRAY_REDUCE(CAST(NULL AS ARRAY<INT64>), (acc, e)->acc+e)
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+[name=array_reduce_no_init_empty_array]
+SELECT ARRAY_REDUCE(CAST([] AS ARRAY<INT64>), (acc, e)->acc+e)
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+# Single-element array without initial value returns the element; reducer does not run.
+[name=array_reduce_no_init_single_element]
+SELECT ARRAY_REDUCE([42], (acc, e)->acc+e)
+--
+ARRAY<STRUCT<INT64>>[{42}]
+==
+
+# 3-arg reducer is skipped for single element array without initial value.
+[name=array_reduce_no_init_single_element_with_index]
+SELECT ARRAY_REDUCE([42], (acc, e, i)->acc + e + i)
+--
+ARRAY<STRUCT<INT64>>[{42}]
+==
+
+[name=array_reduce_no_init_simple_sum]
+SELECT ARRAY_REDUCE([1, 2, 3, 4, 5], (acc, e)->acc+e)
+--
+ARRAY<STRUCT<INT64>>[{15}]
+==
+
+# Directional string formatting with delimiter to confirm left-to-right ordering.
+[name=array_reduce_no_init_string_concat]
+SELECT ARRAY_REDUCE(['a', 'b', 'c'], (acc, e)->CONCAT(acc, '->', e))
+--
+ARRAY<STRUCT<STRING>>[{"a->b->c"}]
+==
+
+# Reducer with index: first element (index 0) is initial acc, reducer runs from index 1.
+[name=array_reduce_no_init_with_index]
+SELECT ARRAY_REDUCE([10, 20, 30], (acc, e, i)->acc + e * i)
+--
+ARRAY<STRUCT<INT64>>[{90}]
+==
+
+[name=array_reduce_no_init_null_element]
+SELECT ARRAY_REDUCE([1, NULL, 3], (acc, e)->acc + IFNULL(e, 0))
+--
+ARRAY<STRUCT<INT64>>[{4}]
+==
+
+# Leading NULL element becomes initial accumulator when ignore_nulls is false.
+[name=array_reduce_no_init_leading_null_element]
+SELECT ARRAY_REDUCE([NULL, 10, 20], (acc, e)->IFNULL(acc, 0) + e)
+--
+ARRAY<STRUCT<INT64>>[{30}]
+==
+
+[name=array_reduce_no_init_with_index_leading_null]
+SELECT ARRAY_REDUCE([NULL, 10, 20], (acc, e, i)->IFNULL(acc, 0) + e * i)
+--
+ARRAY<STRUCT<INT64>>[{50}]
+==
+
+# -----------------------------------------------------------------------------
+# Section 4: Reductions Without Initial Value and Finisher Lambda
+# -----------------------------------------------------------------------------
+
+[name=array_reduce_no_init_with_finisher]
+SELECT ARRAY_REDUCE([1, 2, 3, 4], (acc, e)->acc+e, acc->CAST(acc * 10 AS STRING))
+--
+ARRAY<STRUCT<STRING>>[{"100"}]
+==
+
+[name=array_reduce_no_init_with_index_and_finisher]
+SELECT ARRAY_REDUCE([10, 20, 30], (acc, e, i)->acc + e*i, acc->acc * 2)
+--
+ARRAY<STRUCT<INT64>>[{180}]
+==
+
+[name=array_reduce_no_init_finisher_empty_array]
+SELECT ARRAY_REDUCE(CAST([] AS ARRAY<INT64>), (acc, e)->acc+e, acc->IFNULL(acc, 999))
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+[name=array_reduce_no_init_finisher_single_element]
+SELECT ARRAY_REDUCE([5], (acc, e)->acc+e, acc->acc * 10)
+--
+ARRAY<STRUCT<INT64>>[{50}]
+==
+
+[name=array_reduce_no_init_single_null_element_with_finisher]
+SELECT ARRAY_REDUCE([CAST(NULL AS INT64)], (acc, e)->acc+e, acc->IFNULL(acc, 999))
+--
+ARRAY<STRUCT<INT64>>[{999}]
+==
+
+[name=array_reduce_no_init_finisher_null_array]
+SELECT ARRAY_REDUCE(CAST(NULL AS ARRAY<INT64>), (acc, e)->acc+e, acc->IFNULL(acc, 999))
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+# -----------------------------------------------------------------------------
+# Section 5: ignore_nulls Handling (Named-Only Argument)
+# -----------------------------------------------------------------------------
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_ignore_nulls_true]
+SELECT ARRAY_REDUCE([1, NULL, 3, NULL, 5], 0, (acc, e)->acc+e, ignore_nulls => true)
+--
+ARRAY<STRUCT<INT64>>[{9}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_ignore_nulls_false]
+SELECT ARRAY_REDUCE([1, NULL, 3], 0, (acc, e)->acc + IFNULL(e, 10), ignore_nulls => false)
+--
+ARRAY<STRUCT<INT64>>[{14}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_ignore_nulls_null]
+SELECT ARRAY_REDUCE([1, 2, 3], 0, (acc, e)->acc+e, ignore_nulls => CAST(NULL AS BOOL))
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_ignore_nulls_with_index]
+SELECT ARRAY_REDUCE([10, NULL, 30], 0, (acc, e, i)->acc + e * (i + 1), ignore_nulls => true)
+--
+ARRAY<STRUCT<INT64>>[{100}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_ignore_nulls_mixed_with_finisher]
+SELECT ARRAY_REDUCE([1, NULL, 3], 10, (acc, e)->acc+e, acc->acc * 2, ignore_nulls => true)
+--
+ARRAY<STRUCT<INT64>>[{28}]
+==
+
+# Signature 4: init + reducer_with_index + finisher + ignore_nulls => true
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_ignore_nulls_with_index_and_finisher]
+SELECT ARRAY_REDUCE([10, NULL, 20], 0, (acc, e, i)->acc + e * (i + 1), acc->acc * 2, ignore_nulls => true)
+--
+ARRAY<STRUCT<INT64>>[{140}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_ignore_nulls_all_nulls_with_init]
+SELECT ARRAY_REDUCE([CAST(NULL AS INT64), NULL], 42, (acc, e)->acc+e, ignore_nulls => true)
+--
+ARRAY<STRUCT<INT64>>[{42}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_ignore_nulls_all_nulls_with_init_and_finisher]
+SELECT ARRAY_REDUCE([CAST(NULL AS INT64), NULL], 5, (acc, e)->acc+e, acc->acc * 10, ignore_nulls => true)
+--
+ARRAY<STRUCT<INT64>>[{50}]
+==
+
+# Verifies ignore_nulls => true skips only NULL array elements, not NULL initial
+# values or intermediate NULL accumulators.
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_ignore_nulls_null_accumulator]
+SELECT
+  ARRAY_REDUCE(
+    [1, NULL, 3],
+    CAST(NULL AS INT64),
+    (acc, e) -> IFNULL(acc, 100) + e,
+    ignore_nulls => true
+  ) AS null_init,
+  ARRAY_REDUCE(
+    [CAST(NULL AS INT64), NULL],
+    CAST(NULL AS INT64),
+    (acc, e) -> acc + e,
+    acc -> IFNULL(acc, 999),
+    ignore_nulls => true
+  ) AS null_init_all_nulls_with_finisher,
+  ARRAY_REDUCE(
+    [1, 2, NULL, 3],
+    0,
+    (acc, e) -> IF(e = 2, NULL, IFNULL(acc, 100) + e),
+    ignore_nulls => true
+  ) AS intermediate_null_acc
+--
+ARRAY<STRUCT<
+        null_init INT64,
+        null_init_all_nulls_with_finisher INT64,
+        intermediate_null_acc INT64
+      >>[{104, 999, 103}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_no_init_ignore_nulls_true]
+SELECT ARRAY_REDUCE([NULL, 10, NULL, 20, 30], (acc, e)->acc+e, ignore_nulls => true)
+--
+ARRAY<STRUCT<INT64>>[{60}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_no_init_ignore_nulls_with_index]
+SELECT ARRAY_REDUCE([NULL, 10, NULL, 30], (acc, e, i)->acc + e * i, ignore_nulls => true)
+--
+ARRAY<STRUCT<INT64>>[{100}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_no_init_ignore_nulls_single_non_null_with_finisher]
+SELECT ARRAY_REDUCE([NULL, 5, NULL], (acc, e)->acc+e, acc->acc * 10, ignore_nulls => true)
+--
+ARRAY<STRUCT<INT64>>[{50}]
+==
+
+# Signature 8: no_init + reducer_with_index + finisher + ignore_nulls => true
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_no_init_ignore_nulls_with_index_and_finisher]
+SELECT ARRAY_REDUCE([NULL, 10, NULL, 20], (acc, e, i)->acc + e * i, acc->acc * 2, ignore_nulls => true)
+--
+ARRAY<STRUCT<INT64>>[{140}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_no_init_ignore_nulls_all_nulls]
+SELECT ARRAY_REDUCE([CAST(NULL AS INT64), NULL], (acc, e)->acc+e, ignore_nulls => true)
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_no_init_ignore_nulls_all_nulls_with_finisher]
+SELECT ARRAY_REDUCE([CAST(NULL AS INT64), NULL], (acc, e)->acc+e, acc->IFNULL(acc, 999), ignore_nulls => true)
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_no_init_ignore_nulls_null]
+SELECT ARRAY_REDUCE([1, 2, 3], (acc, e)->acc+e, ignore_nulls => CAST(NULL AS BOOL))
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+# -----------------------------------------------------------------------------
+# Section 6: Error Handling and SAFE Mode (SAFE.ARRAY_REDUCE)
+# -----------------------------------------------------------------------------
+
+[name=array_reduce_runtime_error_in_reducer]
+SELECT ARRAY_REDUCE([1, 0, 2], 10, (acc, e)->DIV(acc, e))
+--
+ERROR: generic::out_of_range: division by zero: 10 / 0
+==
+
+[name=array_reduce_runtime_error_in_finisher]
+SELECT ARRAY_REDUCE([1, 2], 0, (acc, e)->acc+e, acc->DIV(acc, 0))
+--
+ERROR: generic::out_of_range: division by zero: 3 / 0
+==
+
+# Verifies reducer and finisher lambdas are not evaluated when skipped.
+[name=array_reduce_lambda_not_evaluated]
+SELECT
+  ARRAY_REDUCE(CAST(NULL AS ARRAY<INT64>), 5, (acc, e) -> DIV(1, 0), acc -> DIV(1, 0)) AS null_array_with_init,
+  ARRAY_REDUCE(CAST(NULL AS ARRAY<INT64>), (acc, e) -> DIV(1, 0), acc -> DIV(1, 0)) AS null_array_no_init,
+  ARRAY_REDUCE(CAST([] AS ARRAY<INT64>), 5, (acc, e) -> DIV(1, 0), acc -> acc * 10) AS empty_array_with_init,
+  ARRAY_REDUCE(CAST([] AS ARRAY<INT64>), (acc, e) -> DIV(1, 0), acc -> DIV(1, 0)) AS empty_array_no_init,
+  ARRAY_REDUCE([42], (acc, e) -> DIV(1, 0), acc -> acc * 2) AS single_element_no_init
+--
+ARRAY<STRUCT<
+        null_array_with_init INT64,
+        null_array_no_init INT64,
+        empty_array_with_init INT64,
+        empty_array_no_init INT64,
+        single_element_no_init INT64
+      >>[{NULL, NULL, 50, NULL, 84}]
+==
+
+# Verifies reducer and finisher lambdas are not evaluated under ignore_nulls edge cases.
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_ignore_nulls_lambda_not_evaluated]
+SELECT
+  ARRAY_REDUCE([1, 2], 0, (acc, e) -> DIV(1, 0), acc -> DIV(1, 0), ignore_nulls => CAST(NULL AS BOOL)) AS ignore_nulls_null_with_init,
+  ARRAY_REDUCE([1, 2], (acc, e) -> DIV(1, 0), acc -> DIV(1, 0), ignore_nulls => CAST(NULL AS BOOL)) AS ignore_nulls_null_no_init,
+  ARRAY_REDUCE([CAST(NULL AS INT64), NULL], 5, (acc, e) -> DIV(1, 0), acc -> acc * 10, ignore_nulls => true) AS all_nulls_with_init,
+  ARRAY_REDUCE([CAST(NULL AS INT64), NULL], (acc, e) -> DIV(1, 0), acc -> DIV(1, 0), ignore_nulls => true) AS all_nulls_no_init,
+  ARRAY_REDUCE([NULL, 5, NULL], (acc, e) -> DIV(1, 0), acc -> acc * 10, ignore_nulls => true) AS single_non_null_no_init,
+  ARRAY_REDUCE([1, NULL, 3], 0, (acc, e) -> IF(e IS NULL, DIV(1, 0), acc + e), ignore_nulls => true) AS skipped_null_elements
+--
+ARRAY<STRUCT<
+        ignore_nulls_null_with_init INT64,
+        ignore_nulls_null_no_init INT64,
+        all_nulls_with_init INT64,
+        all_nulls_no_init INT64,
+        single_non_null_no_init INT64,
+        skipped_null_elements INT64
+      >>[{NULL, NULL, 50, NULL, 50, 4}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,SAFE_FUNCTION_CALL,SAFE_FUNCTION_CALL_WITH_LAMBDA_ARGS]
+[name=array_reduce_safe_error_in_reducer]
+SELECT SAFE.ARRAY_REDUCE([1, 0, 2], 10, (acc, e)->DIV(acc, e))
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,SAFE_FUNCTION_CALL,SAFE_FUNCTION_CALL_WITH_LAMBDA_ARGS]
+[name=array_reduce_safe_error_in_finisher]
+SELECT SAFE.ARRAY_REDUCE([1, 2], 0, (acc, e)->acc+e, acc->DIV(acc, 0))
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,SAFE_FUNCTION_CALL,SAFE_FUNCTION_CALL_WITH_LAMBDA_ARGS]
+[name=array_reduce_no_init_safe_error_in_reducer]
+SELECT SAFE.ARRAY_REDUCE([10, 0, 2], (acc, e)->DIV(acc, e))
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,SAFE_FUNCTION_CALL,SAFE_FUNCTION_CALL_WITH_LAMBDA_ARGS]
+[name=array_reduce_no_init_safe_error_in_finisher]
+SELECT SAFE.ARRAY_REDUCE([1, 2], (acc, e)->acc+e, acc->DIV(acc, 0))
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+# Multi-row SAFE.ARRAY_REDUCE covering happy paths and partial-row errors
+# (verifying error state does not leak across rows).
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,SAFE_FUNCTION_CALL,SAFE_FUNCTION_CALL_WITH_LAMBDA_ARGS]
+[name=array_reduce_safe_multi_row_partial_error]
+SELECT
+  id,
+  SAFE.ARRAY_REDUCE(arr, 10, (acc, e) -> DIV(acc, e)) AS safe_reducer,
+  SAFE.ARRAY_REDUCE(arr, 0, (acc, e) -> acc + e, acc -> DIV(10, acc)) AS safe_finisher
+FROM (
+  SELECT 1 AS id, [2, 1] AS arr UNION ALL
+  SELECT 2 AS id, [1, 0, 2] AS arr UNION ALL
+  SELECT 3 AS id, [0, 0] AS arr UNION ALL
+  SELECT 4 AS id, [5, 1] AS arr
+)
+ORDER BY id
+--
+ARRAY<STRUCT<id INT64, safe_reducer INT64, safe_finisher INT64>>[known order:
+  {1, 5, 3},
+  {2, NULL, 3},
+  {3, NULL, NULL},
+  {4, 2, 1}
+]
+==
+
+# SAFE.ARRAY_REDUCE does not swallow errors in non-lambda arguments.
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,SAFE_FUNCTION_CALL,SAFE_FUNCTION_CALL_WITH_LAMBDA_ARGS]
+[name=array_reduce_safe_does_not_catch_array_arg_error]
+SELECT SAFE.ARRAY_REDUCE([1, DIV(1, 0)], 0, (acc, e) -> acc + e)
+--
+ERROR: generic::out_of_range: division by zero: 1 / 0
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,SAFE_FUNCTION_CALL,SAFE_FUNCTION_CALL_WITH_LAMBDA_ARGS]
+[name=array_reduce_safe_does_not_catch_init_arg_error]
+SELECT SAFE.ARRAY_REDUCE([1, 2], DIV(1, 0), (acc, e) -> acc + e)
+--
+ERROR: generic::out_of_range: division by zero: 1 / 0
+==
+
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS,SAFE_FUNCTION_CALL,SAFE_FUNCTION_CALL_WITH_LAMBDA_ARGS]
+[name=array_reduce_safe_does_not_catch_ignore_nulls_arg_error]
+SELECT SAFE.ARRAY_REDUCE([1, 2], 0, (acc, e) -> acc + e, ignore_nulls => DIV(1, 0) > 0)
+--
+ERROR: generic::out_of_range: division by zero: 1 / 0
+==
+
+# -----------------------------------------------------------------------------
+# Section 7: Data Types & Implicit Coercion
+# -----------------------------------------------------------------------------
+
+# Logical ALL (AND) and Logical ANY (OR) reductions.
+[name=array_reduce_boolean_all_and_any]
+SELECT
+  ARRAY_REDUCE([true, true, true], true, (acc, e)->acc AND e) AS all_true,
+  ARRAY_REDUCE([true, false, true], true, (acc, e)->acc AND e) AS all_true_with_false,
+  ARRAY_REDUCE([false, true, false], false, (acc, e)->acc OR e) AS any_true,
+  ARRAY_REDUCE([false, false, false], false, (acc, e)->acc OR e) AS any_true_with_false
+--
+ARRAY<STRUCT<
+        all_true BOOL,
+        all_true_with_false BOOL,
+        any_true BOOL,
+        any_true_with_false BOOL
+      >>[{true, false, true, false}]
+==
+
+# Floating-point min and max reductions.
+[name=array_reduce_double_min_max]
+SELECT
+  ARRAY_REDUCE([3.5, 1.2, 4.8], (acc, e)->LEAST(acc, e)) AS min_val,
+  ARRAY_REDUCE([3.5, 1.2, 4.8], (acc, e)->GREATEST(acc, e)) AS max_val
+--
+ARRAY<STRUCT<min_val DOUBLE, max_val DOUBLE>>[{1.2, 4.8}]
+==
+
+# Implicit coercion: wider DOUBLE accumulator with INT64 elements, and
+# implicit coercion of an INT64 reducer return value to DOUBLE.
+[name=array_reduce_type_widening_double_acc]
+SELECT
+  ARRAY_REDUCE([1, 2, 3], 0.5, (acc, e) -> acc + e) AS widened_sum,
+  ARRAY_REDUCE([1, 2, 3], 0.5, (acc, e) -> e) AS coerced_return_with_init,
+  ARRAY_REDUCE([1.5, 2.5], (acc, e, i) -> i) AS coerced_return_no_init
+--
+ARRAY<STRUCT<
+        widened_sum DOUBLE,
+        coerced_return_with_init DOUBLE,
+        coerced_return_no_init DOUBLE
+      >>[{6.5, 3, 1}]
+==
+
+# BYTES concatenation.
+[name=array_reduce_bytes_concat]
+SELECT ARRAY_REDUCE([B'a', B'b', B'c'], B'', (acc, e) -> CONCAT(acc, e))
+--
+ARRAY<STRUCT<BYTES>>[{b"abc"}]
+==
+
+# DATE reduction.
+[name=array_reduce_date_greatest]
+SELECT ARRAY_REDUCE([DATE '2026-01-01', DATE '2026-06-01', DATE '2026-03-01'], (acc, e) -> GREATEST(acc, e))
+--
+ARRAY<STRUCT<DATE>>[{2026-06-01}]
+==
+
+# TIMESTAMP reduction.
+[name=array_reduce_timestamp_greatest]
+SELECT ARRAY_REDUCE(
+  [TIMESTAMP '2026-01-01 00:00:00 UTC',
+   TIMESTAMP '2026-06-01 00:00:00 UTC',
+   TIMESTAMP '2026-03-01 00:00:00 UTC'],
+  (acc, e) -> GREATEST(acc, e))
+--
+ARRAY<STRUCT<TIMESTAMP>>[{2026-06-01 00:00:00+00}]
+==
+
+# Reducing an array of structs into a scalar.
+[name=array_reduce_array_of_structs]
+SELECT ARRAY_REDUCE(
+  [STRUCT(1 AS id, 10 AS v), STRUCT(2 AS id, 20 AS v), STRUCT(3 AS id, 30 AS v)],
+  0,
+  (acc, s)->acc + s.v
+)
+--
+ARRAY<STRUCT<INT64>>[{60}]
+==
+
+# Reducing an array of Protocol Buffers.
+[name=array_reduce_proto]
+SELECT ARRAY_REDUCE(
+  [CAST('value: 10' AS googlesql_test.TestOptionalFields),
+   CAST('value: 20' AS googlesql_test.TestOptionalFields)],
+  0, (acc, e)->acc + e.value)
+--
+ARRAY<STRUCT<INT64>>[{30}]
+==
+
+# Flattening 2D arrays via ARRAY_CONCAT.
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,ARRAY_OF_ARRAY]
+[name=array_reduce_flatten_nested_arrays]
+SELECT ARRAY_REDUCE([[1, 2], [3, 4], [5]], CAST([] AS ARRAY<INT64>), (acc, arr)->ARRAY_CONCAT(acc, arr))
+--
+ARRAY<STRUCT<ARRAY<>>>[{ARRAY<INT64>[known order:1, 2, 3, 4, 5]}]
+==
+
+# -----------------------------------------------------------------------------
+# Section 8: Composition, Scoping & Contextual Expressions
+# -----------------------------------------------------------------------------
+
+# Combining ARRAY_REDUCE with ARRAY_TRANSFORM and ARRAY_FILTER.
+[name=array_reduce_composition]
+SELECT
+  ARRAY_REDUCE(ARRAY_TRANSFORM([1, 2, 3], e->e * 2), 0, (acc, e)->acc + e) AS sum_of_transformed,
+  ARRAY_REDUCE(ARRAY_FILTER([1, 2, 3, 4], e->e > 2), 0, (acc, e)->acc + e) AS sum_of_filtered
+--
+ARRAY<STRUCT<
+        sum_of_transformed INT64,
+        sum_of_filtered INT64
+      >>[{12, 7}]
+==
+
+# Reducing each array element inside an ARRAY_TRANSFORM.
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,ARRAY_OF_ARRAY]
+[name=array_reduce_mapping_nested_arrays]
+SELECT ARRAY_TRANSFORM([[1, 2], [3, 4], [5, 6]], arr->ARRAY_REDUCE(arr, 0, (acc, e)->acc + e))
+--
+ARRAY<STRUCT<ARRAY<>>>[{ARRAY<INT64>[known order:3, 7, 11]}]
+==
+
+[name=array_reduce_outer_column_reference]
+SELECT
+  t.factor,
+  ARRAY_REDUCE(t.arr, 0, (acc, e) -> acc + e * t.factor) AS res
+FROM (SELECT 10 AS factor, [1, 2, 3] AS arr) t
+--
+ARRAY<STRUCT<factor INT64, res INT64>>[{10, 60}]
+==
+
+# Subquery inside reducer lambda referencing Table T.
+[name=array_reduce_subquery_in_lambda]
+SELECT ARRAY_REDUCE([1, 2, 5], 0, (acc, e)->acc + IF(EXISTS(SELECT ele FROM T WHERE ele = e), e, 0))
+--
+ARRAY<STRUCT<INT64>>[{3}]
+==
+
+# Query parameters as initial value and inside reducer lambda body.
+[name=array_reduce_query_parameters]
+[parameters=10 AS init, 2 AS multiplier]
+SELECT ARRAY_REDUCE([1, 2, 3], @init, (acc, e)->acc + e * @multiplier)
+--
+ARRAY<STRUCT<INT64>>[{22}]
+==
+
+# Verifies array_to_reduce, initial_value, and lambda arguments are evaluated once.
+[name=array_reduce_single_evaluation]
+SELECT
+  ARRAY_REDUCE(
+    SPLIT(RTRIM(REPEAT(CONCAT(GENERATE_UUID(), ','), 3), ','), ','),
+    (acc, e) -> IF(acc = e AND e = e, acc, NULL)
+  ) IS NOT NULL AS array_eval_once_no_init,
+  ARRAY_REDUCE(
+    SPLIT(RTRIM(REPEAT(CONCAT(GENERATE_UUID(), ','), 3), ','), ','),
+    CAST(NULL AS STRING),
+    (acc, e) -> IF(e = e AND (acc IS NULL OR acc = e), e, 'MISMATCH')
+  ) != 'MISMATCH' AS array_eval_once_with_init,
+  ARRAY_REDUCE(
+    [1, 2, 3],
+    GENERATE_UUID(),
+    (acc, e) -> IF(acc = acc, acc, NULL),
+    acc -> acc = acc
+  ) AS init_and_acc_eval_once,
+  ARRAY_REDUCE(
+    [1, 2, 3],
+    '',
+    (acc, e) -> IF(acc = acc, GENERATE_UUID(), NULL),
+    acc -> acc = acc
+  ) AS updated_acc_eval_once
+--
+ARRAY<STRUCT<
+        array_eval_once_no_init BOOL,
+        array_eval_once_with_init BOOL,
+        init_and_acc_eval_once BOOL,
+        updated_acc_eval_once BOOL
+      >>[{true, true, true, true}]
+==
+
+# -----------------------------------------------------------------------------
+# Section 9: Multi-Row Table Evaluation
+# -----------------------------------------------------------------------------
+
+# Verifies reduction across multiple rows (vectorization / state reset per row).
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_table_multiple_rows]
+SELECT
+  id,
+  ARRAY_REDUCE(arr, 0, (acc, e)->acc + IFNULL(e, 0)) AS sum_with_init,
+  ARRAY_REDUCE(arr, (acc, e)->acc + e, ignore_nulls => true) AS sum_no_init
+FROM ArrayTable
+ORDER BY id
+--
+ARRAY<STRUCT<id INT64, sum_with_init INT64, sum_no_init INT64>>[known order:
+  {1, 6, 6},
+  {2, 0, NULL},
+  {3, NULL, NULL},
+  {4, 30, 30},
+  {5, 30, 30},
+  {6, 30, 30}
+]
+==
+
+# Verifies dynamic per-row initial_value, ignore_nulls (true/false/NULL),
+# and correlated outer columns in reducer and finisher across multiple rows.
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,NAMED_ARGUMENTS]
+[name=array_reduce_table_dynamic_args]
+SELECT
+  id,
+  ARRAY_REDUCE(
+    arr,
+    factor,
+    (acc, e) -> acc + IFNULL(e, 1) * factor,
+    acc -> acc + id,
+    ignore_nulls => skip_nulls
+  ) AS with_init_and_finisher,
+  ARRAY_REDUCE(
+    arr,
+    (acc, e) -> IFNULL(acc, 0) + IFNULL(e, 1) + factor,
+    acc -> acc + id,
+    ignore_nulls => skip_nulls
+  ) AS no_init_and_finisher
+FROM ArrayTable
+ORDER BY id
+--
+ARRAY<STRUCT<
+        id INT64,
+        with_init_and_finisher INT64,
+        no_init_and_finisher INT64
+      >>
+[known order:{1, 71, 27},
+             {2, 22, NULL},
+             {3, NULL, NULL},
+             {4, 1244, 74},
+             {5, 1605, 136},
+             {6, NULL, NULL}]
+==
+
+# -----------------------------------------------------------------------------
+# Section 10: Scope Shadowing & Variable Resolution
+# -----------------------------------------------------------------------------
+
+# Verifies that lambda parameters correctly shadow outer query column names.
+[name=array_reduce_lambda_arg_shadowing_outer_column]
+SELECT
+  acc,
+  e,
+  ARRAY_REDUCE([1, 2, 3], 0, (acc, e) -> acc + e) AS res
+FROM (SELECT 100 AS acc, 200 AS e)
+--
+ARRAY<STRUCT<acc INT64, e INT64, res INT64>>[{100, 200, 6}]
+==
+
+# A subquery column named `e` shadows the reducer's lambda argument `e`, while
+# `acc` still refers to the lambda argument and changes on every iteration.
+[name=array_reduce_subquery_shadows_lambda_element]
+SELECT ARRAY_REDUCE([1, 2, 5], 0, (acc, e) -> (SELECT acc + e FROM (SELECT 100 AS e)))
+--
+ARRAY<STRUCT<INT64>>[{300}]
+==
+
+# A subquery column named `acc` shadows the reducer's lambda argument `acc`,
+# while `e` still refers to the lambda argument.
+[name=array_reduce_subquery_shadows_lambda_accumulator]
+SELECT ARRAY_REDUCE([1, 2, 5], 0, (acc, e) -> (SELECT acc + e FROM (SELECT 100 AS acc)))
+--
+ARRAY<STRUCT<INT64>>[{105}]
+==
+
+# -----------------------------------------------------------------------------
+# Section 11: Aggregation Context (ARRAY_AGG + GROUP BY)
+# -----------------------------------------------------------------------------
+
+# Using ARRAY_REDUCE on the output of an ordered ARRAY_AGG within GROUP BY.
+[required_features=INLINE_LAMBDA_ARGUMENT,ARRAY_REDUCE,ORDER_BY_IN_AGGREGATE]
+[name=array_reduce_with_array_agg_group_by]
+WITH Items AS (
+  SELECT 'A' AS grp, 1 AS val, 1 AS seq UNION ALL
+  SELECT 'A' AS grp, 2 AS val, 2 AS seq UNION ALL
+  SELECT 'B' AS grp, 10 AS val, 1 AS seq UNION ALL
+  SELECT 'B' AS grp, 20 AS val, 2 AS seq
+)
+SELECT
+  grp,
+  ARRAY_REDUCE(ARRAY_AGG(val ORDER BY seq), 0, (acc, e) -> acc + e) AS total
+FROM Items
+GROUP BY grp
+ORDER BY grp
+--
+ARRAY<STRUCT<grp STRING, total INT64>>[known order:{"A", 3}, {"B", 30}]

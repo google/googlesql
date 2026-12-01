@@ -2976,11 +2976,12 @@ microsecond, nanosecond, or picosecond
 precision.
 The range of subsecond precision is determined by the query engine.
 
-A timestamp is typically represented internally as the number of elapsed
-microseconds, nanoseconds, or picoseconds since a fixed initial point in time.
+A timestamp is typically represented internally as the number of
+elapsed microseconds, nanoseconds, or picoseconds
+since a fixed initial point in time.
 
-Note that a timestamp itself doesn't have a time zone; it represents the same
-instant in time globally. However, the _display_ of a timestamp for human
+A timestamp itself doesn't have a time zone. It represents the same
+instant in time globally. However, the *display* of a timestamp for human
 readability usually includes a Gregorian date, a time, and a time zone, in an
 implementation-dependent format. For example, the displayed values "2020-01-01
 00:00:00 UTC", "2019-12-31 19:00:00 America/New_York", and "2020-01-01 05:30:00
@@ -2994,7 +2995,7 @@ same timestamp value.
 +  To represent a Gregorian date and time as they might appear on a watch,
    use a [datetime][datetime-type] value.
 
-##### Canonical format 
+### Canonical format 
 <a id="canonical_format_for_timestamp_literals"></a>
 
 The canonical format for a timestamp literal has the following parts:
@@ -3013,26 +3014,26 @@ time_part:
     { |T|t}[H]H:[M]M:[S]S[.F]
 ```
 
-+   <code>YYYY</code>: Four-digit year.
-+   <code>[M]M</code>: One or two digit month.
-+   <code>[D]D</code>: One or two digit day.
-+   <code>{ |T|t}</code>: A space or a `T` or `t` separator. The `T` and `t`
++   `YYYY`: Four-digit year.
++   `[M]M`: One or two digit month.
++   `[D]D`: One or two digit day.
++   `{ |T|t}`: A space or a `T` or `t` separator. The `T` and `t`
     separators are flags for time.
-+   <code>[H]H</code>: One or two digit hour (valid values from 00 to 23).
-+   <code>[M]M</code>: One or two digit minutes (valid values from 00 to 59).
-+   <code>[S]S</code>: One or two digit seconds (valid values from 00 to 60).
-+   <code>[.F]</code>: Up to 12 fractional
++   `[H]H`: One or two digit hour (valid values from 00 to 23).
++   `[M]M`: One or two digit minutes (valid values from 00 to 59).
++   `[S]S`: One or two digit seconds (valid values from 00 to 60).
++   `[.F]`: Up to 12 fractional
     digits (picosecond precision).
-+   <code>[time_zone]</code>: String representing the time zone. When a time
-    zone isn't explicitly specified, the default time zone,
-    which is implementation defined, is used. For details, see <a href="#time_zones">time
-    zones</a>.
-+   <code>[time_zone_offset]</code>: String representing the offset from the
++   `[time_zone]`: String representing the time zone. When a time
+    zone isn't explicitly specified, the
+    default time zone, which is implementation defined, is used. For more
+    information, see [time zones](#time_zones).
++   `[time_zone_offset]`: String representing the offset from the
     Coordinated Universal Time (UTC) time zone. For details, see
-    <a href="#time_zones">time zones</a>.
-+   <code>[utc_time_zone]</code>: String representing the Coordinated Universal
+    [time zones](#time_zones).
++   `[utc_time_zone]`: String representing the Coordinated Universal
     Time (UTC), usually the letter `Z` or `z`. For details, see
-    <a href="#time_zones">time zones</a>.
+    [time zones](#time_zones).
 
 To learn more about the literal representation of a timestamp type,
 see [Timestamp literals][timestamp-literals].
@@ -3052,7 +3053,7 @@ Time zones are represented by strings in one of these canonical formats:
 + Offset from Coordinated Universal Time (UTC), or the letter `Z` or `z` for
   UTC.
 + Time zone name from the
-  [tz database][tz-database]{: class=external target=_blank }.
+  [tz database][tz-database].
 
 The following timestamps are identical because the time zone offset
 for `America/Los_Angeles` is `-08` for the specified date and time.
@@ -3065,7 +3066,7 @@ SELECT UNIX_MILLIS(TIMESTAMP '2008-12-25 15:30:00 America/Los_Angeles') AS milli
 SELECT UNIX_MILLIS(TIMESTAMP '2008-12-25 15:30:00-08:00') AS millis;
 ```
 
-#### Specify Coordinated Universal Time (UTC) 
+#### Coordinated Universal Time (UTC) 
 <a id="utc"></a>
 
 You can specify UTC using the following suffix:
@@ -3077,18 +3078,19 @@ You can specify UTC using the following suffix:
 You can also specify UTC using the following time zone name:
 
 ```
-{Etc/UTC}
+Etc/UTC
 ```
 
 The `Z` suffix is a placeholder that implies UTC when converting an [RFC
 3339-format][rfc-3339-format] value to a `TIMESTAMP` value. The value `Z` isn't
 a valid time zone for functions that accept a time zone. If you're specifying a
-time zone, or you're unsure of the format to use to specify UTC, we recommend
-using the `Etc/UTC` time zone name.
+time zone, or you're unsure of the format to use to specify UTC, use the
+`Etc/UTC` time zone name.
 
-The `Z` suffix isn't case sensitive. When using the `Z` suffix, no space is
-allowed between the `Z` and the rest of the timestamp. The following are
-examples of using the `Z` suffix and the `Etc/UTC` time zone name:
+The `Z` suffix isn't case sensitive.
+When using the `Z` suffix, no space is allowed between the `Z` and the rest of
+the timestamp. The following are examples of using the `Z` suffix and the
+`Etc/UTC` time zone name:
 
 ```
 SELECT TIMESTAMP '2014-09-27T12:30:00.45Z'
@@ -3096,7 +3098,7 @@ SELECT TIMESTAMP '2014-09-27 12:30:00.45z'
 SELECT TIMESTAMP '2014-09-27T12:30:00.45 Etc/UTC'
 ```
 
-#### Specify an offset from Coordinated Universal Time (UTC) 
+#### Offset from Coordinated Universal Time (UTC) 
 <a id="utc_offset"></a>
 
 You can specify the offset from UTC using the following format:
@@ -3122,7 +3124,8 @@ of the timestamp.
 2014-09-27 12:30:00.45-8:00
 ```
 
-#### Time zone name {: #time_zone_name}
+#### Time zone name 
+<a id="time_zone_name"></a>
 
 Format:
 
@@ -3152,16 +3155,17 @@ of the timestamp:
 2014-09-27 12:30:00.45 America/Los_Angeles
 ```
 
-Note that not all time zone names are interchangeable even if they do happen to
-report the same time during a given part of the year. For example,
-`America/Los_Angeles` reports the same time as `UTC-7:00` during daylight
-saving time (DST), but reports the same time as `UTC-8:00` outside of DST.
+Not all time zone names are interchangeable even if they happen to report the
+same time during a given part of the year. For example, `America/Los_Angeles`
+reports the same time as `UTC-7:00` during daylight saving time (DST), but
+reports the same time as `UTC-8:00` outside of DST.
 
-If a time zone isn't specified, the default time zone value is used.
+If a time zone isn't specified, the
+default time zone value is used.
 
 #### Leap seconds
 
-A timestamp is simply an offset from 1970-01-01 00:00:00 UTC, assuming there are
+A timestamp is an offset from 1970-01-01 00:00:00 UTC, assuming there are
 exactly 60 seconds per minute. Leap seconds aren't represented as part of a
 stored timestamp.
 
@@ -3180,7 +3184,7 @@ when there is a leap second.
 
 A timestamp is unaffected by daylight saving time (DST) because it represents a
 point in time. When you display a timestamp as a civil time,
-with a timezone that observes DST, the following rules apply:
+with a time zone that observes DST, the following rules apply:
 
 + During the transition from standard time to DST, one hour is skipped. A
   civil time from the skipped hour is treated the same as if it were written
@@ -3200,7 +3204,7 @@ with a timezone that observes DST, the following rules apply:
    +------------------------------+------------------------------*/
   ```
 + When there's ambiguity in how to represent a civil time in a particular
-  timezone because of DST, the later time is chosen:
+  time zone because of DST, the later time is chosen:
 
   ```googlesql
   SELECT
@@ -3233,9 +3237,9 @@ with a timezone that observes DST, the following rules apply:
 
 [rfc-3339-format]: https://datatracker.ietf.org/doc/html/rfc3339#page-10
 
-[tz-database]: http://www.iana.org/time-zones
+[tz-database]: https://www.iana.org/time-zones
 
-[tz-database-list]: http://en.wikipedia.org/wiki/List_of_tz_database_time_zones
+[tz-database-list]: https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
 
 [time-type]: #time_type
 

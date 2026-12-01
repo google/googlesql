@@ -1099,6 +1099,266 @@ TEST(JSONValueTest, NestingLevelExceedsMaxTest) {
   }
 }
 
+TEST(JSONValueTest, SpaceUsedCountsEveryNodeOfWideDocuments) {
+  // SpaceUsed counts scalar children in place and keeps only two pending child
+  // containers inline. Wide arrays and objects of scalars and of nested
+  // containers must still count every node exactly once.
+  constexpr int kNumChildren = 1000;
+
+  JSONValue array;
+  array.GetRef().SetToEmptyArray();
+  const uint64_t empty_array_space = array.GetConstRef().SpaceUsed();
+  array.GetRef().GetArrayElement(0).SetInt64(0);
+  const uint64_t element_space =
+      array.GetConstRef().SpaceUsed() - empty_array_space;
+  for (int i = 1; i < kNumChildren; ++i) {
+    array.GetRef().GetArrayElement(i).SetInt64(i);
+  }
+  EXPECT_EQ(array.GetConstRef().SpaceUsed(),
+            empty_array_space + kNumChildren * element_space);
+
+  JSONValue nested_array;
+  nested_array.GetRef().SetToEmptyArray();
+  nested_array.GetRef().GetArrayElement(0).GetArrayElement(0).SetInt64(0);
+  const uint64_t child_array_space =
+      nested_array.GetConstRef().SpaceUsed() - empty_array_space;
+  for (int i = 1; i < kNumChildren; ++i) {
+    nested_array.GetRef().GetArrayElement(i).GetArrayElement(0).SetInt64(i);
+  }
+  EXPECT_EQ(nested_array.GetConstRef().SpaceUsed(),
+            empty_array_space + kNumChildren * child_array_space);
+
+  JSONValue object;
+  object.GetRef().SetToEmptyObject();
+  const uint64_t empty_object_space = object.GetConstRef().SpaceUsed();
+  // Keys of equal length that fit inline in std::string cost the same amount.
+  object.GetRef().GetMember("k1000").SetInt64(0);
+  const uint64_t member_space =
+      object.GetConstRef().SpaceUsed() - empty_object_space;
+  for (int i = 1; i < kNumChildren; ++i) {
+    object.GetRef().GetMember(absl::StrCat("k", 1000 + i)).SetInt64(i);
+  }
+  EXPECT_EQ(object.GetConstRef().SpaceUsed(),
+            empty_object_space + kNumChildren * member_space);
+
+  JSONValue nested_object;
+  nested_object.GetRef().SetToEmptyObject();
+  nested_object.GetRef().GetMember("k1000").GetMember("v").SetInt64(0);
+  const uint64_t child_object_space =
+      nested_object.GetConstRef().SpaceUsed() - empty_object_space;
+  for (int i = 1; i < kNumChildren; ++i) {
+    nested_object.GetRef()
+        .GetMember(absl::StrCat("k", 1000 + i))
+        .GetMember("v")
+        .SetInt64(i);
+  }
+  EXPECT_EQ(nested_object.GetConstRef().SpaceUsed(),
+            empty_object_space + kNumChildren * child_object_space);
+}
+
+TEST(JSONValueTest, SpaceUsedCountsEveryNodeOfDeepDocuments) {
+  constexpr int kDepth = 100;
+
+  JSONValue single_level;
+  single_level.GetRef().GetMember("leaf").SetInt64(0);
+  const uint64_t base_space = single_level.GetConstRef().SpaceUsed();
+
+  JSONValue two_levels;
+  two_levels.GetRef().GetMember("leaf").SetInt64(1);
+  two_levels.GetRef().GetMember("next").GetMember("leaf").SetInt64(0);
+  const uint64_t level_space =
+      two_levels.GetConstRef().SpaceUsed() - base_space;
+
+  JSONValue deep;
+  JSONValueRef current = deep.GetRef();
+  for (int i = 0; i < kDepth; ++i) {
+    current.GetMember("leaf").SetInt64(i);
+    current = current.GetMember("next");
+  }
+  current.GetMember("leaf").SetInt64(kDepth);
+  EXPECT_EQ(deep.GetConstRef().SpaceUsed(), base_space + kDepth * level_space);
+}
+
+TEST(JSONValueTest, SpaceUsedAccountsForStrings) {
+  constexpr int kNumChildren = 10;
+  const std::string long_payload(100, 'x');
+
+  JSONValue scalar(int64_t{0});
+  JSONValue short_str(absl::string_view("a"));
+  JSONValue long_str(long_payload);
+  const uint64_t scalar_space = scalar.GetConstRef().SpaceUsed();
+  const uint64_t short_str_space = short_str.GetConstRef().SpaceUsed();
+  const uint64_t long_str_space = long_str.GetConstRef().SpaceUsed();
+  EXPECT_GT(short_str_space, scalar_space);
+  EXPECT_GT(long_str_space, short_str_space);
+  ASSERT_GT(long_str_space, scalar_space + long_payload.size());
+
+  const uint64_t long_str_extra = long_str_space - scalar_space;
+
+  JSONValue int_array;
+  JSONValue str_array;
+  for (int i = 0; i < kNumChildren; ++i) {
+    int_array.GetRef().GetArrayElement(i).SetInt64(i);
+    str_array.GetRef().GetArrayElement(i).SetString(long_payload);
+  }
+  EXPECT_EQ(
+      str_array.GetConstRef().SpaceUsed(),
+      int_array.GetConstRef().SpaceUsed() + kNumChildren * long_str_extra);
+
+  JSONValue int_object;
+  JSONValue str_object;
+  for (int i = 0; i < kNumChildren; ++i) {
+    std::string key = absl::StrCat("k", i);
+    int_object.GetRef().GetMember(key).SetInt64(i);
+    str_object.GetRef().GetMember(key).SetString(long_payload);
+  }
+  EXPECT_EQ(
+      str_object.GetConstRef().SpaceUsed(),
+      int_object.GetConstRef().SpaceUsed() + kNumChildren * long_str_extra);
+
+  const uint64_t long_key_extra = long_str_space - short_str_space;
+  JSONValue long_key_object;
+  for (int i = 0; i < kNumChildren; ++i) {
+    std::string key = long_payload;
+    key[0] = static_cast<char>('a' + i);
+    long_key_object.GetRef().GetMember(key).SetInt64(i);
+  }
+  EXPECT_EQ(
+      long_key_object.GetConstRef().SpaceUsed(),
+      int_object.GetConstRef().SpaceUsed() + kNumChildren * long_key_extra);
+}
+
+TEST(JSONValueTest, SpaceUsedIncludesRootHandleOverhead) {
+  const std::string long_payload(100, 'x');
+
+  JSONValue empty_array;
+  empty_array.GetRef().SetToEmptyArray();
+  const uint64_t empty_array_space = empty_array.GetConstRef().SpaceUsed();
+
+  JSONValue int_array;
+  int_array.GetRef().GetArrayElement(0).SetInt64(0);
+  const uint64_t scalar_node_space =
+      int_array.GetConstRef().SpaceUsed() - empty_array_space;
+
+  // Every non-string scalar root pays for the JSONValue handle plus one inline
+  // JSON node.
+  EXPECT_EQ(JSONValue().GetConstRef().SpaceUsed(),
+            sizeof(JSONValue) + scalar_node_space);
+  EXPECT_EQ(JSONValue(false).GetConstRef().SpaceUsed(),
+            sizeof(JSONValue) + scalar_node_space);
+  EXPECT_EQ(JSONValue(int64_t{-1}).GetConstRef().SpaceUsed(),
+            sizeof(JSONValue) + scalar_node_space);
+  EXPECT_EQ(JSONValue(uint64_t{1}).GetConstRef().SpaceUsed(),
+            sizeof(JSONValue) + scalar_node_space);
+  EXPECT_EQ(JSONValue(1.5).GetConstRef().SpaceUsed(),
+            sizeof(JSONValue) + scalar_node_space);
+
+  JSONValue str_array;
+  str_array.GetRef().GetArrayElement(0).SetString(long_payload);
+  const uint64_t str_node_space =
+      str_array.GetConstRef().SpaceUsed() - empty_array_space;
+  EXPECT_EQ(JSONValue(long_payload).GetConstRef().SpaceUsed(),
+            sizeof(JSONValue) + str_node_space);
+
+  JSONValue nested_empty_array;
+  nested_empty_array.GetRef().GetArrayElement(0).SetToEmptyArray();
+  const uint64_t empty_array_node_space =
+      nested_empty_array.GetConstRef().SpaceUsed() - empty_array_space;
+  EXPECT_EQ(empty_array_space, sizeof(JSONValue) + empty_array_node_space);
+
+  JSONValue empty_object;
+  empty_object.GetRef().SetToEmptyObject();
+  JSONValue nested_empty_object;
+  nested_empty_object.GetRef().GetArrayElement(0).SetToEmptyObject();
+  const uint64_t empty_object_node_space =
+      nested_empty_object.GetConstRef().SpaceUsed() - empty_array_space;
+  EXPECT_EQ(empty_object.GetConstRef().SpaceUsed(),
+            sizeof(JSONValue) + empty_object_node_space);
+}
+
+TEST(JSONValueTest, SpaceUsedCountsEveryNodeOfBranchingDocuments) {
+  // Measure single-branch baselines where each container has at most one child
+  // container, so the pending stack is not used.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue obj_shell,
+                       JSONValue::ParseJSONString(R"({"s": 0})"));
+  const uint64_t obj_shell_space = obj_shell.GetConstRef().SpaceUsed();
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue obj_with_array_child,
+                       JSONValue::ParseJSONString(R"({"s": 0, "c0": [0]})"));
+  const uint64_t array_member_space =
+      obj_with_array_child.GetConstRef().SpaceUsed() - obj_shell_space;
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue array_shell,
+                       JSONValue::ParseJSONString("[0]"));
+  const uint64_t array_shell_space = array_shell.GetConstRef().SpaceUsed();
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue array_with_obj_child,
+                       JSONValue::ParseJSONString(R"([0, {"s": 0}])"));
+  const uint64_t obj_element_space =
+      array_with_obj_child.GetConstRef().SpaceUsed() - array_shell_space;
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      JSONValue obj_with_leaf_array,
+      JSONValue::ParseJSONString(
+          R"({"s": 0, "a0": [0, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]})"));
+  const uint64_t leaf_member_space =
+      obj_with_leaf_array.GetConstRef().SpaceUsed() - obj_shell_space;
+
+  // Alternating object, array, object, array tree where containers hold
+  // multiple child containers, so pending overflows its inline storage and
+  // popped containers push siblings onto a non-empty stack.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue tree, JSONValue::ParseJSONString(R"json({
+        "s": 0,
+        "c0": [
+          0,
+          {
+            "s": 0,
+            "a0": [0, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"],
+            "a1": [1, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]
+          },
+          {
+            "s": 1,
+            "a0": [0, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"],
+            "a1": [1, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]
+          }
+        ],
+        "c1": [
+          1,
+          {
+            "s": 0,
+            "a0": [0, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"],
+            "a1": [1, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]
+          },
+          {
+            "s": 1,
+            "a0": [0, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"],
+            "a1": [1, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]
+          }
+        ],
+        "c2": [
+          2,
+          {
+            "s": 0,
+            "a0": [0, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"],
+            "a1": [1, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]
+          },
+          {
+            "s": 1,
+            "a0": [0, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"],
+            "a1": [1, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]
+          }
+        ]
+      })json"));
+
+  // The root object shell holds 3 array members named c0 through c2. Each array
+  // adds 2 object elements for 6 total, and each nested object adds 2 leaf
+  // array members named a0 and a1 for 12 total.
+  const uint64_t expected_space = obj_shell_space + 3 * array_member_space +
+                                  6 * obj_element_space +
+                                  12 * leaf_member_space;
+  EXPECT_EQ(tree.GetConstRef().SpaceUsed(), expected_space);
+}
+
 TEST(JSONValueTest, NormalizedEqualsNull) {
   constexpr int64_t kInt64Value = 1;
   JSONValue value;

@@ -292,7 +292,8 @@ const GraphElementType* MakeGraphElementType(
   const GraphElementType* graph_element_type;
   type_factory = type_factory ? type_factory : static_type_factory();
   GOOGLESQL_CHECK_OK(type_factory->MakeGraphElementType(
-      graph_reference, element_kind, property_types, &graph_element_type));
+      graph_reference, element_kind, property_types,
+      /*element_tables=*/{}, &graph_element_type));
   return graph_element_type;
 }
 
@@ -304,7 +305,8 @@ const GraphElementType* MakeDynamicGraphElementType(
   const GraphElementType* graph_element_type;
   type_factory = type_factory ? type_factory : static_type_factory();
   GOOGLESQL_CHECK_OK(type_factory->MakeDynamicGraphElementType(
-      graph_reference, element_kind, property_types, &graph_element_type));
+      graph_reference, element_kind, property_types,
+      /*element_tables=*/{}, &graph_element_type));
   return graph_element_type;
 }
 

@@ -37,6 +37,15 @@
 #include "absl/types/span.h"
 namespace googlesql {
 
+// Orders catalog objects (e.g. GraphElementTable, GraphPropertyDeclaration) by
+// `Name()` to produce deterministic orderings.
+template <typename T>
+struct CompareByName {
+  bool operator()(const T* lhs, const T* rhs) const {
+    return lhs->Name() < rhs->Name();
+  }
+};
+
 // Helper function that is used to determine a type is or contains in its
 // nesting structure a GraphElement or GraphPath type.
 bool TypeIsOrContainsGraphElement(const Type* type);
@@ -185,6 +194,14 @@ absl::StatusOr<std::optional<Value>> IntersectPeriods(const Value& period1,
 // and `point` is a valid non-null TIMESTAMP value.
 absl::StatusOr<bool> PeriodContainsPoint(const Value& period,
                                          const Value& point);
+
+// Returns the edge tables in `edge_tables` whose source and/or destination
+// node table is in `element_tables`, sorted alphabetically by edge table name.
+// Edge tables with both source and destination node tables in `element_tables`
+// are only collected once.
+absl::StatusOr<std::vector<const GraphEdgeTable*>> GetConnectedEdgeTables(
+    const absl::flat_hash_set<const GraphEdgeTable*>& edge_tables,
+    absl::Span<const GraphElementTable* const> element_tables);
 
 }  // namespace googlesql
 

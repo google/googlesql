@@ -1483,6 +1483,67 @@ TEST(CompiledPatternTest, WrongNumberOfPatternVarsPassedToAddRow) {
               StatusIs(absl::StatusCode::kInternal));
 }
 
+TEST(CompiledPatternTest, CancellationCheckInFinalize) {
+  int check_count = 0;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<MatchPartition> partition,
+      CreateMatchPartition(
+          "A+", {.match_options = {.cancellation_check =
+                                       [&check_count]() -> absl::Status {
+                   if (++check_count >= 2) {
+                     return absl::CancelledError("cancelled");
+                   }
+                   return absl::OkStatus();
+                 }},
+                 .after_match_skip_mode =
+                     ResolvedMatchRecognizeScanEnums::NEXT_ROW}));
+  for (int i = 0; i < 2500; ++i) {
+    GOOGLESQL_ASSERT_OK(partition->AddRow({true}));
+  }
+  EXPECT_THAT(partition->Finalize(), StatusIs(absl::StatusCode::kCancelled));
+  EXPECT_GE(check_count, 2);
+}
+
+TEST(CompiledPatternTest, CancellationCheckInLongestMatchMode) {
+  int check_count = 0;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<MatchPartition> partition,
+      CreateMatchPartition(
+          "A+", {.match_options = {.cancellation_check =
+                                       [&check_count]() -> absl::Status {
+                   if (++check_count >= 2) {
+                     return absl::CancelledError("cancelled");
+                   }
+                   return absl::OkStatus();
+                 }},
+                 .longest_match_mode_sql = "true"}));
+  for (int i = 0; i < 2500; ++i) {
+    GOOGLESQL_ASSERT_OK(partition->AddRow({true}));
+  }
+  EXPECT_THAT(partition->Finalize(), StatusIs(absl::StatusCode::kCancelled));
+  EXPECT_GE(check_count, 2);
+}
+
+TEST(CompiledPatternTest, CancellationCheckInAddRow) {
+  int check_count = 0;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<MatchPartition> partition,
+      CreateMatchPartition(
+          "A+", {.match_options = {
+                     .cancellation_check = [&check_count]() -> absl::Status {
+                       if (++check_count >= 2) {
+                         return absl::CancelledError("cancelled");
+                       }
+                       return absl::OkStatus();
+                     }}}));
+  for (int i = 0; i < 2500; ++i) {
+    GOOGLESQL_ASSERT_OK(partition->AddRow({true}));
+  }
+  EXPECT_THAT(partition->AddRow({false}),
+              StatusIs(absl::StatusCode::kCancelled));
+  EXPECT_GE(check_count, 2);
+}
+
 class LongestMatchModeAsQueryParamTest
     : public ::testing::TestWithParam<std::tuple<bool, Value, bool>> {
  public:

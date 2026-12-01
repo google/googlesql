@@ -24,6 +24,7 @@
 #include "googlesql/public/catalog.h"
 #include "googlesql/public/constant.h"
 #include "googlesql/public/function.h"
+#include "googlesql/public/property_graph.h"
 #include "googlesql/public/type.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -152,9 +153,15 @@ class MultiCatalog : public Catalog {
                                        int* num_names_consumed,
                                        const Table** table) override;
 
+  using Catalog::FindPropertyGraph;  // Support non-virtual signatures.
   absl::Status FindPropertyGraph(absl::Span<const std::string> path,
                                  const PropertyGraph*& property_graph,
                                  const FindOptions& options) override;
+  using Catalog::FindPropertyGraphType;  // Support non-virtual signatures.
+  absl::Status FindPropertyGraphType(
+      absl::Span<const std::string> path,
+      const PropertyGraphType*& property_graph_type,
+      const FindOptions& options) override;
 
   // The Suggest*() functions look for suggestions in order based on the
   // catalog_list_, and return the first non-empty suggestion found.

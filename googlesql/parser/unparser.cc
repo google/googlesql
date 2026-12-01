@@ -349,8 +349,14 @@ void Unparser::visitASTTableClause(const ASTTableClause* node, void* data) {
   if (node->table_path() != nullptr) {
     node->table_path()->Accept(this, data);
   }
+  if (node->versioned_table_path() != nullptr) {
+    node->versioned_table_path()->Accept(this, data);
+  }
   if (node->tvf() != nullptr) {
     node->tvf()->Accept(this, data);
+  }
+  if (node->string_literal() != nullptr) {
+    node->string_literal()->Accept(this, data);
   }
   if (node->table_subquery() != nullptr) {
     print("(");
@@ -2129,6 +2135,13 @@ void Unparser::visitASTWithTimestamp(const ASTWithTimestamp* node, void* data) {
   visitASTChildren(node, data);
 }
 
+void Unparser::visitASTContextShiftClause(const ASTContextShiftClause* node,
+                                          void* data) {
+  print("AT (");
+  visitASTChildren(node, data);
+  print(")");
+}
+
 void Unparser::visitASTUnnestExpression(const ASTUnnestExpression* node,
                                         void* data) {
   print("UNNEST(");
@@ -2177,7 +2190,23 @@ void Unparser::visitASTExpressionList(const ASTExpressionList* node,
 
 void Unparser::visitASTForVersionClause(const ASTForVersionClause* node,
                                         void* data) {
-  print("FOR SYSTEM_TIME AS OF ");
+  print("FOR ");
+  switch (node->version_type()) {
+    case ASTForVersionClause::SYSTEM_TIME:
+      print("SYSTEM_TIME ");
+      break;
+    case ASTForVersionClause::TIMESTAMP:
+      print("TIMESTAMP ");
+      break;
+    case ASTForVersionClause::VERSION:
+      print("VERSION ");
+      break;
+    case ASTForVersionClause::VERSION_TYPE_UNSPECIFIED:
+      ABSL_LOG(ERROR) << "FOR ... AS OF version_type is unspecified";
+      print("<UNSPECIFIED VERSION TYPE>");
+      break;
+  }
+  print("AS OF ");
   visitASTChildren(node, data);
 }
 
@@ -2619,6 +2648,9 @@ void Unparser::visitASTUpdateConstructor(const ASTUpdateConstructor* node,
   print("UPDATE");
   UnparseFunctionArguments(node->function(), node->function()->arguments(),
                            data);
+  if (node->function()->context_shift_clause() != nullptr) {
+    node->function()->context_shift_clause()->Accept(this, data);
+  }
   node->braced_constructor()->Accept(this, data);
 }
 
@@ -2786,6 +2818,12 @@ void Unparser::visitASTPathExpression(const ASTPathExpression* node,
   PrintCloseParenIfNeeded(node);
 }
 
+void Unparser::visitASTPathExpressionWithVersion(
+    const ASTPathExpressionWithVersion* node, void* data) {
+  node->path_expr()->Accept(this, data);
+  node->at_version_clause()->Accept(this, data);
+}
+
 void Unparser::visitASTParameterExpr(const ASTParameterExpr* node, void* data) {
   if (node->name() == nullptr) {
     print("?");
@@ -2925,7 +2963,8 @@ void Unparser::visitASTConcatExpr(const ASTConcatExpr* node, void* data) {
 
 static bool IsPostfix(ASTUnaryExpression::Op op) {
   return op == ASTUnaryExpression::IS_UNKNOWN ||
-         op == ASTUnaryExpression::IS_NOT_UNKNOWN;
+         op == ASTUnaryExpression::IS_NOT_UNKNOWN ||
+         op == ASTUnaryExpression::IS_ANY;
 }
 
 void Unparser::visitASTUnaryExpression(const ASTUnaryExpression* node,
@@ -3046,6 +3085,10 @@ void Unparser::visitASTBinaryExpression(const ASTBinaryExpression* node,
 
 void Unparser::visitASTBitwiseShiftExpression(
     const ASTBitwiseShiftExpression* node, void* data) {
+  if (!ThreadHasEnoughStack()) {
+    println("<Complex nested expression truncated>");
+    return;
+  }
   PrintOpenParenIfNeeded(node);
   node->child(0)->Accept(this, data);
   print(node->is_left_shift() ? "<<" : ">>");
@@ -3235,6 +3278,9 @@ void Unparser::visitASTFunctionCall(const ASTFunctionCall* node, void* data) {
   UnparseFunctionArguments(node, arguments, data);
   if (node->hint() != nullptr) {
     node->hint()->Accept(this, data);
+  }
+  if (node->context_shift_clause() != nullptr) {
+    node->context_shift_clause()->Accept(this, data);
   }
   PrintCloseParenIfNeeded(node);
 }

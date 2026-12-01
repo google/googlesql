@@ -55,8 +55,7 @@ public final class FunctionArgumentType implements Serializable {
   private final int numOccurrences;
   private final FunctionArgumentTypeOptions options;
   private final LambdaArgument lambda;
-
-  // TODO: b/490102087 - Add TypeModifiers field.
+  @Nullable private final TypeModifiers typeModifiers;
 
   public FunctionArgumentType(
       SignatureArgumentKind kind, FunctionArgumentTypeOptions options, int numOccurrences) {
@@ -66,36 +65,48 @@ public final class FunctionArgumentType implements Serializable {
     this.numOccurrences = numOccurrences;
     this.options = options;
     this.lambda = null;
+    this.typeModifiers = null;
     validate();
   }
 
-  public FunctionArgumentType(Type type, FunctionArgumentTypeOptions options, int numOccurrences) {
+  /**
+   * Constructs a fixed-type function argument with optional {@link TypeModifiers}.
+   *
+   * @param typeModifiers the type modifiers for this argument, or {@code null} to default to empty
+   *     {@link TypeModifiers}
+   */
+  public FunctionArgumentType(
+      Type type,
+      FunctionArgumentTypeOptions options,
+      int numOccurrences,
+      @Nullable TypeModifiers typeModifiers) {
     this.kind = SignatureArgumentKind.ARG_KIND_EXPR_FIXED;
     this.type = type;
     this.numOccurrences = numOccurrences;
     this.options = options;
     this.lambda = null;
+    this.typeModifiers = typeModifiers != null ? typeModifiers : new TypeModifiers();
     validate();
+  }
+
+  public FunctionArgumentType(Type type, FunctionArgumentTypeOptions options, int numOccurrences) {
+    this(type, options, numOccurrences, /* typeModifiers= */ null);
   }
 
   public FunctionArgumentType(
       SignatureArgumentKind kind, ArgumentCardinality cardinality, int numOccurrences) {
-    checkArgument(kind != SignatureArgumentKind.ARG_KIND_EXPR_FIXED);
-    this.kind = kind;
-    this.type = null;
-    this.numOccurrences = numOccurrences;
-    this.options = FunctionArgumentTypeOptions.builder().setCardinality(cardinality).build();
-    this.lambda = null;
-    validate();
+    this(
+        kind,
+        FunctionArgumentTypeOptions.builder().setCardinality(cardinality).build(),
+        numOccurrences);
   }
 
   public FunctionArgumentType(Type type, ArgumentCardinality cardinality, int numOccurrences) {
-    this.kind = SignatureArgumentKind.ARG_KIND_EXPR_FIXED;
-    this.type = type;
-    this.numOccurrences = numOccurrences;
-    this.options = FunctionArgumentTypeOptions.builder().setCardinality(cardinality).build();
-    this.lambda = null;
-    validate();
+    this(
+        type,
+        FunctionArgumentTypeOptions.builder().setCardinality(cardinality).build(),
+        numOccurrences,
+        /* typeModifiers= */ null);
   }
 
   public FunctionArgumentType(
@@ -112,6 +123,7 @@ public final class FunctionArgumentType implements Serializable {
     lambda.argumentTypes = lambdaArgumentTypes;
     lambda.bodyType = lambdaBodyType;
     this.lambda = lambda;
+    this.typeModifiers = null;
     validate();
   }
 
@@ -121,15 +133,15 @@ public final class FunctionArgumentType implements Serializable {
   }
 
   public FunctionArgumentType(Type type, ArgumentCardinality cardinality) {
-    this(type, cardinality, -1);
+    this(type, cardinality, /* numOccurrences= */ -1);
   }
 
   public FunctionArgumentType(SignatureArgumentKind kind) {
-    this(kind, ArgumentCardinality.REQUIRED, -1);
+    this(kind, ArgumentCardinality.REQUIRED, /* numOccurrences= */ -1);
   }
 
   public FunctionArgumentType(Type type) {
-    this(type, ArgumentCardinality.REQUIRED, -1);
+    this(type, ArgumentCardinality.REQUIRED, /* numOccurrences= */ -1);
   }
 
   public boolean isConcrete() {
@@ -188,6 +200,15 @@ public final class FunctionArgumentType implements Serializable {
     return kind;
   }
 
+  /**
+   * Returns TypeModifiers of the argument when it's fixed (empty if unspecified), or null if it's
+   * templated or lambda.
+   */
+  @Nullable
+  public TypeModifiers getTypeModifiers() {
+    return typeModifiers;
+  }
+
   public String debugString(boolean verbose) {
     StringBuilder builder = new StringBuilder();
     builder.append(isRepeated() ? "repeated" : isOptional() ? "optional" : "");
@@ -221,6 +242,10 @@ public final class FunctionArgumentType implements Serializable {
       builder.append("->").append(lambda.bodyType.debugString(verbose)).append(">");
     } else {
       builder.append(signatureArgumentKindToString(kind));
+    }
+
+    if (typeModifiers != null && !typeModifiers.isEmpty()) {
+      builder.append(" ").append(typeModifiers.debugString());
     }
 
     if (verbose) {
@@ -338,6 +363,9 @@ public final class FunctionArgumentType implements Serializable {
     if (type != null) {
       type.serialize(builder.getTypeBuilder(), fileDescriptorSetsBuilder);
     }
+    if (typeModifiers != null && !typeModifiers.isEmpty()) {
+      builder.setTypeModifiers(typeModifiers.serialize());
+    }
 
     if (kind == SignatureArgumentKind.ARG_KIND_LAMBDA) {
       checkArgument(lambda != null);
@@ -358,11 +386,21 @@ public final class FunctionArgumentType implements Serializable {
 
     if (kind == SignatureArgumentKind.ARG_KIND_EXPR_FIXED) {
       Type argType = factory.deserialize(proto.getType(), pools);
+      TypeModifiers typeModifiers =
+          proto.hasTypeModifiers()
+              ? TypeModifiers.deserialize(proto.getTypeModifiers())
+              : new TypeModifiers();
       return new FunctionArgumentType(
           argType,
           FunctionArgumentTypeOptions.deserialize(proto.getOptions(), pools, argType, factory),
-          proto.getNumOccurrences());
-    } else if (kind == SignatureArgumentKind.ARG_KIND_LAMBDA) {
+          proto.getNumOccurrences(),
+          typeModifiers);
+    }
+    checkArgument(
+        !proto.hasTypeModifiers(),
+        "TypeModifiers are only allowed for ARG_KIND_EXPR_FIXED, but got %s",
+        kind);
+    if (kind == SignatureArgumentKind.ARG_KIND_LAMBDA) {
       List<FunctionArgumentType> argumentTypes = new ArrayList<>();
       for (FunctionArgumentTypeProto argType : proto.getLambda().getArgumentList()) {
         argumentTypes.add(deserialize(argType, pools));
@@ -373,14 +411,12 @@ public final class FunctionArgumentType implements Serializable {
           bodyType,
           FunctionArgumentTypeOptions.deserialize(
               proto.getOptions(), pools, /* argType= */ null, factory));
-
-    } else {
-      return new FunctionArgumentType(
-          kind,
-          FunctionArgumentTypeOptions.deserialize(
-              proto.getOptions(), pools, /* argType= */ null, factory),
-          proto.getNumOccurrences());
     }
+    return new FunctionArgumentType(
+        kind,
+        FunctionArgumentTypeOptions.deserialize(
+            proto.getOptions(), pools, /* argType= */ null, factory),
+        proto.getNumOccurrences());
   }
 
   private void validate() {

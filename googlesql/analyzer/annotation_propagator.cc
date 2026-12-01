@@ -17,10 +17,12 @@
 #include "googlesql/analyzer/annotation_propagator.h"
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "googlesql/common/errors.h"
+#include "googlesql/common/sql_function_utils.h"
 #include "googlesql/parser/ast_node.h"
 #include "googlesql/parser/parse_tree_errors.h"
 #include "googlesql/public/analyzer_options.h"
@@ -30,8 +32,6 @@
 #include "googlesql/public/annotation/vector_encoding.h"
 #include "googlesql/public/function.h"
 #include "googlesql/public/options.pb.h"
-#include "googlesql/public/sql_function.h"
-#include "googlesql/public/templated_sql_function.h"
 #include "googlesql/public/types/annotation.h"
 #include "googlesql/public/types/type_factory.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
@@ -172,54 +172,16 @@ static absl::Status CheckAndPropagateAnnotationsImpl(
   return absl::OkStatus();
 }
 
-static bool IsSqlFunctionCall(const ResolvedNode& expr) {
-  if (!expr.Is<ResolvedFunctionCallBase>()) {
-    return false;
-  }
-  const Function* function = expr.GetAs<ResolvedFunctionCallBase>()->function();
-  return function->Is<SQLFunctionInterface>() ||
-         function->Is<TemplatedSQLFunction>();
-}
-
 // Annotation propagation in SQL functions is defined to be exactly that outside
 // of them. It is not to be customized by annotation specs.
 static absl::Status PropagateAnnotationsForSqlFunctionCall(ResolvedExpr& expr) {
-  const Function* function = expr.GetAs<ResolvedFunctionCallBase>()->function();
-  const ResolvedFunctionCallInfo* function_call_info = nullptr;
-  switch (expr.node_kind()) {
-    case RESOLVED_FUNCTION_CALL: {
-      function_call_info =
-          expr.GetAs<ResolvedFunctionCall>()->function_call_info().get();
-      break;
-    }
-    case RESOLVED_AGGREGATE_FUNCTION_CALL: {
-      function_call_info = expr.GetAs<ResolvedAggregateFunctionCall>()
-                               ->function_call_info()
-                               .get();
-      break;
-    }
-    default:
-      GOOGLESQL_RET_CHECK_FAIL() << "Unsupported node kind: " << expr.node_kind_string();
-  }
-
-  AnnotatedType resolved_annotated_type(nullptr, nullptr);
-  if (function_call_info == nullptr ||
-      !function_call_info->Is<TemplatedSQLFunctionCall>()) {
-    GOOGLESQL_RET_CHECK(!function->Is<TemplatedSQLFunction>());
-    GOOGLESQL_RET_CHECK(function->Is<SQLFunctionInterface>());
-    resolved_annotated_type = function->GetAs<SQLFunctionInterface>()
-                                  ->FunctionExpression()
-                                  ->annotated_type();
-  } else {
-    GOOGLESQL_RET_CHECK(function->Is<TemplatedSQLFunction>() ||
-              function->Is<SQLFunction>());
-    resolved_annotated_type =
-        function_call_info->GetAs<TemplatedSQLFunctionCall>()
-            ->expr()
-            ->annotated_type();
-  }
-
-  const auto [resolved_type, annotations] = resolved_annotated_type;
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::optional<SqlFunctionBodyInfo> body_info,
+      ExtractSqlFunctionBodyInfo(*expr.GetAs<ResolvedFunctionCallBase>()));
+  GOOGLESQL_RET_CHECK(body_info.has_value());
+  const ResolvedExpr* body_expr = body_info->body_expr;
+  GOOGLESQL_RET_CHECK(body_expr != nullptr);
+  const auto [resolved_type, annotations] = body_expr->annotated_type();
 
   // The resolved type must be identical except for annotations.
   // Any propagation errors (e.g. conflicting annotations) would have
@@ -249,7 +211,8 @@ absl::Status AnnotationPropagator::CheckAndPropagateAnnotations(
   if (resolved_node->IsExpression()) {
     auto* expr = resolved_node->GetAs<ResolvedExpr>();
 
-    if (IsSqlFunctionCall(*resolved_node)) {
+    if (expr->Is<ResolvedFunctionCallBase>() &&
+        IsSqlDefined(expr->GetAs<ResolvedFunctionCallBase>()->function())) {
       return PropagateAnnotationsForSqlFunctionCall(*expr);
     }
 

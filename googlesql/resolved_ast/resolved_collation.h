@@ -52,8 +52,8 @@ class ResolvedCollation {
   ResolvedCollation() = default;
 
   // ResolvedCollation is movable.
-  ResolvedCollation(ResolvedCollation&&) = default;
-  ResolvedCollation& operator=(ResolvedCollation&& that) = default;
+  ResolvedCollation(ResolvedCollation&&) noexcept = default;
+  ResolvedCollation& operator=(ResolvedCollation&& that) noexcept = default;
 
   // When copied, the underlying string in <collation_name_> is shared. See
   // googlesql::SimpleValue for more detail.

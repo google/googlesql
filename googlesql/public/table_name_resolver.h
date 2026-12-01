@@ -53,33 +53,40 @@ namespace table_name_resolver {
 // If <tvf_names> is not null, then <tvf_names> will be cleared first.
 // Then each TVF node path expression encountered during analysis will
 // be collected in <tvf_names>
+//
+// If <string_literal_table_names> is not null, it's cleared first, and the
+// value of each STRING literal table reference (FROM 'path' or TABLE 'path') is
+// collected in it. If it's null, a STRING literal table reference is an error.
+// It must be null if <table_resolution_time_info_map> is not null.
 absl::Status FindTableNamesAndResolutionTime(
     absl::string_view sql, const ASTStatement& statement,
     const AnalyzerOptions& analyzer_options, TypeFactory* type_factory,
     Catalog* catalog, TableNamesSet* table_names,
     TableResolutionTimeInfoMap* table_resolution_time_info_map,
-    TableNamesSet* tvf_names = nullptr);
+    TableNamesSet* tvf_names = nullptr,
+    StringLiteralTableNamesSet* string_literal_table_names = nullptr);
 
 // Traverses a script, computing a list of names of all tables referenced by
 // any statement or expression within the script.
 //
 // This works similarly to FindTableNamesAndResolutionTime(), with <catalog>,
 // <type_factory>, and <table_resolution_time_info_map> all nullptr.
-absl::Status FindTableNamesInScript(absl::string_view sql,
-                                    const ASTScript& script,
-                                    const AnalyzerOptions& analyzer_options,
-                                    TableNamesSet* table_names,
-                                    TableNamesSet* tvf_names = nullptr);
+absl::Status FindTableNamesInScript(
+    absl::string_view sql, const ASTScript& script,
+    const AnalyzerOptions& analyzer_options, TableNamesSet* table_names,
+    TableNamesSet* tvf_names = nullptr,
+    StringLiteralTableNamesSet* string_literal_table_names = nullptr);
 
-inline absl::Status FindTables(absl::string_view sql,
-                               const ASTStatement& statement,
-                               const AnalyzerOptions& analyzer_options,
-                               TableNamesSet* table_names,
-                               TableNamesSet* tvf_names = nullptr) {
+inline absl::Status FindTables(
+    absl::string_view sql, const ASTStatement& statement,
+    const AnalyzerOptions& analyzer_options, TableNamesSet* table_names,
+    TableNamesSet* tvf_names = nullptr,
+    StringLiteralTableNamesSet* string_literal_table_names = nullptr) {
   return FindTableNamesAndResolutionTime(
       sql, statement, analyzer_options, /* type_factory = */ nullptr,
       /* catalog = */ nullptr, table_names,
-      /* table_resolution_time_info_map = */ nullptr, tvf_names);
+      /* table_resolution_time_info_map = */ nullptr, tvf_names,
+      string_literal_table_names);
 }
 
 }  // namespace table_name_resolver

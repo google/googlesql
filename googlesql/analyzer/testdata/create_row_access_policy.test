@@ -198,9 +198,6 @@ CreateRowAccessPolicyStmt
 ==
 
 # Create named policy, predicate with subquery of another table.
-# The ExtractTableNames tests don't work because the table in the subquery
-# is not included in extracted tables.
-[no_test_extract_table_names]
 
 create row access policy p1 on KeyValue grant to ("foo@google.com")
 filter using(abs(key) in (select key from KeyValue2));

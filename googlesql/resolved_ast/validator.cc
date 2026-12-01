@@ -1397,9 +1397,9 @@ absl::Status Validator::ValidateResolvedAggregateFunctionCall(
     const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedAggregateFunctionCall* aggregate_function_call) {
   PushErrorContext push(this, aggregate_function_call);
-  VALIDATOR_RET_CHECK_EQ(aggregate_function_call->generic_argument_list_size(),
-                         0)
-      << "Aggregate functions do not support generic arguments yet";
+  // `generic_argument_list` (used for lambda arguments to SQL aggregate
+  // functions) is validated against the concrete signature by
+  // ValidateResolvedFunctionCallBase below.
   if (!aggregate_function_call->group_by_aggregate_list().empty()) {
     VALIDATOR_RET_CHECK(!aggregate_function_call->group_by_list().empty())
         << "Multi-level aggregation requires a non-empty group by list";
@@ -7510,6 +7510,8 @@ absl::Status Validator::ValidateResolvedInsertStmt(
     VALIDATOR_RET_CHECK_EQ(query_output_column_list.size(),
                            inserted_columns.size());
     for (int i = 0; i < query_output_column_list.size(); ++i) {
+      // TODO: Relax for `USING` columns once input source types
+      // can differ from the target column type.
       VALIDATOR_RET_CHECK(query_output_column_list[i].type()->Equals(
           inserted_columns[i].type()));
       VALIDATOR_RET_CHECK(
@@ -7531,8 +7533,94 @@ absl::Status Validator::ValidateResolvedInsertStmt(
         const ResolvedExpr* expr = dml_value->value();
         GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns,
                                              /*visible_parameters=*/{}, expr));
+        // TODO: Relax for `USING` columns once input source types
+        // can differ from the target column type.
         VALIDATOR_RET_CHECK(expr->type()->Equals(inserted_columns[i].type()));
+        if (stmt->timestamp_version_column() != nullptr &&
+            inserted_columns[i] == stmt->timestamp_version_column()->column()) {
+          VALIDATOR_RET_CHECK_NE(expr->node_kind(), RESOLVED_DMLDEFAULT)
+              << "DEFAULT is not allowed for timestamp_version_column";
+        }
       }
+    }
+  }
+
+  if (stmt->insert_column_using_list().empty()) {
+    VALIDATOR_RET_CHECK(stmt->insert_row_column_list().empty());
+  } else {
+    // Statement-level invariants: `USING` requires `INSERT OR UPDATE` on a
+    // top-level statement without `ON CONFLICT`, aligns 1:1 with
+    // `insert_column_list`, and must have at least one active `using_expr`.
+    VALIDATOR_RET_CHECK(language_options_.LanguageFeatureEnabled(
+        FEATURE_INSERT_OR_UPDATE_USING));
+    VALIDATOR_RET_CHECK_EQ(array_element_column, nullptr)
+        << "Nested INSERT cannot have insert_column_using_list";
+    VALIDATOR_RET_CHECK_EQ(stmt->insert_mode(), ResolvedInsertStmt::OR_UPDATE);
+    VALIDATOR_RET_CHECK(stmt->on_conflict_clause() == nullptr);
+    VALIDATOR_RET_CHECK_EQ(stmt->insert_column_using_list_size(),
+                           stmt->insert_column_list_size());
+    bool has_using_expr = false;
+    for (const std::unique_ptr<const ResolvedInsertColumnUsingItem>& item :
+         stmt->insert_column_using_list()) {
+      VALIDATOR_RET_CHECK(item != nullptr);
+      if (item->using_expr() != nullptr) {
+        has_using_expr = true;
+      }
+    }
+    VALIDATOR_RET_CHECK(has_using_expr)
+        << "insert_column_using_list must have at least one non-null "
+           "using_expr";
+
+    // Validate `insert_row_column_list`: absent for query-based `INSERT`, and
+    // aligned 1:1 with `insert_column_list` (matching target column types) for
+    // `VALUES`.
+    // TODO: Allow `USING` columns to have source types differing
+    // from the target column type (checking non-`USING` columns against
+    // `inserted_columns` and `row_list` values against
+    // `insert_row_column_list`).
+    if (stmt->query() != nullptr) {
+      VALIDATOR_RET_CHECK(stmt->insert_row_column_list().empty());
+    } else {
+      VALIDATOR_RET_CHECK_EQ(stmt->insert_row_column_list_size(),
+                             stmt->insert_column_list_size());
+      for (int i = 0; i < stmt->insert_row_column_list_size(); ++i) {
+        const ResolvedColumn& row_col = stmt->insert_row_column_list(i);
+        GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(row_col));
+        VALIDATOR_RET_CHECK(row_col.type()->Equals(inserted_columns[i].type()));
+      }
+    }
+
+    // Validate per-column `USING` constraints (`WITH TIMESTAMP` exclusion,
+    // target column `READ` access for reading the existing value on conflict,
+    // and each `ResolvedInsertColumnUsingItem` itself).
+    for (int i = 0; i < stmt->insert_column_using_list_size(); ++i) {
+      const ResolvedColumn& target_col = stmt->insert_column_list(i);
+      if (stmt->timestamp_version_column() != nullptr &&
+          target_col == stmt->timestamp_version_column()->column()) {
+        VALIDATOR_RET_CHECK(stmt->insert_column_using_list(i)->using_expr() ==
+                            nullptr)
+            << "WITH TIMESTAMP column cannot have a USING expression";
+      }
+      if (stmt->insert_column_using_list(i)->using_expr() != nullptr &&
+          !stmt->column_access_list().empty()) {
+        const ResolvedColumnList& scan_columns =
+            stmt->table_scan()->column_list();
+        VALIDATOR_RET_CHECK_EQ(stmt->column_access_list_size(),
+                               scan_columns.size());
+        const auto scan_it = absl::c_find(scan_columns, target_col);
+        VALIDATOR_RET_CHECK(scan_it != scan_columns.end());
+        const int scan_idx =
+            static_cast<int>(std::distance(scan_columns.begin(), scan_it));
+        VALIDATOR_RET_CHECK(
+            (stmt->column_access_list(scan_idx) & ResolvedStatement::READ) != 0)
+            << "Target column with USING expression must have READ access in "
+               "column_access_list";
+      }
+      const ResolvedColumn& input_col = (stmt->query() != nullptr)
+                                            ? stmt->query_output_column_list(i)
+                                            : stmt->insert_row_column_list(i);
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedInsertColumnUsingItem(
+          stmt->insert_column_using_list(i), target_col, input_col));
     }
   }
 
@@ -7556,6 +7644,95 @@ absl::Status Validator::ValidateResolvedInsertStmt(
     VALIDATOR_RET_CHECK(stmt->table_scan() != nullptr);
     GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOnConflictClause(stmt->on_conflict_clause(),
                                                      visible_columns));
+  }
+
+  return absl::OkStatus();
+}
+
+absl::Status Validator::ValidateResolvedInsertColumnUsingItem(
+    const ResolvedInsertColumnUsingItem* item,
+    const ResolvedColumn& target_column, const ResolvedColumn& input_column) {
+  PushErrorContext push(this, item);
+  VALIDATOR_RET_CHECK(item != nullptr);
+
+  // Columns without a `USING` clause are represented by an empty placeholder.
+  if (item->using_expr() == nullptr) {
+    VALIDATOR_RET_CHECK(item->default_expr() == nullptr);
+    return absl::OkStatus();
+  }
+
+  std::set<ResolvedColumn> using_visible_columns = {target_column,
+                                                    input_column};
+  {
+    // Intended difference: the annotations on `insert_column_using_list` make
+    // all target table and incoming row columns visible, whereas each
+    // ResolvedInsertColumnUsingItem's `using_expr` may only reference its own
+    // `target_column` and `input_column`.
+    ScopedSkipColumnVisibilityComparison skip_comparison(this);
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
+        using_visible_columns, /*visible_parameters=*/{}, item->using_expr()));
+  }
+  VALIDATOR_RET_CHECK(item->using_expr()->type()->Equals(target_column.type()));
+
+  // Unwrap an optional assignment-coercion cast and verify `using_expr` is a
+  // direct scalar, non-operator `ResolvedFunctionCall` with positional
+  // arguments.
+  const ResolvedExpr* unwrapped_using_expr = item->using_expr();
+  if (unwrapped_using_expr->Is<ResolvedCast>()) {
+    unwrapped_using_expr = unwrapped_using_expr->GetAs<ResolvedCast>()->expr();
+  }
+  VALIDATOR_RET_CHECK(unwrapped_using_expr != nullptr);
+  VALIDATOR_RET_CHECK(unwrapped_using_expr->Is<ResolvedFunctionCall>());
+  const ResolvedFunctionCall* fn_call =
+      unwrapped_using_expr->GetAs<ResolvedFunctionCall>();
+  VALIDATOR_RET_CHECK(fn_call->function()->IsScalar());
+  VALIDATOR_RET_CHECK(!fn_call->function()->IsGoogleSQLBuiltin() ||
+                      !absl::StartsWith(fn_call->function()->Name(), "$"));
+  VALIDATOR_RET_CHECK(fn_call->generic_argument_list().empty());
+  VALIDATOR_RET_CHECK_GE(fn_call->argument_list_size(), 2);
+
+  // The first two arguments must reference `target_column` (existing/default
+  // value) and `input_column` (incoming value), each optionally coerced.
+  const ResolvedExpr* arg0 = fn_call->argument_list(0);
+  if (arg0->Is<ResolvedCast>()) {
+    arg0 = arg0->GetAs<ResolvedCast>()->expr();
+  }
+  VALIDATOR_RET_CHECK(arg0 != nullptr);
+  VALIDATOR_RET_CHECK(arg0->Is<ResolvedColumnRef>());
+  VALIDATOR_RET_CHECK(arg0->GetAs<ResolvedColumnRef>()->column() ==
+                      target_column);
+
+  const ResolvedExpr* arg1 = fn_call->argument_list(1);
+  if (arg1->Is<ResolvedCast>()) {
+    arg1 = arg1->GetAs<ResolvedCast>()->expr();
+  }
+  VALIDATOR_RET_CHECK(arg1 != nullptr);
+  VALIDATOR_RET_CHECK(arg1->Is<ResolvedColumnRef>());
+  VALIDATOR_RET_CHECK(arg1->GetAs<ResolvedColumnRef>()->column() ==
+                      input_column);
+
+  // Any trailing arguments come from injected default values on optional
+  // signature parameters and must be literals (optionally coerced).
+  for (int i = 2; i < fn_call->argument_list_size(); ++i) {
+    VALIDATOR_RET_CHECK(fn_call->signature().ConcreteArgument(i).optional())
+        << "Trailing USING FUNCTION argument " << i
+        << " must correspond to an optional signature parameter";
+    const ResolvedExpr* extra_arg = fn_call->argument_list(i);
+    if (extra_arg->Is<ResolvedCast>()) {
+      extra_arg = extra_arg->GetAs<ResolvedCast>()->expr();
+    }
+    VALIDATOR_RET_CHECK(extra_arg != nullptr);
+    VALIDATOR_RET_CHECK(extra_arg->Is<ResolvedLiteral>());
+  }
+
+  // An inline `DEFAULT` expression cannot reference columns or correlated
+  // parameters and must already be coerced to `target_column`'s type.
+  if (item->default_expr() != nullptr) {
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
+        /*visible_columns=*/{}, /*visible_parameters=*/{},
+        item->default_expr()));
+    VALIDATOR_RET_CHECK(
+        item->default_expr()->type()->Equals(target_column.type()));
   }
 
   return absl::OkStatus();

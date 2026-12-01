@@ -22,6 +22,9 @@ import static com.google.common.truth.Truth.assertThat;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.testing.EqualsTester;
 import com.google.common.testing.SerializableTester;
+import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.EnumDescriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
@@ -190,5 +193,52 @@ public class ImmutableDescriptorPoolTest {
         .addEqualityGroup(ImmutableGoogleSQLOneofDescriptor.create(pool, descriptor2))
         .addEqualityGroup(ImmutableGoogleSQLOneofDescriptor.create(pool2, descriptor1))
         .testEquals();
+  }
+
+  @Test
+  public void testFindFieldByNumberResolvesNestedMessageTypedExtension() throws Exception {
+    // An extension declared inside a message (Scope) whose type (Payload) differs from both the
+    // scope and the extendee.
+    FileDescriptorProto fileProto =
+        FileDescriptorProto.newBuilder()
+            .setName("nested_message_extension.proto")
+            .setPackage("googlesqltest.nested")
+            .addMessageType(
+                DescriptorProto.newBuilder()
+                    .setName("Extendee")
+                    .addExtensionRange(
+                        DescriptorProto.ExtensionRange.newBuilder().setStart(100).setEnd(200)))
+            .addMessageType(
+                DescriptorProto.newBuilder()
+                    .setName("Payload")
+                    .addField(
+                        FieldDescriptorProto.newBuilder()
+                            .setName("value")
+                            .setNumber(1)
+                            .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                            .setType(FieldDescriptorProto.Type.TYPE_INT64)))
+            .addMessageType(
+                DescriptorProto.newBuilder()
+                    .setName("Scope")
+                    .addExtension(
+                        FieldDescriptorProto.newBuilder()
+                            .setName("payload")
+                            .setNumber(100)
+                            .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                            .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                            .setTypeName(".googlesqltest.nested.Payload")
+                            .setExtendee(".googlesqltest.nested.Extendee")))
+            .build();
+    FileDescriptor file = FileDescriptor.buildFrom(fileProto, new FileDescriptor[0]);
+    Descriptor extendee = file.findMessageTypeByName("Extendee");
+    FieldDescriptor extension = file.findMessageTypeByName("Scope").getExtensions().get(0);
+
+    ImmutableDescriptorPool pool =
+        ImmutableDescriptorPool.builder().importFileDescriptor(file).build();
+
+    assertThat(
+            pool.findFieldByNumber(ImmutableGoogleSQLDescriptor.create(pool, extendee), 100)
+                .getDescriptor())
+        .isSameInstanceAs(extension);
   }
 }

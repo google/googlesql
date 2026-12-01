@@ -770,6 +770,10 @@ class NameScope {
   //
   // The returned sets are ordered so the ones attached to child scopes come
   // before the ones attached to their parent scopes.
+  //
+  // The sets are also collected when the name is AMBIGUOUS in the scope that
+  // contains it, so callers can tell an ambiguous name in an outer scope apart
+  // from one in <this> scope: the list is non-empty only in the former case.
   absl::StatusOr<bool> LookupName(
       IdString name, NameTarget* found,
       CorrelatedColumnsSetList* correlated_columns_sets = nullptr,
@@ -1152,6 +1156,7 @@ class NameScope {
   FRIEND_TEST(NameScope, TestCreateNewLocalNameTargetsGivenValidNamePaths);
   FRIEND_TEST(NameScope, TestCreateNewValueTableColumnsGivenValidNamePaths);
   FRIEND_TEST(NameScope, TestCreateGetFieldTargetFromInvalidValueTableColumn);
+  FRIEND_TEST(NameScope, CopyWithNewColumns);
   FRIEND_TEST(NameList, TestRangeVarCaseOverridesColumn);
 };
 

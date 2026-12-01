@@ -89,6 +89,7 @@
 #include "googlesql/public/types/vector_value_codec.h"
 #include "googlesql/public/uuid_value.h"
 #include "googlesql/public/value.pb.h"
+#include "googlesql/public/variant_value.h"
 #include "googlesql/reference_impl/functions/like.h"
 #include "googlesql/reference_impl/memory_accountant.h"
 #include "googlesql/reference_impl/operator.h"
@@ -665,6 +666,11 @@ FunctionMap::FunctionMap() {
     RegisterFunction(FunctionKind::kJsonQuery, "json_query", "JsonQuery");
     RegisterFunction(FunctionKind::kVariantSubscript, "variant_subscript",
                      "VariantSubscript");
+    RegisterFunction(FunctionKind::kVariantQuery, "variant_query",
+                     "VariantQuery");
+    RegisterFunction(FunctionKind::kVariantQueryString, "variant_query_string",
+                     "VariantQueryString");
+    RegisterFunction(FunctionKind::kVariantType, "variant_type", "VariantType");
     RegisterFunction(FunctionKind::kJsonValue, "json_value", "JsonValue");
     RegisterFunction(FunctionKind::kJsonExists, "json_exists", "JsonExists");
     RegisterFunction(FunctionKind::kJsonExistsAny, "json_exists_any",
@@ -1478,9 +1484,11 @@ static absl::StatusOr<Value> ExtractAll(absl::Span<const Value> x,
 template <TypeKind type>
 static absl::StatusOr<Value> ExtractGroups(absl::Span<const Value> x,
                                            const functions::RegExp& regexp,
-                                           const Type* output_type) {
+                                           const Type* output_type,
+                                           EvaluationContext* context) {
   GOOGLESQL_RET_CHECK_EQ(x.size(), 2);
-  return regexp.ExtractGroups(ValueTraits<type>::FromValue(x[0]), output_type);
+  return regexp.ExtractGroups(ValueTraits<type>::FromValue(x[0]), output_type,
+                              context->options().max_value_byte_size);
 }
 
 absl::Status UpdateCovariance(long double x, long double y, long double mean_x,
@@ -10460,10 +10468,10 @@ absl::StatusOr<Value> RegexpFunction::Eval(
       return ExtractAll<TYPE_BYTES>(args, *regexp);
     }
     case FCT(FunctionKind::kRegexpExtractGroups, TYPE_STRING): {
-      return ExtractGroups<TYPE_STRING>(args, *regexp, output_type());
+      return ExtractGroups<TYPE_STRING>(args, *regexp, output_type(), context);
     }
     case FCT(FunctionKind::kRegexpExtractGroups, TYPE_BYTES): {
-      return ExtractGroups<TYPE_BYTES>(args, *regexp, output_type());
+      return ExtractGroups<TYPE_BYTES>(args, *regexp, output_type(), context);
     }
     case FCT(FunctionKind::kRegexpReplace, TYPE_STRING): {
       return Replace<TYPE_STRING>(args, *regexp);
@@ -10973,12 +10981,35 @@ absl::StatusOr<Value> DateTimeUnaryFunction::Eval(
          << "Unsupported function: " << debug_name();
 }
 
+// Returns an error if `format_string` is longer than
+// EvaluationOptions::max_datetime_format_string_byte_size. The error is
+// OUT_OF_RANGE, so SAFE mode turns it into NULL.
+static absl::Status CheckDatetimeFormatStringSize(
+    absl::string_view format_string, const EvaluationContext& context) {
+  const std::optional<int64_t> max_size =
+      context.options().max_datetime_format_string_byte_size;
+  if (!max_size.has_value()) {
+    return absl::OkStatus();
+  }
+  // The limit comes from the engine, not from the query.
+  GOOGLESQL_RET_CHECK_GE(*max_size, 0)
+      << "max_datetime_format_string_byte_size must not be negative";
+  if (format_string.size() > static_cast<uint64_t>(*max_size)) {
+    return ::googlesql_base::OutOfRangeErrorBuilder()
+           << "Date/time format strings are limited to " << *max_size
+           << " bytes";
+  }
+  return absl::OkStatus();
+}
+
 absl::StatusOr<Value> FormatDateDatetimeTimestampFunction::Eval(
     absl::Span<const TupleData* const> params, absl::Span<const Value> args,
     EvaluationContext* context) const {
   ABSL_DCHECK_GE(args.size(), 2);
   ABSL_DCHECK_LE(args.size(), 3);
   if (HasNulls(args)) return Value::Null(output_type());
+  GOOGLESQL_RETURN_IF_ERROR(
+      CheckDatetimeFormatStringSize(args[0].string_value(), *context));
   std::string result_string;
   switch (args[1].type_kind()) {
     case TYPE_DATE:
@@ -11020,6 +11051,8 @@ absl::StatusOr<Value> FormatTimeFunction::Eval(
     EvaluationContext* context) const {
   ABSL_DCHECK_EQ(args.size(), 2);
   if (HasNulls(args)) return Value::Null(output_type());
+  GOOGLESQL_RETURN_IF_ERROR(
+      CheckDatetimeFormatStringSize(args[0].string_value(), *context));
   std::string result_string;
   GOOGLESQL_RETURN_IF_ERROR(functions::FormatTimeToString(
       args[0].string_value(), args[1].time_value(), &result_string));
@@ -12955,6 +12988,36 @@ absl::Status LastValueFunction::Eval(
   return absl::OkStatus();
 }
 
+std::string BuiltinEstimatorFunction::debug_name() const {
+  return BuiltinFunctionCatalog::GetDebugNameByKind(kind_);
+}
+
+absl::StatusOr<Value> FirstValueEstimatorFunction::Eval(
+    absl::Span<const TupleData* const> tuples,
+    absl::Span<const std::vector<Value>> args,
+    ResolvedFunctionCallBase::ErrorMode error_mode,
+    EvaluationContext* context) const {
+  GOOGLESQL_RET_CHECK_EQ(args.size(), 1);
+  GOOGLESQL_RET_CHECK_EQ(args[0].size(), tuples.size());
+  if (args[0].empty()) {
+    return Value::Null(output_type());
+  }
+  return args[0].front();
+}
+
+absl::StatusOr<Value> LastValueEstimatorFunction::Eval(
+    absl::Span<const TupleData* const> tuples,
+    absl::Span<const std::vector<Value>> args,
+    ResolvedFunctionCallBase::ErrorMode error_mode,
+    EvaluationContext* context) const {
+  GOOGLESQL_RET_CHECK_EQ(args.size(), 1);
+  GOOGLESQL_RET_CHECK_EQ(args[0].size(), tuples.size());
+  if (args[0].empty()) {
+    return Value::Null(output_type());
+  }
+  return args[0].back();
+}
+
 absl::Status NthValueFunction::Eval(
     const TupleSchema& schema, const absl::Span<const TupleData* const>& tuples,
     const absl::Span<const std::vector<Value>>& args,
@@ -13445,7 +13508,8 @@ absl::Status ValidateMicrosPrecision(const Value& value,
     const Type* element_type = value.type()->AsArray()->element_type();
 
     if (element_type->IsTimestamp() || element_type->IsInterval() ||
-        element_type->IsDatetime() || element_type->IsTime()) {
+        element_type->IsDatetime() || element_type->IsTime() ||
+        element_type->IsVariant()) {
       for (const Value& element : value.elements()) {
         GOOGLESQL_RETURN_IF_ERROR(ValidateMicrosPrecision(element, context));
       }
@@ -13454,6 +13518,20 @@ absl::Status ValidateMicrosPrecision(const Value& value,
   if (value.type()->IsRange()) {
     GOOGLESQL_RETURN_IF_ERROR(ValidateMicrosPrecision(value.start(), context));
     GOOGLESQL_RETURN_IF_ERROR(ValidateMicrosPrecision(value.end(), context));
+    return absl::OkStatus();
+  }
+  if (value.type()->IsVariant()) {
+    GOOGLESQL_ASSIGN_OR_RETURN(VariantValueView view, value.variant_value());
+    if (!view.is_null()) {
+      // JSON cannot hold SQL temporal types, and GetUnprojectedValue() parses
+      // unvalidated JSON strings, which would fail early on malformed JSON
+      // instead of letting callers (e.g., TO_JSON) report an eval error.
+      if (const Type* unprojected_type = view.GetUnprojectedType();
+          unprojected_type != nullptr && !unprojected_type->IsJson()) {
+        GOOGLESQL_ASSIGN_OR_RETURN(Value inner, view.GetUnprojectedValue());
+        GOOGLESQL_RETURN_IF_ERROR(ValidateMicrosPrecision(inner, context));
+      }
+    }
     return absl::OkStatus();
   }
   // TODO: Validate struct fields and range endpoints.
@@ -14463,12 +14541,28 @@ bool HopTVF::HopResultIterator::NextRow() {
 
     valid_windows.push_back({current_start, *current_end});
 
+    // Because of the invariant that `window_size_ >= step_size_`, `prev_end` is
+    // guaranteed to stay within valid timestamp range. Thus the
+    // `!prev_end.ok()` check is purely defensive and not expected to be
+    // reachable.
+    absl::StatusOr<googlesql::PicoTime> prev_end =
+        googlesql::functions::AddTimestamp(*current_end, -step_size_);
+    if (!prev_end.ok()) {
+      status_ = prev_end.status();
+      return false;
+    }
+    if (*prev_end <= event_pico_time) {
+      // Windows are half-open [start, end), so the previous window (and any
+      // earlier window) ends at or before the event and does not contain it.
+      break;
+    }
+
     // Move to the previous aligned start time.
     absl::StatusOr<googlesql::PicoTime> prev_start =
         googlesql::functions::AddTimestamp(current_start, -step_size_);
     if (!prev_start.ok()) {
-      // If subtracting the step size causes an underflow, we will also return
-      // an error.
+      // If subtracting the step size causes an underflow for a window that
+      // overlaps with the event, return an error.
       if (absl::IsOutOfRange(prev_start.status())) {
         status_ = absl::OutOfRangeError(
             absl::StrCat("Bucket for ", event_pico_time.ToString(),

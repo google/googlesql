@@ -4146,8 +4146,6 @@ from (select new googlesql_test.KitchenSinkPB(
                          as repeated_uint32_val) as a) as outer_table
 --
 ARRAY<STRUCT<ARRAY<>>>[{ARRAY<UINT32>[unknown order:7, 8, 9]}]
-
-NOTE: Reference implementation reports non-determinism.
 ==
 
 [name=order_by_correlated_column_2]

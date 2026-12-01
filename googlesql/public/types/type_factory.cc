@@ -33,6 +33,7 @@
 #include "googlesql/common/errors.h"
 #include "googlesql/public/annotation.pb.h"
 #include "googlesql/public/functions/array_find_mode.pb.h"
+#include "googlesql/public/functions/array_sort_enums.pb.h"
 #include "googlesql/public/functions/array_zip_mode.pb.h"
 #include "googlesql/public/functions/bitwise_agg_mode.pb.h"
 #include "googlesql/public/functions/datetime.pb.h"
@@ -1559,6 +1560,20 @@ struct EnumTraits<functions::RankTypeEnums::RankType> {
   }
 };
 
+template <>
+struct EnumTraits<functions::ArraySortEnums::SortOrder> {
+  static const google::protobuf::EnumDescriptor* descriptor() {
+    return functions::ArraySortEnums::SortOrder_descriptor();
+  }
+};
+
+template <>
+struct EnumTraits<functions::ArraySortEnums::NullOrder> {
+  static const google::protobuf::EnumDescriptor* descriptor() {
+    return functions::ArraySortEnums::NullOrder_descriptor();
+  }
+};
+
 template <typename Enum>
 absl::StatusOr<const EnumType*> GetEnumType() {
   // Need a pointer, because `StatusOr` is not trivially deconstructible.
@@ -1619,6 +1634,12 @@ DifferentialPrivacyCountDistinctContributionBoundingStrategyEnumType() {
 }
 const EnumType* RangeSessionizeModeEnumType() {
   return GetRangeSessionizeModeEnumType();
+}
+absl::StatusOr<const EnumType*> SortOrderEnumType() {
+  return GetEnumType<functions::ArraySortEnums::SortOrder>();
+}
+absl::StatusOr<const EnumType*> NullOrderEnumType() {
+  return GetEnumType<functions::ArraySortEnums::NullOrder>();
 }
 const EnumType* UnsupportedFieldsEnumType() {
   return s_unsupported_fields_enum_type();
@@ -1783,6 +1804,10 @@ absl::StatusOr<const EnumType*> GetOpaqueEnumTypeFromSqlName(
                    types::RankTypeEnumType());
   GOOGLESQL_ASSIGN_OR_RETURN(const EnumType* endianness_enum_type,
                    types::EndiannessEnumType());
+  GOOGLESQL_ASSIGN_OR_RETURN(const EnumType* sort_order_enum_type,
+                   types::SortOrderEnumType());
+  GOOGLESQL_ASSIGN_OR_RETURN(const EnumType* null_order_enum_type,
+                   types::NullOrderEnumType());
 
   static const auto* kStaticEnumMap =
       new absl::flat_hash_map<absl::string_view, const EnumType*,
@@ -1798,6 +1823,8 @@ absl::StatusOr<const EnumType*> GetOpaqueEnumTypeFromSqlName(
           {"ARRAY_FIND_MODE", types::ArrayFindModeEnumType()},
           {"RANGE_SESSIONIZE_MODE", types::RangeSessionizeModeEnumType()},
           {"ARRAY_ZIP_MODE", types::ArrayZipModeEnumType()},
+          {"SORT_ORDER", sort_order_enum_type},
+          {"NULL_ORDER", null_order_enum_type},
           {"BITWISE_AGG_MODE", types::BitwiseAggModeEnumType()},
           {"UNSUPPORTED_FIELDS", types::UnsupportedFieldsEnumType()},
           {"RANK_TYPE", rank_type_enum_type},

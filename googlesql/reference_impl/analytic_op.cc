@@ -2109,6 +2109,7 @@ class AnalyticTupleIterator : public TupleIterator {
  public:
   AnalyticTupleIterator(absl::Span<const TupleData* const> params,
                         absl::Span<const KeyArg* const> partition_keys,
+                        std::vector<int> slots_for_partition_keys,
                         absl::Span<const KeyArg* const> order_keys,
                         absl::Span<const AnalyticArg* const> analytic_args,
                         std::unique_ptr<TupleIterator> input_iter,
@@ -2117,6 +2118,7 @@ class AnalyticTupleIterator : public TupleIterator {
                         EvaluationContext* context)
       : params_(params.begin(), params.end()),
         partition_keys_(partition_keys.begin(), partition_keys.end()),
+        slots_for_partition_keys_(std::move(slots_for_partition_keys)),
         order_keys_(order_keys.begin(), order_keys.end()),
         analytic_args_(analytic_args.begin(), analytic_args.end()),
         input_iter_(std::move(input_iter)),
@@ -2167,9 +2169,8 @@ class AnalyticTupleIterator : public TupleIterator {
     std::unique_ptr<TupleData> first_tuple_in_current_partition;
     if (first_tuple_in_next_partition_ == nullptr) {
       // We are loading the first tuple of the first partition.
-      const TupleData* input_data = input_iter_->Next();
+      const TupleData* input_data = ReadNextInputTuple();
       if (input_data == nullptr) {
-        status_ = input_iter_->Status();
         return nullptr;
       }
       first_tuple_in_current_partition =
@@ -2188,9 +2189,8 @@ class AnalyticTupleIterator : public TupleIterator {
     // We have determined the first tuple of the next partition. Now load the
     // rest.
     while (true) {
-      const TupleData* input_data = input_iter_->Next();
+      const TupleData* input_data = ReadNextInputTuple();
       if (input_data == nullptr) {
-        status_ = input_iter_->Status();
         if (!status_.ok()) return nullptr;
         is_last_partition_ = true;
         break;
@@ -2234,6 +2234,37 @@ class AnalyticTupleIterator : public TupleIterator {
   }
 
  private:
+  // Reads the next tuple from 'input_iter_' and updates 'status_' on EOF or
+  // error. While output is still considered deterministic, tracks partition key
+  // values for collisions involving unordered arrays (`kIgnoresOrder`).
+  const TupleData* ReadNextInputTuple() {
+    const TupleData* input_data = input_iter_->Next();
+    if (input_data == nullptr) {
+      status_ = input_iter_->Status();
+      return nullptr;
+    }
+    // Once we know the query is non-deterministic, short-circuit to avoid any
+    // overhead from non-determinism detection.
+    if (context_->IsDeterministicOutput()) {
+      for (int i = 0; i < static_cast<int>(slots_for_partition_keys_.size());
+           ++i) {
+        absl::StatusOr<bool> could_indicate_nondeterministic_grouping =
+            unordered_array_collision_tracker_
+                .CouldIndicateNondetermisticGrouping(
+                    i, input_data->slot(slots_for_partition_keys_[i]).value());
+        if (!could_indicate_nondeterministic_grouping.ok()) {
+          status_ = could_indicate_nondeterministic_grouping.status();
+          return nullptr;
+        }
+        if (*could_indicate_nondeterministic_grouping) {
+          context_->SetNonDeterministicOutput();
+          break;
+        }
+      }
+    }
+    return input_data;
+  }
+
   // For each AnalyticArg in 'analytic_args', populates the corresponding slot
   // in all the rows in 'current_partition_'.
   absl::Status PopulateAnalyticArgSlots() {
@@ -2256,6 +2287,7 @@ class AnalyticTupleIterator : public TupleIterator {
 
   const std::vector<const TupleData*> params_;
   const std::vector<const KeyArg*> partition_keys_;
+  const std::vector<int> slots_for_partition_keys_;
   const std::vector<const KeyArg*> order_keys_;
   const std::vector<const AnalyticArg*> analytic_args_;
   std::unique_ptr<TupleIterator> input_iter_;
@@ -2272,6 +2304,7 @@ class AnalyticTupleIterator : public TupleIterator {
   // NULL if we haven't loaded any partitions yet or 'is_last_partition_' is
   // true.
   std::unique_ptr<TupleData> first_tuple_in_next_partition_;
+  UnorderedArrayCollisionTracker unordered_array_collision_tracker_;
   EvaluationContext* context_;
   absl::Status status_;
   int64_t num_next_calls_ = 0;
@@ -2303,7 +2336,8 @@ absl::StatusOr<std::unique_ptr<TupleIterator>> AnalyticOp::CreateIterator(
                               params, context));
 
   iter = std::make_unique<AnalyticTupleIterator>(
-      params, partition_keys(), order_keys(), analytic_args(), std::move(iter),
+      params, partition_keys(), std::move(slots_for_partition_keys),
+      order_keys(), analytic_args(), std::move(iter),
       std::move(partition_comparator), CreateOutputSchema(), context);
   if (is_order_preserving()) {
     return iter;

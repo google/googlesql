@@ -21,10 +21,10 @@
 #include <utility>
 #include <vector>
 
-#include "googlesql/base/logging.h"
 #include "googlesql/public/catalog.h"
 #include "googlesql/public/constant.h"
 #include "googlesql/public/function.h"
+#include "googlesql/public/property_graph.h"
 #include "googlesql/public/types/type.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
@@ -260,6 +260,10 @@ absl::Status MultiCatalog::FindTableWithPathPrefix(
 absl::Status MultiCatalog::FindPropertyGraph(
     absl::Span<const std::string> path, const PropertyGraph*& property_graph,
     const FindOptions& options) {
+  property_graph = nullptr;
+  if (path.empty()) {
+    return EmptyNamePathInternalError("PropertyGraph");
+  }
   for (Catalog* catalog : catalog_list_) {
     const absl::Status find_status =
         catalog->FindPropertyGraph(path, property_graph, options);
@@ -268,6 +272,23 @@ absl::Status MultiCatalog::FindPropertyGraph(
     }
   }
   return PropertyGraphNotFoundError(path);
+}
+
+absl::Status MultiCatalog::FindPropertyGraphType(
+    absl::Span<const std::string> path,
+    const PropertyGraphType*& property_graph_type, const FindOptions& options) {
+  property_graph_type = nullptr;
+  if (path.empty()) {
+    return EmptyNamePathInternalError("PropertyGraphType");
+  }
+  for (Catalog* catalog : catalog_list_) {
+    const absl::Status find_status =
+        catalog->FindPropertyGraphType(path, property_graph_type, options);
+    if (!absl::IsNotFound(find_status)) {
+      return find_status;
+    }
+  }
+  return PropertyGraphTypeNotFoundError(path);
 }
 
 std::string MultiCatalog::SuggestTable(

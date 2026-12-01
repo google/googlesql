@@ -31,7 +31,6 @@
 #include <limits>
 #include <memory>
 #include <optional>
-#include <queue>
 #include <stack>
 #include <string>
 #include <string_view>
@@ -42,7 +41,9 @@
 #include "googlesql/base/logging.h"
 #include "googlesql/common/multiprecision_int_impl.h"
 #include "googlesql/public/numeric_parser.h"
+#include "absl/base/attributes.h"
 #include "absl/base/optimization.h"
+#include "absl/container/inlined_vector.h"
 #include "absl/hash/hash.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
@@ -648,37 +649,73 @@ uint64_t EstimateStringSpaceUsed(const std::string& str) {
                                        : size + sizeof(JSON::string_t);
 }
 
-}  // namespace
+// All values except objects, arrays, and strings are stored inline in
+// JSON::json_value. Strings also account for their buffer capacity.
+uint64_t ScalarSpaceUsed(const JSON& node) {
+  uint64_t space_used = sizeof(JSON);
+  if (node.is_string()) {
+    space_used +=
+        EstimateStringSpaceUsed(node.get_ref<const JSON::string_t&>());
+  }
+  return space_used;
+}
 
-uint64_t JSONValueConstRef::SpaceUsed() const {
-  uint64_t space_used = sizeof(JSONValue);
-  std::queue<const JSON*> nodes;
-  nodes.push(&impl_->value);
-  while (!nodes.empty()) {
-    const JSON* node = nodes.front();
-    nodes.pop();
-    // All values except for objects, arrays, and strings are stored inline in
-    // JSON::JSON_value. For objects, arrays, and string, the calculation
-    // accounts for the data structure size as well.
+// Kept out of line so SpaceUsed adds no stack frame when inlined into recursive
+// Value walkers. Two inline pointers share the allocation header union in
+// InlinedVector, matching the 24-byte footprint of std::vector.
+ABSL_ATTRIBUTE_NOINLINE uint64_t ContainerSpaceUsed(const JSON& root) {
+  uint64_t space_used = 0;
+  absl::InlinedVector<const JSON*, 2> pending;
+  const JSON* node = &root;
+  while (node != nullptr) {
+    const JSON* next = nullptr;
+    auto visit_child = [&](const JSON& child) {
+      if (child.is_object() || child.is_array()) {
+        if (next == nullptr) {
+          next = &child;
+        } else {
+          pending.push_back(&child);
+        }
+      } else {
+        space_used += ScalarSpaceUsed(child);
+      }
+    };
+
     space_used += sizeof(JSON);
     if (node->is_object()) {
       space_used += sizeof(JSON::object_t);
-      for (auto& el : node->items()) {
-        space_used += EstimateStringSpaceUsed(el.key());
+      // Iterate the underlying containers directly rather than through
+      // nlohmann's type-dispatching iterators.
+      for (const auto& [key, value] : node->get_ref<const JSON::object_t&>()) {
+        space_used += EstimateStringSpaceUsed(key);
         // Estimate per-element memory usage of std::map using 4 pointers.
         space_used += 4 * sizeof(void*);
-        nodes.push(&el.value());
+        visit_child(value);
       }
     } else if (node->is_array()) {
       space_used += sizeof(JSON::array_t);
-      for (const JSON& element : *node) {
-        nodes.push(&element);
+      for (const JSON& element : node->get_ref<const JSON::array_t&>()) {
+        visit_child(element);
       }
-    } else if (node->is_string()) {
-      space_used += EstimateStringSpaceUsed(node->get<std::string>());
     }
+
+    if (next == nullptr && !pending.empty()) {
+      next = pending.back();
+      pending.pop_back();
+    }
+    node = next;
   }
   return space_used;
+}
+
+}  // namespace
+
+uint64_t JSONValueConstRef::SpaceUsed() const {
+  const JSON& root = impl_->value;
+  if (!root.is_object() && !root.is_array()) {
+    return sizeof(JSONValue) + ScalarSpaceUsed(root);
+  }
+  return sizeof(JSONValue) + ContainerSpaceUsed(root);
 }
 
 bool JSONValueConstRef::NestingLevelExceedsMax(int64_t max_nesting) const {

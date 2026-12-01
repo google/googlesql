@@ -171,6 +171,28 @@ CreateFunctionStmt
   +-ColumnRef(type=INT64, column=$aggregate.$agg1#1)
 ==
 
+# All parameters are function-typed, so a call has no expression arguments.
+[prepare_database=uda_lambda_db]
+CREATE AGGREGATE FUNCTION AggOnlyLambda(
+  f FUNCTION<() -> INT64> NOT AGGREGATE)
+AS (SUM(f()));
+--
+CreateFunctionStmt
++-name_path=AggOnlyLambda
++-return_type=INT64
++-argument_name_list=[f]
++-signature=(FUNCTION<()->INT64> {is_not_aggregate: true} f) -> INT64
++-is_aggregate=TRUE
++-language="SQL"
++-code="SUM(f())"
++-aggregate_expression_list=
+| +-$agg1#1 :=
+|   +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+|     +-FunctionCall(FUNCTION_TYPED_PARAMETER:f() -> INT64)
++-function_expression=
+  +-ColumnRef(type=INT64, column=$aggregate.$agg1#1)
+==
+
 # Templated UDA with a function-typed parameter; the body is resolved per call.
 [prepare_database=uda_lambda_db]
 CREATE AGGREGATE FUNCTION TemplatedAggMap(
@@ -178,6 +200,55 @@ CREATE AGGREGATE FUNCTION TemplatedAggMap(
 AS (SUM(f(v)));
 --
 CreateFunctionStmt(name_path=TemplatedAggMap, return_type=STRUCT<>, argument_name_list=[v, f], signature=(ANY TYPE v, FUNCTION<INT64->INT64> {is_not_aggregate: true} f) -> ANY TYPE, is_aggregate=TRUE, language="SQL", code="SUM(f(v))")
+==
+
+# Separate database with collation support for collated call-site tests. The
+# built-in functions of a database come from the language features it was
+# prepared with, so it can't derive from uda_lambda_db.
+[prepare_database=uda_lambda_collation_db]
+[language_features=NONE,+CREATE_AGGREGATE_FUNCTION,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+TEMPLATE_FUNCTIONS,+ANNOTATION_FRAMEWORK,+COLLATION_SUPPORT,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS]
+CREATE TABLE t_items(k STRING, v INT64, arr ARRAY<INT64>);
+--
+CreateTableStmt
++-name_path=t_items
++-column_definition_list=
+  +-ColumnDefinition(name="k", type=STRING, column=t_items.k#1)
+  +-ColumnDefinition(name="v", type=INT64, column=t_items.v#2)
+  +-ColumnDefinition(name="arr", type=ARRAY<INT64>, column=t_items.arr#3)
+==
+
+# The result collation of AggStringMax comes from its STRING argument.
+[prepare_database=uda_lambda_collation_db]
+[language_features=NONE,+CREATE_AGGREGATE_FUNCTION,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+TEMPLATE_FUNCTIONS,+ANNOTATION_FRAMEWORK,+COLLATION_SUPPORT,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS]
+CREATE AGGREGATE FUNCTION AggStringMax(
+  s STRING, f FUNCTION<STRING -> STRING> NOT AGGREGATE)
+AS (MAX(f(s)));
+--
+CreateFunctionStmt
++-name_path=AggStringMax
++-return_type=STRING
++-argument_name_list=[s, f]
++-signature=(STRING s, FUNCTION<STRING->STRING> {is_not_aggregate: true} f) -> STRING
++-is_aggregate=TRUE
++-language="SQL"
++-code="MAX(f(s))"
++-aggregate_expression_list=
+| +-$agg1#1 :=
+|   +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
+|     +-FunctionCall(FUNCTION_TYPED_PARAMETER:f(STRING) -> STRING)
+|       +-ArgumentRef(parse_location=106-107, type=STRING, name="s", argument_kind=AGGREGATE)
++-function_expression=
+  +-ColumnRef(type=STRING, column=$aggregate.$agg1#1)
+==
+
+# Templated variant of AggStringMax, whose ANY TYPE argument keeps collation.
+[prepare_database=uda_lambda_collation_db]
+[language_features=NONE,+CREATE_AGGREGATE_FUNCTION,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+TEMPLATE_FUNCTIONS,+ANNOTATION_FRAMEWORK,+COLLATION_SUPPORT,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS]
+CREATE AGGREGATE FUNCTION TemplatedAggStringMax(
+  s ANY TYPE, f FUNCTION<STRING -> STRING> NOT AGGREGATE)
+AS (MAX(f(s)));
+--
+CreateFunctionStmt(name_path=TemplatedAggStringMax, return_type=STRUCT<>, argument_name_list=[s, f], signature=(ANY TYPE s, FUNCTION<STRING->STRING> {is_not_aggregate: true} f) -> ANY TYPE, is_aggregate=TRUE, language="SQL", code="MAX(f(s))")
 ==
 
 ### DDL validation and negative DDL tests ###
@@ -398,55 +469,1383 @@ ERROR: Function-typed arguments in UDFs are not supported [at 2:16]
 
 ### Positional, named, and pipe call resolution tests ###
 
-# Calls to SQL UDAs with lambda or FUNCTION reference arguments are not
-# implemented yet, for concrete and templated UDAs.
+# Positional inline lambda to a concrete UDA that calls it before aggregation.
 [use_database=uda_lambda_db]
-SELECT {{AggPreMap|TemplatedAggMap}}(v, {{x -> x + 1|f => x -> x + 1|f => FUNCTION abs}})
+SELECT k, AggPreMap(v, x -> x + 1) AS s
+FROM t_items
+GROUP BY k;
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.k#6 AS k [STRING]
+| +-$aggregate.s#5 AS s [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$groupby.k#6, $aggregate.s#5]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$groupby.k#6, $aggregate.s#5]
+        +-input_scan=
+        | +-TableScan(column_list=t_items.[k#1, v#2], table=t_items, column_index_list=[0, 1])
+        +-group_by_list=
+        | +-k#6 := ColumnRef(type=STRING, column=t_items.k#1)
+        +-aggregate_list=
+          +-s#5 :=
+            +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+              +-FunctionArgument
+              | +-expr=
+              |   +-ColumnRef(type=INT64, column=t_items.v#2)
+              +-FunctionArgument
+                +-inline_lambda=
+                  +-InlineLambda
+                    +-argument_list=[$lambda_arg.x#4]
+                    +-body=
+                      +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                        +-ColumnRef(type=INT64, column=$lambda_arg.x#4)
+                        +-Literal(type=INT64, value=1)
+==
+
+# Named inline lambda to a UDA that calls it after aggregation.
+[use_database=uda_lambda_db]
+SELECT AggPostMap(v, f => x -> x * 1.5)
 FROM t_items;
 --
-ALTERNATION GROUP: AggPreMap,x -> x + 1
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#5 AS `$col1` [DOUBLE]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#5]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#5]
+        +-input_scan=
+        | +-TableScan(column_list=[t_items.v#2], table=t_items, column_index_list=[1])
+        +-aggregate_list=
+          +-$agg1#5 :=
+            +-AggregateFunctionCall(Lazy_resolution_function:AggPostMap(INT64 v, FUNCTION<INT64->DOUBLE> f) -> DOUBLE)
+              +-FunctionArgument
+              | +-expr=
+              |   +-ColumnRef(type=INT64, column=t_items.v#2)
+              +-FunctionArgument
+                +-inline_lambda=
+                  +-InlineLambda
+                    +-argument_list=[$lambda_arg.x#4]
+                    +-body=
+                      +-FunctionCall(GoogleSQL:$multiply(DOUBLE, DOUBLE) -> DOUBLE)
+                        +-Cast(INT64 -> DOUBLE)
+                        | +-ColumnRef(type=INT64, column=$lambda_arg.x#4)
+                        +-Literal(type=DOUBLE, value=1.5)
+==
+
+# Multiple lambdas passed by name in a different order than declared.
+[use_database=uda_lambda_db]
+SELECT AggSafePrePost(v, post => s -> s + 1, pre => x -> DIV(100, x))
+FROM t_items;
 --
-ERROR: Lambda arguments are not implemented for aggregate functions [at 1:21]
-SELECT AggPreMap(v, x -> x + 1)
-                    ^
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#6 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#6]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#6]
+        +-input_scan=
+        | +-TableScan(column_list=[t_items.v#2], table=t_items, column_index_list=[1])
+        +-aggregate_list=
+          +-$agg1#6 :=
+            +-AggregateFunctionCall(Lazy_resolution_function:AggSafePrePost(INT64 v, FUNCTION<INT64->INT64> pre, FUNCTION<INT64->INT64> post) -> INT64)
+              +-FunctionArgument
+              | +-expr=
+              |   +-ColumnRef(type=INT64, column=t_items.v#2)
+              +-FunctionArgument
+              | +-inline_lambda=
+              |   +-InlineLambda
+              |     +-argument_list=[$lambda_arg.x#4]
+              |     +-body=
+              |       +-FunctionCall(GoogleSQL:div(INT64, INT64) -> INT64)
+              |         +-Literal(type=INT64, value=100)
+              |         +-ColumnRef(type=INT64, column=$lambda_arg.x#4)
+              +-FunctionArgument
+                +-inline_lambda=
+                  +-InlineLambda
+                    +-argument_list=[$lambda_arg.s#5]
+                    +-body=
+                      +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                        +-ColumnRef(type=INT64, column=$lambda_arg.s#5)
+                        +-Literal(type=INT64, value=1)
+==
+
+# Zero-argument and two-argument inline lambdas.
+[use_database=uda_lambda_db]
+SELECT AggZeroAndPair(v, () -> 10, (a, b) -> a + b)
+FROM t_items;
 --
-ALTERNATION GROUP: AggPreMap,f => x -> x + 1
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#6 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#6]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#6]
+        +-input_scan=
+        | +-TableScan(column_list=[t_items.v#2], table=t_items, column_index_list=[1])
+        +-aggregate_list=
+          +-$agg1#6 :=
+            +-AggregateFunctionCall(Lazy_resolution_function:AggZeroAndPair(INT64 v, FUNCTION<()->INT64> init, FUNCTION<(INT64, INT64)->INT64> comb) -> INT64)
+              +-FunctionArgument
+              | +-expr=
+              |   +-ColumnRef(type=INT64, column=t_items.v#2)
+              +-FunctionArgument
+              | +-inline_lambda=
+              |   +-InlineLambda
+              |     +-argument_list=[]
+              |     +-body=
+              |       +-Literal(type=INT64, value=10)
+              +-FunctionArgument
+                +-inline_lambda=
+                  +-InlineLambda
+                    +-argument_list=$lambda_arg.[a#4, b#5]
+                    +-body=
+                      +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                        +-ColumnRef(type=INT64, column=$lambda_arg.a#4)
+                        +-ColumnRef(type=INT64, column=$lambda_arg.b#5)
+==
+
+# Lambda forwarded by the UDA body to ARRAY_TRANSFORM, and a lambda the UDA
+# body never calls.
+[use_database=uda_lambda_db]
+SELECT AggForwardHof(arr, e -> e * 2), AggUnusedFn(v, x -> x)
+FROM t_items;
 --
-ERROR: Lambda arguments are not implemented for aggregate functions [at 1:26]
-SELECT AggPreMap(v, f => x -> x + 1)
-                         ^
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#5 AS `$col1` [ARRAY<INT64>]
+| +-$aggregate.$agg2#7 AS `$col2` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=$aggregate.[$agg1#5, $agg2#7]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=$aggregate.[$agg1#5, $agg2#7]
+        +-input_scan=
+        | +-TableScan(column_list=t_items.[v#2, arr#3], table=t_items, column_index_list=[1, 2])
+        +-aggregate_list=
+          +-$agg1#5 :=
+          | +-AggregateFunctionCall(Lazy_resolution_function:AggForwardHof(ARRAY<INT64> arr, FUNCTION<INT64->INT64> f) -> ARRAY<INT64>)
+          |   +-FunctionArgument
+          |   | +-expr=
+          |   |   +-ColumnRef(type=ARRAY<INT64>, column=t_items.arr#3)
+          |   +-FunctionArgument
+          |     +-inline_lambda=
+          |       +-InlineLambda
+          |         +-argument_list=[$lambda_arg.e#4]
+          |         +-body=
+          |           +-FunctionCall(GoogleSQL:$multiply(INT64, INT64) -> INT64)
+          |             +-ColumnRef(type=INT64, column=$lambda_arg.e#4)
+          |             +-Literal(type=INT64, value=2)
+          +-$agg2#7 :=
+            +-AggregateFunctionCall(Lazy_resolution_function:AggUnusedFn(INT64 v, FUNCTION<INT64->INT64> unused_f) -> INT64)
+              +-FunctionArgument
+              | +-expr=
+              |   +-ColumnRef(type=INT64, column=t_items.v#2)
+              +-FunctionArgument
+                +-inline_lambda=
+                  +-InlineLambda
+                    +-argument_list=[$lambda_arg.x#6]
+                    +-body=
+                      +-ColumnRef(type=INT64, column=$lambda_arg.x#6)
+==
+
+# A scalar SQL UDF forwards its function-typed parameter to a UDA, by position
+# and by name.
+[use_database=uda_lambda_db]
+CREATE TEMP FUNCTION ForwardToUda(g FUNCTION<INT64 -> INT64>)
+AS ((SELECT AggPreMap(v, {{FUNCTION g|f => FUNCTION g}}) FROM t_items));
 --
-ALTERNATION GROUP: AggPreMap,f => FUNCTION abs
+ALTERNATION GROUP: FUNCTION g
 --
-ERROR: Lambda arguments are not implemented for aggregate functions [at 1:26]
-SELECT AggPreMap(v, f => FUNCTION abs)
-                         ^
+CreateFunctionStmt
++-name_path=ForwardToUda
++-create_scope=CREATE_TEMP
++-return_type=INT64
++-argument_name_list=[g]
++-signature=(FUNCTION<INT64->INT64> g) -> INT64
++-language="SQL"
++-code="(SELECT AggPreMap(v, FUNCTION g) FROM t_items)"
++-function_expression=
+  +-SubqueryExpr
+    +-type=INT64
+    +-subquery_type=SCALAR
+    +-subquery=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#4]
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.$agg1#4]
+            +-input_scan=
+            | +-TableScan(column_list=[t_items.v#2], table=t_items, column_index_list=[1])
+            +-aggregate_list=
+              +-$agg1#4 :=
+                +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+                  +-FunctionArgument
+                  | +-expr=
+                  |   +-ColumnRef(type=INT64, column=t_items.v#2)
+                  +-FunctionArgument
+                    +-function_ref=
+                      +-FunctionRef(function=FUNCTION_TYPED_PARAMETER:g, signature=(INT64) -> INT64)
 --
-ALTERNATION GROUP: TemplatedAggMap,x -> x + 1
+ALTERNATION GROUP: f => FUNCTION g
 --
-ERROR: Lambda arguments are not implemented for aggregate functions [at 1:27]
-SELECT TemplatedAggMap(v, x -> x + 1)
-                          ^
+CreateFunctionStmt
++-name_path=ForwardToUda
++-create_scope=CREATE_TEMP
++-return_type=INT64
++-argument_name_list=[g]
++-signature=(FUNCTION<INT64->INT64> g) -> INT64
++-language="SQL"
++-code="(SELECT AggPreMap(v, f => FUNCTION g) FROM t_items)"
++-function_expression=
+  +-SubqueryExpr
+    +-type=INT64
+    +-subquery_type=SCALAR
+    +-subquery=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#4]
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.$agg1#4]
+            +-input_scan=
+            | +-TableScan(column_list=[t_items.v#2], table=t_items, column_index_list=[1])
+            +-aggregate_list=
+              +-$agg1#4 :=
+                +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+                  +-FunctionArgument
+                  | +-expr=
+                  |   +-ColumnRef(type=INT64, column=t_items.v#2)
+                  +-FunctionArgument
+                    +-function_ref=
+                      +-FunctionRef(function=FUNCTION_TYPED_PARAMETER:g, signature=(INT64) -> INT64)
+==
+
+# A UDA body passes its own function-typed parameter and an inline lambda over
+# a NOT AGGREGATE parameter to another UDA.
+[use_database=uda_lambda_db]
+CREATE TEMP AGGREGATE FUNCTION ForwardUdaToUda(
+  v INT64, scale INT64 NOT AGGREGATE, f FUNCTION<INT64 -> INT64> NOT AGGREGATE)
+AS (AggPreMap(v, FUNCTION f) + AggPreMap(v, x -> x * scale));
 --
-ALTERNATION GROUP: TemplatedAggMap,f => x -> x + 1
+CreateFunctionStmt
++-name_path=ForwardUdaToUda
++-create_scope=CREATE_TEMP
++-return_type=INT64
++-argument_name_list=[v, scale, f]
++-signature=(INT64 v, INT64 {is_not_aggregate: true} scale, FUNCTION<INT64->INT64> {is_not_aggregate: true} f) -> INT64
++-is_aggregate=TRUE
++-language="SQL"
++-code="AggPreMap(v, FUNCTION f) + AggPreMap(v, x -> x * scale)"
++-aggregate_expression_list=
+| +-$agg1#1 :=
+| | +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+| |   +-FunctionArgument
+| |   | +-expr=
+| |   |   +-ArgumentRef(parse_location=142-143, type=INT64, name="v", argument_kind=AGGREGATE)
+| |   +-FunctionArgument
+| |     +-function_ref=
+| |       +-FunctionRef(function=FUNCTION_TYPED_PARAMETER:f, signature=(INT64) -> INT64)
+| +-$agg2#3 :=
+|   +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+|     +-FunctionArgument
+|     | +-expr=
+|     |   +-ArgumentRef(parse_location=169-170, type=INT64, name="v", argument_kind=AGGREGATE)
+|     +-FunctionArgument
+|       +-inline_lambda=
+|         +-InlineLambda
+|           +-argument_list=[$lambda_arg.x#2]
+|           +-body=
+|             +-FunctionCall(GoogleSQL:$multiply(INT64, INT64) -> INT64)
+|               +-ColumnRef(type=INT64, column=$lambda_arg.x#2)
+|               +-ArgumentRef(type=INT64, name="scale", argument_kind=NOT_AGGREGATE)
++-function_expression=
+  +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    +-ColumnRef(type=INT64, column=$aggregate.$agg1#1)
+    +-ColumnRef(type=INT64, column=$aggregate.$agg2#3)
+==
+
+# UDA with a lambda argument in a pipe AGGREGATE.
+[use_database=uda_lambda_db]
+[language_features=NONE,+CREATE_AGGREGATE_FUNCTION,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+PIPES]
+FROM t_items
+|> AGGREGATE AggPreMap(v, x -> x + 1) AS s GROUP BY k;
 --
-ERROR: Lambda arguments are not implemented for aggregate functions [at 1:32]
-SELECT TemplatedAggMap(v, f => x -> x + 1)
-                               ^
+QueryStmt
++-output_column_list=
+| +-$groupby.k#6 AS k [STRING]
+| +-$aggregate.s#5 AS s [INT64]
++-query=
+  +-AggregateScan
+    +-column_list=[$groupby.k#6, $aggregate.s#5]
+    +-input_scan=
+    | +-TableScan(column_list=t_items.[k#1, v#2], table=t_items, column_index_list=[0, 1])
+    +-group_by_list=
+    | +-k#6 := ColumnRef(type=STRING, column=t_items.k#1)
+    +-aggregate_list=
+      +-s#5 :=
+        +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+          +-FunctionArgument
+          | +-expr=
+          |   +-ColumnRef(type=INT64, column=t_items.v#2)
+          +-FunctionArgument
+            +-inline_lambda=
+              +-InlineLambda
+                +-argument_list=[$lambda_arg.x#4]
+                +-body=
+                  +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                    +-ColumnRef(type=INT64, column=$lambda_arg.x#4)
+                    +-Literal(type=INT64, value=1)
+==
+
+# WHERE and HAVING MAX modifiers on a UDA call with a lambda argument.
+[use_database=uda_lambda_db]
+[language_features=NONE,+CREATE_AGGREGATE_FUNCTION,+NAMED_ARGUMENTS,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+TEMPLATE_FUNCTIONS,+SAFE_FUNCTION_CALL,+AGGREGATE_FILTERING,+HAVING_IN_AGGREGATE]
+SELECT
+  AggPreMap(v, x -> x + 1 WHERE v > 1),
+  AggPreMap(v, x -> x + 1 HAVING MAX v)
+FROM t_items;
 --
-ALTERNATION GROUP: TemplatedAggMap,f => FUNCTION abs
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#5 AS `$col1` [INT64]
+| +-$aggregate.$agg2#7 AS `$col2` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=$aggregate.[$agg1#5, $agg2#7]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=$aggregate.[$agg1#5, $agg2#7]
+        +-input_scan=
+        | +-TableScan(column_list=[t_items.v#2], table=t_items, column_index_list=[1])
+        +-aggregate_list=
+          +-$agg1#5 :=
+          | +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+          |   +-FunctionArgument
+          |   | +-expr=
+          |   |   +-ColumnRef(type=INT64, column=t_items.v#2)
+          |   +-FunctionArgument
+          |   | +-inline_lambda=
+          |   |   +-InlineLambda
+          |   |     +-argument_list=[$lambda_arg.x#4]
+          |   |     +-body=
+          |   |       +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+          |   |         +-ColumnRef(type=INT64, column=$lambda_arg.x#4)
+          |   |         +-Literal(type=INT64, value=1)
+          |   +-where_expr=
+          |     +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+          |       +-ColumnRef(type=INT64, column=t_items.v#2)
+          |       +-Literal(type=INT64, value=1)
+          +-$agg2#7 :=
+            +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+              +-FunctionArgument
+              | +-expr=
+              |   +-ColumnRef(type=INT64, column=t_items.v#2)
+              +-FunctionArgument
+              | +-inline_lambda=
+              |   +-InlineLambda
+              |     +-argument_list=[$lambda_arg.x#6]
+              |     +-body=
+              |       +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+              |         +-ColumnRef(type=INT64, column=$lambda_arg.x#6)
+              |         +-Literal(type=INT64, value=1)
+              +-having_modifier=
+                +-AggregateHavingModifier
+                  +-kind=MAX
+                  +-having_expr=
+                    +-ColumnRef(type=INT64, column=t_items.v#2)
+==
+
+### Closure capture and correlation scoping tests ###
+
+# A NOT AGGREGATE lambda cannot capture an ungrouped column, a grouping column,
+# or a current-query column referenced inside a nested lambda or a subquery.
+[use_database=uda_lambda_db]
+SELECT
+  k,
+  AggPreMap(
+    v,
+    {{x -> x + v|x -> x + LENGTH(k)|x -> ARRAY_LENGTH(ARRAY_TRANSFORM([1], e -> e + v))|x -> (SELECT x + v)}})
+FROM t_items
+GROUP BY k;
 --
-ERROR: Lambda arguments are not implemented for aggregate functions [at 1:32]
-SELECT TemplatedAggMap(v, f => FUNCTION abs)
+ALTERNATION GROUP: x -> x + v
+--
+ERROR: Lambda passed to NOT AGGREGATE parameter f of aggregate function AggPreMap cannot reference column v from the current query [at 5:5]
+    x -> x + v)
+    ^
+--
+ALTERNATION GROUP: x -> x + LENGTH(k)
+--
+ERROR: Lambda passed to NOT AGGREGATE parameter f of aggregate function AggPreMap cannot reference column k from the current query [at 5:5]
+    x -> x + LENGTH(k))
+    ^
+--
+ALTERNATION GROUP: x -> ARRAY_LENGTH(ARRAY_TRANSFORM([1], e -> e + v))
+--
+ERROR: Lambda passed to NOT AGGREGATE parameter f of aggregate function AggPreMap cannot reference column v from the current query [at 5:5]
+    x -> ARRAY_LENGTH(ARRAY_TRANSFORM([1], e -> e + v)))
+    ^
+--
+ALTERNATION GROUP: x -> (SELECT x + v)
+--
+ERROR: Lambda passed to NOT AGGREGATE parameter f of aggregate function AggPreMap cannot reference column v from the current query [at 5:5]
+    x -> (SELECT x + v))
+    ^
+==
+
+# The capture check also applies to templated UDAs and to named lambdas.
+[use_database=uda_lambda_db]
+SELECT TemplatedAggMap(v, f => x -> x + v)
+FROM t_items;
+--
+ERROR: Lambda passed to NOT AGGREGATE parameter f of aggregate function TemplatedAggMap cannot reference column v from the current query [at 1:32]
+SELECT TemplatedAggMap(v, f => x -> x + v)
                                ^
 ==
 
-# A FUNCTION reference forwarded from a SQL UDF to a SQL UDA is not implemented
-# yet.
+# Inside a UDA body, a NOT AGGREGATE lambda passed to another UDA cannot
+# reference an aggregate argument of the enclosing UDA.
 [use_database=uda_lambda_db]
-CREATE TEMP FUNCTION ForwardToUda(g FUNCTION<INT64 -> INT64>)
+CREATE TEMP AGGREGATE FUNCTION CaptureAggregateArg(v INT64, w INT64)
+AS (AggPreMap(v, x -> x + w));
+--
+ERROR: Lambda passed to NOT AGGREGATE parameter f of aggregate function AggPreMap cannot reference aggregate argument w of the enclosing function [at 2:18]
+AS (AggPreMap(v, x -> x + w));
+                 ^
+==
+
+# A lambda can capture a correlated column from an outer query.
+[use_database=uda_lambda_db]
+SELECT o.grp, (SELECT AggPreMap(v, x -> x + o.offset_val) FROM t_items)
+FROM t_outer AS o;
+--
+QueryStmt
++-output_column_list=
+| +-t_outer.grp#1 AS grp [STRING]
+| +-$query.$col2#8 AS `$col2` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[t_outer.grp#1, $query.$col2#8]
+    +-expr_list=
+    | +-$col2#8 :=
+    |   +-SubqueryExpr
+    |     +-type=INT64
+    |     +-subquery_type=SCALAR
+    |     +-parameter_list=
+    |     | +-ColumnRef(type=INT64, column=t_outer.offset_val#2)
+    |     +-subquery=
+    |       +-ProjectScan
+    |         +-column_list=[$aggregate.$agg1#7]
+    |         +-input_scan=
+    |           +-AggregateScan
+    |             +-column_list=[$aggregate.$agg1#7]
+    |             +-input_scan=
+    |             | +-TableScan(column_list=[t_items.v#4], table=t_items, column_index_list=[1])
+    |             +-aggregate_list=
+    |               +-$agg1#7 :=
+    |                 +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+    |                   +-FunctionArgument
+    |                   | +-expr=
+    |                   |   +-ColumnRef(type=INT64, column=t_items.v#4)
+    |                   +-FunctionArgument
+    |                     +-inline_lambda=
+    |                       +-InlineLambda
+    |                         +-argument_list=[$lambda_arg.x#6]
+    |                         +-parameter_list=
+    |                         | +-ColumnRef(type=INT64, column=t_outer.offset_val#2, is_correlated=TRUE)
+    |                         +-body=
+    |                           +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |                             +-ColumnRef(type=INT64, column=$lambda_arg.x#6)
+    |                             +-ColumnRef(type=INT64, column=t_outer.offset_val#2, is_correlated=TRUE)
+    +-input_scan=
+      +-TableScan(column_list=t_outer.[grp#1, offset_val#2], table=t_outer, column_index_list=[0, 1], alias="o")
+==
+
+# A lambda can capture an enclosing lambda argument from outside the subquery.
+[use_database=uda_lambda_db]
+SELECT
+  ARRAY_TRANSFORM([1, 2], m -> (SELECT AggPreMap(v, x -> x * m) FROM t_items));
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#7 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#7]
+    +-expr_list=
+    | +-$col1#7 :=
+    |   +-FunctionCall(GoogleSQL:array_transform(ARRAY<INT64> array_to_transform, FUNCTION<INT64->INT64> transformation) -> ARRAY<INT64>)
+    |     +-FunctionArgument
+    |     | +-expr=
+    |     |   +-Literal(type=ARRAY<INT64>, value=[1, 2])
+    |     +-FunctionArgument
+    |       +-inline_lambda=
+    |         +-InlineLambda
+    |           +-argument_list=[$lambda_arg.m#1]
+    |           +-body=
+    |             +-SubqueryExpr
+    |               +-type=INT64
+    |               +-subquery_type=SCALAR
+    |               +-parameter_list=
+    |               | +-ColumnRef(type=INT64, column=$lambda_arg.m#1)
+    |               +-subquery=
+    |                 +-ProjectScan
+    |                   +-column_list=[$aggregate.$agg1#6]
+    |                   +-input_scan=
+    |                     +-AggregateScan
+    |                       +-column_list=[$aggregate.$agg1#6]
+    |                       +-input_scan=
+    |                       | +-TableScan(column_list=[t_items.v#3], table=t_items, column_index_list=[1])
+    |                       +-aggregate_list=
+    |                         +-$agg1#6 :=
+    |                           +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+    |                             +-FunctionArgument
+    |                             | +-expr=
+    |                             |   +-ColumnRef(type=INT64, column=t_items.v#3)
+    |                             +-FunctionArgument
+    |                               +-inline_lambda=
+    |                                 +-InlineLambda
+    |                                   +-argument_list=[$lambda_arg.x#5]
+    |                                   +-parameter_list=
+    |                                   | +-ColumnRef(type=INT64, column=$lambda_arg.m#1, is_correlated=TRUE)
+    |                                   +-body=
+    |                                     +-FunctionCall(GoogleSQL:$multiply(INT64, INT64) -> INT64)
+    |                                       +-ColumnRef(type=INT64, column=$lambda_arg.x#5)
+    |                                       +-ColumnRef(type=INT64, column=$lambda_arg.m#1, is_correlated=TRUE)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# A lambda can capture correlated columns from any enclosing query block, here
+# two levels and one level out.
+[use_database=uda_lambda_db]
+SELECT (
+  SELECT (SELECT AggPreMap(v, x -> {{x + o.offset_val|x + i.v}}) FROM t_items)
+  FROM t_items AS i LIMIT 1)
+FROM t_outer AS o;
+--
+ALTERNATION GROUP: x + o.offset_val
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#12 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#12]
+    +-expr_list=
+    | +-$col1#12 :=
+    |   +-SubqueryExpr
+    |     +-type=INT64
+    |     +-subquery_type=SCALAR
+    |     +-parameter_list=
+    |     | +-ColumnRef(type=INT64, column=t_outer.offset_val#2)
+    |     +-subquery=
+    |       +-LimitOffsetScan
+    |         +-column_list=[$expr_subquery.$col1#11]
+    |         +-input_scan=
+    |         | +-ProjectScan
+    |         |   +-column_list=[$expr_subquery.$col1#11]
+    |         |   +-expr_list=
+    |         |   | +-$col1#11 :=
+    |         |   |   +-SubqueryExpr
+    |         |   |     +-type=INT64
+    |         |   |     +-subquery_type=SCALAR
+    |         |   |     +-parameter_list=
+    |         |   |     | +-ColumnRef(type=INT64, column=t_outer.offset_val#2, is_correlated=TRUE)
+    |         |   |     +-subquery=
+    |         |   |       +-ProjectScan
+    |         |   |         +-column_list=[$aggregate.$agg1#10]
+    |         |   |         +-input_scan=
+    |         |   |           +-AggregateScan
+    |         |   |             +-column_list=[$aggregate.$agg1#10]
+    |         |   |             +-input_scan=
+    |         |   |             | +-TableScan(column_list=[t_items.v#7], table=t_items, column_index_list=[1])
+    |         |   |             +-aggregate_list=
+    |         |   |               +-$agg1#10 :=
+    |         |   |                 +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+    |         |   |                   +-FunctionArgument
+    |         |   |                   | +-expr=
+    |         |   |                   |   +-ColumnRef(type=INT64, column=t_items.v#7)
+    |         |   |                   +-FunctionArgument
+    |         |   |                     +-inline_lambda=
+    |         |   |                       +-InlineLambda
+    |         |   |                         +-argument_list=[$lambda_arg.x#9]
+    |         |   |                         +-parameter_list=
+    |         |   |                         | +-ColumnRef(type=INT64, column=t_outer.offset_val#2, is_correlated=TRUE)
+    |         |   |                         +-body=
+    |         |   |                           +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |         |   |                             +-ColumnRef(type=INT64, column=$lambda_arg.x#9)
+    |         |   |                             +-ColumnRef(type=INT64, column=t_outer.offset_val#2, is_correlated=TRUE)
+    |         |   +-input_scan=
+    |         |     +-TableScan(table=t_items, alias="i")
+    |         +-limit=
+    |           +-Literal(type=INT64, value=1)
+    +-input_scan=
+      +-TableScan(column_list=[t_outer.offset_val#2], table=t_outer, column_index_list=[1], alias="o")
+--
+ALTERNATION GROUP: x + i.v
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#12 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#12]
+    +-expr_list=
+    | +-$col1#12 :=
+    |   +-SubqueryExpr
+    |     +-type=INT64
+    |     +-subquery_type=SCALAR
+    |     +-subquery=
+    |       +-LimitOffsetScan
+    |         +-column_list=[$expr_subquery.$col1#11]
+    |         +-input_scan=
+    |         | +-ProjectScan
+    |         |   +-column_list=[$expr_subquery.$col1#11]
+    |         |   +-expr_list=
+    |         |   | +-$col1#11 :=
+    |         |   |   +-SubqueryExpr
+    |         |   |     +-type=INT64
+    |         |   |     +-subquery_type=SCALAR
+    |         |   |     +-parameter_list=
+    |         |   |     | +-ColumnRef(type=INT64, column=t_items.v#4)
+    |         |   |     +-subquery=
+    |         |   |       +-ProjectScan
+    |         |   |         +-column_list=[$aggregate.$agg1#10]
+    |         |   |         +-input_scan=
+    |         |   |           +-AggregateScan
+    |         |   |             +-column_list=[$aggregate.$agg1#10]
+    |         |   |             +-input_scan=
+    |         |   |             | +-TableScan(column_list=[t_items.v#7], table=t_items, column_index_list=[1])
+    |         |   |             +-aggregate_list=
+    |         |   |               +-$agg1#10 :=
+    |         |   |                 +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+    |         |   |                   +-FunctionArgument
+    |         |   |                   | +-expr=
+    |         |   |                   |   +-ColumnRef(type=INT64, column=t_items.v#7)
+    |         |   |                   +-FunctionArgument
+    |         |   |                     +-inline_lambda=
+    |         |   |                       +-InlineLambda
+    |         |   |                         +-argument_list=[$lambda_arg.x#9]
+    |         |   |                         +-parameter_list=
+    |         |   |                         | +-ColumnRef(type=INT64, column=t_items.v#4, is_correlated=TRUE)
+    |         |   |                         +-body=
+    |         |   |                           +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |         |   |                             +-ColumnRef(type=INT64, column=$lambda_arg.x#9)
+    |         |   |                             +-ColumnRef(type=INT64, column=t_items.v#4, is_correlated=TRUE)
+    |         |   +-input_scan=
+    |         |     +-TableScan(column_list=[t_items.v#4], table=t_items, column_index_list=[1], alias="i")
+    |         +-limit=
+    |           +-Literal(type=INT64, value=1)
+    +-input_scan=
+      +-TableScan(table=t_outer, alias="o")
+==
+
+# A NOT AGGREGATE lambda can't reference an expression column of a standalone
+# expression: it is a per-row value, like a column of the current query.
+[use_database=uda_lambda_db]
+[language_features=NONE,+CREATE_AGGREGATE_FUNCTION,+NAMED_ARGUMENTS,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+TEMPLATE_FUNCTIONS,+SAFE_FUNCTION_CALL]
+[mode=expression]
+[allow_aggregate_standalone_expression]
+[in_scope_expression_column_name=value]
+[in_scope_expression_column_type=int64]
+AggPreMap(1, x -> x + value)
+--
+ERROR: Lambda passed to NOT AGGREGATE parameter f of aggregate function AggPreMap cannot reference expression column value [at 1:14]
+AggPreMap(1, x -> x + value)
+             ^
+==
+
+# Deliberately conservative: inside a subquery the expression column is
+# constant for the inner aggregation, but the lambda reference is still
+# rejected.
+[use_database=uda_lambda_db]
+[language_features=NONE,+CREATE_AGGREGATE_FUNCTION,+NAMED_ARGUMENTS,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+TEMPLATE_FUNCTIONS,+SAFE_FUNCTION_CALL]
+[mode=expression]
+[allow_aggregate_standalone_expression]
+[in_scope_expression_column_name=value]
+[in_scope_expression_column_type=int64]
+(SELECT AggPreMap(t.v, x -> x + value) FROM t_items AS t)
+--
+ERROR: Lambda passed to NOT AGGREGATE parameter f of aggregate function AggPreMap cannot reference expression column value [at 1:24]
+(SELECT AggPreMap(t.v, x -> x + value) FROM t_items AS t)
+                       ^
+==
+
+# Deliberately conservative: an AGGREGATE argument of an enclosing UDA is
+# constant for an aggregation inside a subquery, but is still rejected.
+[use_database=uda_lambda_db]
+CREATE TEMP AGGREGATE FUNCTION OuterAgg(w INT64)
+AS (SUM((SELECT AggPreMap(t.v, x -> x + w) FROM t_items AS t)))
+--
+ERROR: Lambda passed to NOT AGGREGATE parameter f of aggregate function AggPreMap cannot reference aggregate argument w of the enclosing function [at 2:32]
+AS (SUM((SELECT AggPreMap(t.v, x -> x + w) FROM t_items AS t)))
+                               ^
+==
+
+# A lambda can capture a regular argument of an enclosing scalar SQL function.
+[use_database=uda_lambda_db]
+CREATE TEMP FUNCTION ScalarWrap(a INT64)
+AS ((SELECT AggPreMap(v, x -> x + a) FROM t_items))
+--
+CreateFunctionStmt
++-name_path=ScalarWrap
++-create_scope=CREATE_TEMP
++-return_type=INT64
++-argument_name_list=[a]
++-signature=(INT64 a) -> INT64
++-language="SQL"
++-code="(SELECT AggPreMap(v, x -> x + a) FROM t_items)"
++-function_expression=
+  +-SubqueryExpr
+    +-type=INT64
+    +-subquery_type=SCALAR
+    +-subquery=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#5]
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.$agg1#5]
+            +-input_scan=
+            | +-TableScan(column_list=[t_items.v#2], table=t_items, column_index_list=[1])
+            +-aggregate_list=
+              +-$agg1#5 :=
+                +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+                  +-FunctionArgument
+                  | +-expr=
+                  |   +-ColumnRef(type=INT64, column=t_items.v#2)
+                  +-FunctionArgument
+                    +-inline_lambda=
+                      +-InlineLambda
+                        +-argument_list=[$lambda_arg.x#4]
+                        +-body=
+                          +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                            +-ColumnRef(type=INT64, column=$lambda_arg.x#4)
+                            +-ArgumentRef(type=INT64, name="a")
+==
+
+### Templated and collated signature tests ###
+
+# Templated UDA called with positional, named, and coerced arguments.
+[use_database=uda_lambda_db]
+SELECT
+  TemplatedAggMap(v, x -> x + 1),
+  TemplatedAggMap(CAST(v AS INT32), f => x -> x * 2)
+FROM t_items;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#5 AS `$col1` [INT64]
+| +-$aggregate.$agg2#7 AS `$col2` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=$aggregate.[$agg1#5, $agg2#7]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=$aggregate.[$agg1#5, $agg2#7]
+        +-input_scan=
+        | +-TableScan(column_list=[t_items.v#2], table=t_items, column_index_list=[1])
+        +-aggregate_list=
+          +-$agg1#5 :=
+          | +-AggregateFunctionCall(Templated_SQL_Function:TemplatedAggMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+          |   +-FunctionArgument
+          |   | +-expr=
+          |   |   +-ColumnRef(type=INT64, column=t_items.v#2)
+          |   +-FunctionArgument
+          |     +-inline_lambda=
+          |       +-InlineLambda
+          |         +-argument_list=[$lambda_arg.x#4]
+          |         +-body=
+          |           +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+          |             +-ColumnRef(type=INT64, column=$lambda_arg.x#4)
+          |             +-Literal(type=INT64, value=1)
+          +-$agg2#7 :=
+            +-AggregateFunctionCall(Templated_SQL_Function:TemplatedAggMap(INT32 v, FUNCTION<INT64->INT64> f) -> INT64)
+              +-FunctionArgument
+              | +-expr=
+              |   +-Cast(INT64 -> INT32)
+              |     +-ColumnRef(type=INT64, column=t_items.v#2)
+              +-FunctionArgument
+                +-inline_lambda=
+                  +-InlineLambda
+                    +-argument_list=[$lambda_arg.x#6]
+                    +-body=
+                      +-FunctionCall(GoogleSQL:$multiply(INT64, INT64) -> INT64)
+                        +-ColumnRef(type=INT64, column=$lambda_arg.x#6)
+                        +-Literal(type=INT64, value=2)
+
+With Templated SQL function call:
+  Templated_SQL_Function:TemplatedAggMap(INT64 v, FUNCTION<INT64->INT64> {is_not_aggregate: true} f) -> INT64
+containing resolved templated expression:
+ColumnRef(type=INT64, column=$aggregate.$agg1#1)
+
+  $agg1#1 :=
+    +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+      +-FunctionCall(FUNCTION_TYPED_PARAMETER:f(INT64) -> INT64)
+        +-ArgumentRef(parse_location=6-7, type=INT64, name="v", argument_kind=AGGREGATE)
+
+With Templated SQL function call:
+  Templated_SQL_Function:TemplatedAggMap(INT32 v, FUNCTION<INT64->INT64> {is_not_aggregate: true} f) -> INT64
+containing resolved templated expression:
+ColumnRef(type=INT64, column=$aggregate.$agg1#1)
+
+  $agg1#1 :=
+    +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+      +-FunctionCall(FUNCTION_TYPED_PARAMETER:f(INT64) -> INT64)
+        +-Cast(INT32 -> INT64)
+          +-ArgumentRef(parse_location=6-7, type=INT32, name="v", argument_kind=AGGREGATE)
+==
+
+# The function-typed parameter of a templated UDA does not leak into the outer
+# query after the call is resolved.
+[use_database=uda_lambda_db]
+SELECT TemplatedAggMap(v, x -> x + 1), f(1)
+FROM t_items;
+--
+ERROR: Function not found: f [at 1:40]
+SELECT TemplatedAggMap(v, x -> x + 1), f(1)
+                                       ^
+==
+
+# A collated argument next to a lambda argument: the concrete UDA drops the
+# collation of its STRING parameter, while the templated UDA is resolved with
+# the collated argument type and propagates the collation to its result.
+[use_database=uda_lambda_collation_db]
+[language_features=NONE,+CREATE_AGGREGATE_FUNCTION,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+TEMPLATE_FUNCTIONS,+ANNOTATION_FRAMEWORK,+COLLATION_SUPPORT,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS]
+[no_java]
+SELECT
+  AggStringMax(COLLATE(k, 'und:ci'), s -> UPPER(s)),
+  TemplatedAggStringMax(COLLATE(k, 'und:ci'), s -> UPPER(s))
+FROM t_items;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#5 AS `$col1` [STRING]
+| +-$aggregate.$agg2#7{Collation:"und:ci"} AS `$col2` [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=$aggregate.[$agg1#5, $agg2#7]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=$aggregate.[$agg1#5, $agg2#7]
+        +-input_scan=
+        | +-TableScan(column_list=[t_items.k#1], table=t_items, column_index_list=[0])
+        +-aggregate_list=
+          +-$agg1#5 :=
+          | +-AggregateFunctionCall(Lazy_resolution_function:AggStringMax(STRING s, FUNCTION<STRING->STRING> f) -> STRING)
+          |   +-FunctionArgument
+          |   | +-expr=
+          |   |   +-Cast(STRING -> STRING)
+          |   |     +-FunctionCall(GoogleSQL:collate(STRING, STRING) -> STRING)
+          |   |       +-type_annotation_map={Collation:"und:ci"}
+          |   |       +-ColumnRef(type=STRING, column=t_items.k#1)
+          |   |       +-Literal(type=STRING, value="und:ci", preserve_in_literal_remover=TRUE)
+          |   +-FunctionArgument
+          |     +-inline_lambda=
+          |       +-InlineLambda
+          |         +-argument_list=[$lambda_arg.s#4]
+          |         +-body=
+          |           +-FunctionCall(GoogleSQL:upper(STRING) -> STRING)
+          |             +-ColumnRef(type=STRING, column=$lambda_arg.s#4)
+          +-$agg2#7 :=
+            +-AggregateFunctionCall(Templated_SQL_Function:TemplatedAggStringMax(STRING s, FUNCTION<STRING->STRING> f) -> STRING)
+              +-type_annotation_map={Collation:"und:ci"}
+              +-FunctionArgument
+              | +-expr=
+              |   +-FunctionCall(GoogleSQL:collate(STRING, STRING) -> STRING)
+              |     +-type_annotation_map={Collation:"und:ci"}
+              |     +-ColumnRef(type=STRING, column=t_items.k#1)
+              |     +-Literal(type=STRING, value="und:ci", preserve_in_literal_remover=TRUE)
+              +-FunctionArgument
+                +-inline_lambda=
+                  +-InlineLambda
+                    +-argument_list=[$lambda_arg.s#6]
+                    +-body=
+                      +-FunctionCall(GoogleSQL:upper(STRING) -> STRING)
+                        +-ColumnRef(type=STRING, column=$lambda_arg.s#6)
+
+With Templated SQL function call:
+  Templated_SQL_Function:TemplatedAggStringMax(STRING s, FUNCTION<STRING->STRING> {is_not_aggregate: true} f) -> STRING
+containing resolved templated expression:
+ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$agg1#1{Collation:"und:ci"})
+
+  $agg1#1 :=
+    +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
+      +-type_annotation_map={Collation:"und:ci"}
+      +-FunctionCall(FUNCTION_TYPED_PARAMETER:f(STRING) -> STRING)
+      | +-type_annotation_map={Collation:"und:ci"}
+      | +-ArgumentRef(parse_location=6-7, type=STRING, type_annotation_map={Collation:"und:ci"}, name="s", argument_kind=AGGREGATE)
+      +-collation_list=[und:ci]
+==
+
+# An annotation that concrete SQL function parameters keep (here the test-only
+# SampleAnnotation) re-resolves the concrete UDA body even when the call also
+# has a lambda argument.
+[use_database=uda_lambda_collation_db]
+[enable_sample_annotation]
+[language_features=NONE,+CREATE_AGGREGATE_FUNCTION,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+TEMPLATE_FUNCTIONS,+ANNOTATION_FRAMEWORK,+COLLATION_SUPPORT,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS,+ALL_TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS]
+[no_java]
+SELECT AggStringMax(string, s -> s) FROM AnnotatedTable;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#9 AS `$col1` [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#9]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#9]
+        +-input_scan=
+        | +-TableScan(column_list=[AnnotatedTable.string#1{SampleAnnotation:0}], table=AnnotatedTable, column_index_list=[0])
+        +-aggregate_list=
+          +-$agg1#9 :=
+            +-AggregateFunctionCall(Lazy_resolution_function:AggStringMax(STRING s, FUNCTION<STRING->STRING> f) -> STRING)
+              +-FunctionArgument
+              | +-expr=
+              |   +-ColumnRef(type=STRING, type_annotation_map={SampleAnnotation:0}, column=AnnotatedTable.string#1{SampleAnnotation:0})
+              +-FunctionArgument
+                +-inline_lambda=
+                  +-InlineLambda
+                    +-argument_list=[$lambda_arg.s#8]
+                    +-body=
+                      +-ColumnRef(type=STRING, column=$lambda_arg.s#8)
+
+With Templated SQL function call:
+  Lazy_resolution_function:AggStringMax(STRING s, FUNCTION<STRING->STRING> {is_not_aggregate: true} f) -> STRING
+containing resolved templated expression:
+ColumnRef(type=STRING, column=$aggregate.$agg1#1)
+
+  $agg1#1 :=
+    +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
+      +-FunctionCall(FUNCTION_TYPED_PARAMETER:f(STRING) -> STRING)
+        +-ArgumentRef(parse_location=6-7, type=STRING, type_annotation_map={SampleAnnotation:0}, name="s", argument_kind=AGGREGATE)
+==
+
+# FUNCTION g forwarded to a templated UDA.
+[use_database=uda_lambda_db]
+CREATE TEMP FUNCTION FwdTemplated(g FUNCTION<INT64 -> INT64>)
+AS ((SELECT TemplatedAggMap(v, FUNCTION g) FROM t_items))
+--
+CreateFunctionStmt
++-name_path=FwdTemplated
++-create_scope=CREATE_TEMP
++-return_type=INT64
++-argument_name_list=[g]
++-signature=(FUNCTION<INT64->INT64> g) -> INT64
++-language="SQL"
++-code="(SELECT TemplatedAggMap(v, FUNCTION g) FROM t_items)"
++-function_expression=
+  +-SubqueryExpr
+    +-type=INT64
+    +-subquery_type=SCALAR
+    +-subquery=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#4]
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.$agg1#4]
+            +-input_scan=
+            | +-TableScan(column_list=[t_items.v#2], table=t_items, column_index_list=[1])
+            +-aggregate_list=
+              +-$agg1#4 :=
+                +-AggregateFunctionCall(Templated_SQL_Function:TemplatedAggMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+                  +-FunctionArgument
+                  | +-expr=
+                  |   +-ColumnRef(type=INT64, column=t_items.v#2)
+                  +-FunctionArgument
+                    +-function_ref=
+                      +-FunctionRef(function=FUNCTION_TYPED_PARAMETER:g, signature=(INT64) -> INT64)
+
+With Templated SQL function call:
+  Templated_SQL_Function:TemplatedAggMap(INT64 v, FUNCTION<INT64->INT64> {is_not_aggregate: true} f) -> INT64
+containing resolved templated expression:
+ColumnRef(type=INT64, column=$aggregate.$agg1#1)
+
+  $agg1#1 :=
+    +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+      +-FunctionCall(FUNCTION_TYPED_PARAMETER:f(INT64) -> INT64)
+        +-ArgumentRef(parse_location=6-7, type=INT64, name="v", argument_kind=AGGREGATE)
+==
+
+# FUNCTION g forwarded to a concrete UDA that is re-resolved because of an
+# argument annotation.
+[use_database=uda_lambda_collation_db]
+[enable_sample_annotation]
+[language_features=NONE,+CREATE_AGGREGATE_FUNCTION,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+TEMPLATE_FUNCTIONS,+ANNOTATION_FRAMEWORK,+COLLATION_SUPPORT,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS,+ALL_TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS]
+[no_java]
+CREATE TEMP FUNCTION FwdAnnotated(g FUNCTION<STRING -> STRING>)
+AS ((SELECT AggStringMax(string, FUNCTION g) FROM AnnotatedTable))
+--
+CreateFunctionStmt
++-name_path=FwdAnnotated
++-create_scope=CREATE_TEMP
++-return_type=STRING
++-argument_name_list=[g]
++-signature=(FUNCTION<STRING->STRING> g) -> STRING
++-language="SQL"
++-code="(SELECT AggStringMax(string, FUNCTION g) FROM AnnotatedTable)"
++-function_expression=
+  +-SubqueryExpr
+    +-type=STRING
+    +-subquery_type=SCALAR
+    +-subquery=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#8]
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.$agg1#8]
+            +-input_scan=
+            | +-TableScan(column_list=[AnnotatedTable.string#1{SampleAnnotation:0}], table=AnnotatedTable, column_index_list=[0])
+            +-aggregate_list=
+              +-$agg1#8 :=
+                +-AggregateFunctionCall(Lazy_resolution_function:AggStringMax(STRING s, FUNCTION<STRING->STRING> f) -> STRING)
+                  +-FunctionArgument
+                  | +-expr=
+                  |   +-ColumnRef(type=STRING, type_annotation_map={SampleAnnotation:0}, column=AnnotatedTable.string#1{SampleAnnotation:0})
+                  +-FunctionArgument
+                    +-function_ref=
+                      +-FunctionRef(function=FUNCTION_TYPED_PARAMETER:g, signature=(STRING) -> STRING)
+
+With Templated SQL function call:
+  Lazy_resolution_function:AggStringMax(STRING s, FUNCTION<STRING->STRING> {is_not_aggregate: true} f) -> STRING
+containing resolved templated expression:
+ColumnRef(type=STRING, column=$aggregate.$agg1#1)
+
+  $agg1#1 :=
+    +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
+      +-FunctionCall(FUNCTION_TYPED_PARAMETER:f(STRING) -> STRING)
+        +-ArgumentRef(parse_location=6-7, type=STRING, type_annotation_map={SampleAnnotation:0}, name="s", argument_kind=AGGREGATE)
+==
+
+### Negative call-site and overload mismatch tests ###
+
+# Inline lambda with the wrong number of arguments or the wrong body type.
+[use_database=uda_lambda_db]
+SELECT AggPreMap(v, {{(a, b) -> a + b|x -> 'a'|() -> 1}})
+FROM t_items;
+--
+ALTERNATION GROUP: (a, b) -> a + b
+--
+ERROR: No matching signature for aggregate function Lazy_resolution_function:AggPreMap
+  Argument types: INT64, LAMBDA
+  Signature: AggPreMap(INT64, FUNCTION<INT64->INT64>)
+    Argument 2: lambda requires 1 arguments but 2 is provided [at 1:8]
+SELECT AggPreMap(v, (a, b) -> a + b)
+       ^
+--
+ALTERNATION GROUP: x -> 'a'
+--
+ERROR: No matching signature for aggregate function Lazy_resolution_function:AggPreMap
+  Argument types: INT64, LAMBDA
+  Signature: AggPreMap(INT64, FUNCTION<INT64->INT64>)
+    Argument 2: failed to resolve lambda body, error: Lambda should return type INT64, but returns STRING [at 1:8]
+SELECT AggPreMap(v, x -> 'a')
+       ^
+--
+ALTERNATION GROUP: () -> 1
+--
+ERROR: No matching signature for aggregate function Lazy_resolution_function:AggPreMap
+  Argument types: INT64, LAMBDA
+  Signature: AggPreMap(INT64, FUNCTION<INT64->INT64>)
+    Argument 2: lambda requires 1 arguments but 0 is provided [at 1:8]
+SELECT AggPreMap(v, () -> 1)
+       ^
+==
+
+# FUNCTION reference whose signature does not match the UDA parameter.
+[use_database=uda_lambda_db]
+CREATE TEMP FUNCTION ForwardMismatch(
+  g {{FUNCTION<(INT64, INT64) -> INT64>|FUNCTION<STRING -> INT64>|FUNCTION<INT64 -> STRING>}})
 AS ((SELECT AggPreMap(v, FUNCTION g) FROM t_items));
 --
-ERROR: Lambda arguments are not implemented for aggregate functions [at 2:26]
+ALTERNATION GROUP: FUNCTION<(INT64, INT64) -> INT64>
+--
+ERROR: No matching signature for aggregate function Lazy_resolution_function:AggPreMap
+  Argument types: INT64, LAMBDA
+  Signature: AggPreMap(INT64, FUNCTION<INT64->INT64>)
+    Argument 2: function reference requires 2 arguments but 1 is expected by signature [at 3:13]
 AS ((SELECT AggPreMap(v, FUNCTION g) FROM t_items));
+            ^
+--
+ALTERNATION GROUP: FUNCTION<STRING -> INT64>
+--
+ERROR: No matching signature for aggregate function Lazy_resolution_function:AggPreMap
+  Argument types: INT64, LAMBDA
+  Signature: AggPreMap(INT64, FUNCTION<INT64->INT64>)
+    Argument 2: Unable to coerce type STRING to expected type INT64 [at 3:13]
+AS ((SELECT AggPreMap(v, FUNCTION g) FROM t_items));
+            ^
+--
+ALTERNATION GROUP: FUNCTION<INT64 -> STRING>
+--
+ERROR: Lambda result type mismatch: expected INT64, found STRING [at 3:26]
+AS ((SELECT AggPreMap(v, FUNCTION g) FROM t_items));
+                         ^
+==
+
+# Missing lambda argument, a non-lambda where a lambda is expected, and a
+# lambda where an expression is expected.
+[use_database=uda_lambda_db]
+SELECT {{AggPreMap(v)|AggPreMap(v, 1)|AggPreMap(x -> x, x -> x)}}
+FROM t_items;
+--
+ALTERNATION GROUP: AggPreMap(v)
+--
+ERROR: No matching signature for aggregate function Lazy_resolution_function:AggPreMap
+  Argument types: INT64
+  Signature: AggPreMap(INT64, FUNCTION<INT64->INT64>)
+    Signature requires at least 2 arguments, found 1 argument [at 1:8]
+SELECT AggPreMap(v)
+       ^
+--
+ALTERNATION GROUP: AggPreMap(v, 1)
+--
+ERROR: No matching signature for aggregate function Lazy_resolution_function:AggPreMap
+  Argument types: INT64, INT64
+  Signature: AggPreMap(INT64, FUNCTION<INT64->INT64>)
+    Argument 2: expected FUNCTION<INT64->INT64>, found INT64 [at 1:8]
+SELECT AggPreMap(v, 1)
+       ^
+--
+ALTERNATION GROUP: AggPreMap(x -> x, x -> x)
+--
+ERROR: No matching signature for aggregate function Lazy_resolution_function:AggPreMap
+  Argument types: LAMBDA, LAMBDA
+  Signature: AggPreMap(INT64, FUNCTION<INT64->INT64>)
+    Argument 1: expected INT64, found LAMBDA [at 1:8]
+SELECT AggPreMap(x -> x, x -> x)
+       ^
+==
+
+# DISTINCT applies to the expression arguments of a UDA call with a lambda.
+[use_database=uda_lambda_db]
+SELECT AggPreMap(DISTINCT v, x -> x + 1)
+FROM t_items;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#5 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#5]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#5]
+        +-input_scan=
+        | +-TableScan(column_list=[t_items.v#2], table=t_items, column_index_list=[1])
+        +-aggregate_list=
+          +-$agg1#5 :=
+            +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+              +-FunctionArgument
+              | +-expr=
+              |   +-ColumnRef(type=INT64, column=t_items.v#2)
+              +-FunctionArgument
+              | +-inline_lambda=
+              |   +-InlineLambda
+              |     +-argument_list=[$lambda_arg.x#4]
+              |     +-body=
+              |       +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+              |         +-ColumnRef(type=INT64, column=$lambda_arg.x#4)
+              |         +-Literal(type=INT64, value=1)
+              +-distinct=TRUE
+==
+
+# DISTINCT needs at least one expression argument; lambdas don't count.
+[use_database=uda_lambda_db]
+SELECT AggOnlyLambda(DISTINCT () -> 1)
+FROM t_items;
+--
+ERROR: DISTINCT function call with no arguments is not allowed [at 1:8]
+SELECT AggOnlyLambda(DISTINCT () -> 1)
+       ^
+==
+
+# SQL UDAs cannot be called with OVER, including with lambda arguments.
+[use_database=uda_lambda_db]
+[language_features=NONE,+CREATE_AGGREGATE_FUNCTION,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+ANALYTIC_FUNCTIONS,+NAMED_ARGUMENTS]
+SELECT AggPreMap(v, {{x -> x + 1|f => x -> x + 1}}) OVER ()
+FROM t_items;
+--
+ALTERNATION GROUP: x -> x + 1
+--
+ERROR: Aggregate function Lazy_resolution_function:AggPreMap does not support an OVER clause [at 1:8]
+SELECT AggPreMap(v, x -> x + 1) OVER ()
+       ^
+--
+ALTERNATION GROUP: f => x -> x + 1
+--
+ERROR: Aggregate function Lazy_resolution_function:AggPreMap does not support an OVER clause [at 1:8]
+SELECT AggPreMap(v, f => x -> x + 1) OVER ()
+       ^
+==
+
+# Inline lambda arguments require FEATURE_INLINE_LAMBDA_ARGUMENT.
+[use_database=uda_lambda_db]
+[language_features=NONE,+CREATE_AGGREGATE_FUNCTION,+UDF_LAMBDA_ARGUMENTS]
+SELECT AggPreMap(v, x -> x + 1)
+FROM t_items;
+--
+ERROR: Lambda is not supported [at 1:21]
+SELECT AggPreMap(v, x -> x + 1)
+                    ^
+==
+
+# Catalog functions can't be passed by name as FUNCTION references.
+[use_database=uda_lambda_db]
+SELECT AggPreMap(v, {{FUNCTION abs|f => FUNCTION abs}})
+FROM t_items;
+--
+ALTERNATION GROUP: FUNCTION abs
+--
+ERROR: No matching signature for aggregate function Lazy_resolution_function:AggPreMap
+  Argument types: INT64, LAMBDA
+  Signature: AggPreMap(INT64, FUNCTION<INT64->INT64>)
+    Argument 2: Argument 'abs' does not refer to a function-typed parameter [at 1:8]
+SELECT AggPreMap(v, FUNCTION abs)
+       ^
+--
+ALTERNATION GROUP: f => FUNCTION abs
+--
+ERROR: No matching signature for aggregate function Lazy_resolution_function:AggPreMap
+  Argument types: INT64, f => LAMBDA
+  Signature: AggPreMap([v=>]INT64, [f=>]FUNCTION<INT64->INT64>)
+    Named argument `f`: Argument 'abs' does not refer to a function-typed parameter [at 1:8]
+SELECT AggPreMap(v, f => FUNCTION abs)
+       ^
+==
+
+# SqlUdaInliner inlines UDA calls with lambda arguments (more cases in
+# uda_lambda_inlining.test).
+[use_database=uda_lambda_db]
+[enabled_ast_rewrites=DEFAULTS,+INLINE_SQL_UDAS]
+SELECT AggPreMap(v, x -> x + 1)
+FROM t_items;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#5 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#5]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#5]
+        +-input_scan=
+        | +-TableScan(column_list=[t_items.v#2], table=t_items, column_index_list=[1])
+        +-aggregate_list=
+          +-$agg1#5 :=
+            +-AggregateFunctionCall(Lazy_resolution_function:AggPreMap(INT64 v, FUNCTION<INT64->INT64> f) -> INT64)
+              +-FunctionArgument
+              | +-expr=
+              |   +-ColumnRef(type=INT64, column=t_items.v#2)
+              +-FunctionArgument
+                +-inline_lambda=
+                  +-InlineLambda
+                    +-argument_list=[$lambda_arg.x#4]
+                    +-body=
+                      +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                        +-ColumnRef(type=INT64, column=$lambda_arg.x#4)
+                        +-Literal(type=INT64, value=1)
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#5 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#5]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#5]
+        +-expr_list=
+        | +-$agg1#5 := ColumnRef(type=INT64, column=$aggregate.$agg1#7)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.$agg1#7]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[t_items.v#2, $inlined_AggPreMap.v#6]
+            |   +-expr_list=
+            |   | +-v#6 := ColumnRef(type=INT64, column=t_items.v#2)
+            |   +-input_scan=
+            |     +-TableScan(column_list=[t_items.v#2], table=t_items, column_index_list=[1])
+            +-aggregate_list=
+              +-$agg1#7 :=
+                +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                  +-SubqueryExpr
+                    +-type=INT64
+                    +-subquery_type=SCALAR
+                    +-parameter_list=
+                    | +-ColumnRef(type=INT64, column=$inlined_AggPreMap.v#6)
+                    +-subquery=
+                      +-ProjectScan
+                        +-column_list=[$with_expr.injected#9]
+                        +-expr_list=
+                        | +-injected#9 :=
+                        |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                        |     +-ColumnRef(type=INT64, column=$inlined_lambda.x#8)
+                        |     +-Literal(type=INT64, value=1)
+                        +-input_scan=
+                          +-ProjectScan
+                            +-column_list=[$inlined_lambda.x#8]
+                            +-expr_list=
+                            | +-x#8 := ColumnRef(type=INT64, column=$inlined_AggPreMap.v#6, is_correlated=TRUE)
+                            +-input_scan=
+                              +-SingleRowScan
+==
+
+# Lambda and FUNCTION reference arguments are rejected in calls with a GROUP BY
+# modifier, including a lambda that references the GROUP BY modifier key.
+[use_database=uda_lambda_db]
+[language_features=NONE,+CREATE_AGGREGATE_FUNCTION,+NAMED_ARGUMENTS,+INLINE_LAMBDA_ARGUMENT,+UDF_LAMBDA_ARGUMENTS,+TEMPLATE_FUNCTIONS,+SAFE_FUNCTION_CALL,+MULTILEVEL_AGGREGATION,+MULTILEVEL_AGGREGATION_ON_UDAS]
+SELECT AggPreMap(1, {{x -> x|f => x -> x|x -> x + LENGTH(k)|FUNCTION abs}} GROUP BY k)
+FROM t_items;
+--
+ALTERNATION GROUP: x -> x
+--
+ERROR: Lambda arguments are not supported in aggregate functions with a GROUP BY modifier [at 1:21]
+SELECT AggPreMap(1, x -> x GROUP BY k)
+                    ^
+--
+ALTERNATION GROUP: f => x -> x
+--
+ERROR: Lambda arguments are not supported in aggregate functions with a GROUP BY modifier [at 1:26]
+SELECT AggPreMap(1, f => x -> x GROUP BY k)
+                         ^
+--
+ALTERNATION GROUP: x -> x + LENGTH(k)
+--
+ERROR: Lambda arguments are not supported in aggregate functions with a GROUP BY modifier [at 1:21]
+SELECT AggPreMap(1, x -> x + LENGTH(k) GROUP BY k)
+                    ^
+--
+ALTERNATION GROUP: FUNCTION abs
+--
+ERROR: Lambda arguments are not supported in aggregate functions with a GROUP BY modifier [at 1:21]
+SELECT AggPreMap(1, FUNCTION abs GROUP BY k)
+                    ^
+
+==
+
+# FUNCTION reference with a coercible but different parameter type: signature
+# matching accepts it, and the lambda signature check rejects it.
+[use_database=uda_lambda_db]
+CREATE TEMP FUNCTION ForwardCoercible(g FUNCTION<INT32 -> INT64>)
+AS ((SELECT AggPreMap(v, FUNCTION g) FROM t_items))
+--
+ERROR: Lambda argument type mismatch at index 0: expected INT64, found INT32 [at 2:26]
+AS ((SELECT AggPreMap(v, FUNCTION g) FROM t_items))
                          ^

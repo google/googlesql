@@ -62,17 +62,20 @@ absl::StatusOr<MatchResult> NFAMatchPartition::AddRow(
         nfa_->num_pattern_variables(), ", got ", row_pattern_variables.size()));
   }
 
-  std::unique_ptr<const RowEdgeList> row_edge_list =
-      edge_tracker_.ProcessRow([&](const Edge& edge) {
-        if (edge.is_head_anchored && !at_partition_start_) {
-          return false;
-        }
-        if (edge.is_tail_anchored) {
-          return false;
-        }
-        return edge.consumed == std::nullopt ||
-               row_pattern_variables[edge.consumed->value()];
-      });
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<const RowEdgeList> row_edge_list,
+      edge_tracker_.ProcessRow(
+          [&](const Edge& edge) {
+            if (edge.is_head_anchored && !at_partition_start_) {
+              return false;
+            }
+            if (edge.is_tail_anchored) {
+              return false;
+            }
+            return edge.consumed == std::nullopt ||
+                   row_pattern_variables[edge.consumed->value()];
+          },
+          /*disallow_match_start=*/false, options_.cancellation_check));
   at_partition_start_ = false;
   if (row_edge_list == nullptr) {
     // We can't return any new matches if it is possible that a match spanning
@@ -88,22 +91,24 @@ absl::StatusOr<MatchResult> NFAMatchPartition::Finalize() {
   // Add a sentinel "end of input" row, whose possible edges are limited to
   // epsilon edges from one of our current states. This is needed to allow
   // ExtractMatch() to recognize matches that end at the final row of input.
-  std::unique_ptr<const RowEdgeList> row_edge_list = edge_tracker_.ProcessRow(
-      [](const Edge& edge) {
-        // The end of the partition does not satisfy head-anchor constraints,
-        // as, even on an empty partition, you can't have an empty match without
-        // a row. (No need to check for a tail-anchor, as tail-anchor
-        // constraints are automatically satisfied here).
-        if (edge.is_head_anchored) {
-          return false;
-        }
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<const RowEdgeList> row_edge_list,
+      edge_tracker_.ProcessRow(
+          [](const Edge& edge) {
+            // The end of the partition does not satisfy head-anchor
+            // constraints, as, even on an empty partition, you can't have an
+            // empty match without a row. (No need to check for a tail-anchor,
+            // as tail-anchor constraints are automatically satisfied here).
+            if (edge.is_head_anchored) {
+              return false;
+            }
 
-        // At the end of the partition, we can't go down any edges that consume
-        // pattern variables; only non-consuming edges (e.g. edges going to the
-        // final state) are allowed.
-        return edge.consumed == std::nullopt;
-      },
-      /*disallow_match_start=*/true);
+            // At the end of the partition, we can't go down any edges that
+            // consume pattern variables; only non-consuming edges (e.g. edges
+            // going to the final state) are allowed.
+            return edge.consumed == std::nullopt;
+          },
+          /*disallow_match_start=*/true, options_.cancellation_check));
 
   // We should always have an edge list returned, as it shouldn't be possible
   // for any match to continue past this sentinel row.
@@ -122,14 +127,19 @@ absl::StatusOr<Match> NFAMatchPartition::ComputeLongestMatchModeMatch(
   // match, starting anywhere.
   EdgeTracker match_specific_edge_tracker(nfa_.get(),
                                           /*longest_match_mode=*/true);
+  int num_calls = 0;
   for (int curr_row_number = start_match_row_number;
        curr_row_number < primary_row_edge_list.num_rows(); ++curr_row_number) {
-    std::unique_ptr<const RowEdgeList> match_specific_row_edge_list =
+    GOOGLESQL_RETURN_IF_ERROR(
+        CheckCancellationPeriodically(options_.cancellation_check, num_calls));
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<const RowEdgeList> match_specific_row_edge_list,
         match_specific_edge_tracker.ProcessRow(
             [&primary_row_edge_list, curr_row_number](const Edge& edge) {
               return primary_row_edge_list.IsMarked(curr_row_number,
                                                     edge.edge_number);
-            });
+            },
+            /*disallow_match_start=*/false, options_.cancellation_check));
     if (match_specific_row_edge_list != nullptr) {
       return ComputeMatchImpl(*match_specific_row_edge_list, 0,
                               start_match_row_number + row_offset_);
@@ -150,8 +160,11 @@ absl::StatusOr<Match> NFAMatchPartition::ComputeMatchImpl(
   match.start_row_index = start_partition_row_number;
 
   NFAState state = nfa_->start_state();
+  int num_calls = 0;
   for (int local_row_number = start_row_index;
        local_row_number < row_edge_list.num_rows(); ++local_row_number) {
+    GOOGLESQL_RETURN_IF_ERROR(
+        CheckCancellationPeriodically(options_.cancellation_check, num_calls));
     const Edge* edge =
         row_edge_list.GetHighestPrecedenceMarkedEdge(local_row_number, state);
     GOOGLESQL_RET_CHECK(edge != nullptr)
@@ -178,8 +191,11 @@ absl::StatusOr<MatchResult> NFAMatchPartition::ExtractMatches(
   }
 
   MatchResult result;
+  int num_calls = 0;
   for (int start_match_row_number = 0;
        start_match_row_number < num_rows_to_check;) {
+    GOOGLESQL_RETURN_IF_ERROR(
+        CheckCancellationPeriodically(options_.cancellation_check, num_calls));
     if (const Edge* edge = row_edge_list.GetHighestPrecedenceMarkedEdge(
             start_match_row_number, nfa_->start_state());
         edge != nullptr) {

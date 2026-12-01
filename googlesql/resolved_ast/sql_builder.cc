@@ -1007,7 +1007,7 @@ absl::StatusOr<std::string> SQLBuilder::GetSQL(
   //   -If null, render NULL
   bool is_opaque_enum_not_in_catalog =
       type->IsEnum() && type->AsEnum()->IsOpaque();
-  if (options_.catalog != nullptr) {
+  if (is_opaque_enum_not_in_catalog && options_.catalog != nullptr) {
     const Type* ignored = nullptr;
     absl::Status find_type_status =
         options_.catalog->FindType({type->TypeName(mode)}, &ignored);
@@ -1366,6 +1366,165 @@ absl::StatusOr<bool> ShouldArrayCtorPrintExplicitType(
   return false;
 }
 
+namespace {
+
+// Returns true if `SQLBuilder` may unparse `expr` as an identifier, path
+// expression, or dot-identifier access (the Parser AST kinds for which the
+// analyzer's `GetAliasForExpression` infers an implicit alias).
+//
+// Uses an allowlist of expression kinds known never to unparse with an implicit
+// alias so that any newly added ResolvedExpr kind (e.g., a new field accessor)
+// is handled conservatively by default.
+bool MayInferImplicitAlias(const ResolvedExpr* expr) {
+  if (expr == nullptr) {
+    return false;
+  }
+  switch (expr->node_kind()) {
+    // Expression kinds known never to unparse with an implicit alias.
+    case RESOLVED_LITERAL:
+    case RESOLVED_PARAMETER:
+    case RESOLVED_SYSTEM_VARIABLE:
+    case RESOLVED_MAKE_STRUCT:
+    case RESOLVED_MAKE_PROTO:
+    case RESOLVED_MAKE_MAP:
+    case RESOLVED_SUBQUERY_EXPR:
+    case RESOLVED_WITH_EXPR:
+    case RESOLVED_FLATTEN:
+    case RESOLVED_FLATTENED_ARG:
+    case RESOLVED_FILTER_FIELD:
+    case RESOLVED_REPLACE_FIELD:
+    case RESOLVED_GET_PROTO_ONEOF:
+    case RESOLVED_ARRAY_AGGREGATE:
+    case RESOLVED_AGGREGATE_FUNCTION_CALL:
+    case RESOLVED_ANALYTIC_FUNCTION_CALL:
+    case RESOLVED_ESTIMATOR_FUNCTION_CALL:
+    case RESOLVED_GRAPH_MAKE_ELEMENT:
+    case RESOLVED_GRAPH_IS_LABELED_PREDICATE:
+    case RESOLVED_DMLDEFAULT:
+    case RESOLVED_UPDATE_CONSTRUCTOR:
+    case RESOLVED_GRAPH_INSERT_ELEMENT:
+    case RESOLVED_MAKE_COLUMN_LIST_SPEC:
+      return false;
+
+    // `VisitResolvedCast` can drop casts (e.g., for graph element types) and
+    // emit the inner expression directly. Recurse conservatively rather than
+    // duplicating cast-elision conditions here.
+    case RESOLVED_CAST:
+      return MayInferImplicitAlias(expr->GetAs<ResolvedCast>()->expr());
+
+    // `VisitResolvedFunctionCall` drops `$with_side_effects` and emits its
+    // first argument directly; all other function calls never infer an alias.
+    case RESOLVED_FUNCTION_CALL: {
+      const auto* call = expr->GetAs<ResolvedFunctionCall>();
+      if (call->function()->IsGoogleSQLBuiltin(FN_WITH_SIDE_EFFECTS) &&
+          !call->argument_list().empty()) {
+        return MayInferImplicitAlias(call->argument_list(0));
+      }
+      return false;
+    }
+
+    // Positional struct field access always unparses as `<expr>[OFFSET(i)]`
+    // (`ASTArrayElement`), which never infers an alias; named struct field
+    // access unparses as `<expr>.<field>` and does infer an alias.
+    case RESOLVED_GET_STRUCT_FIELD:
+      return !expr->GetAs<ResolvedGetStructField>()->field_expr_is_positional();
+
+    // Known culprits that unparse as an identifier, path expression, or
+    // dot-identifier access and DO infer an implicit alias.
+    case RESOLVED_ARGUMENT_REF:
+    case RESOLVED_CATALOG_COLUMN_REF:
+    case RESOLVED_COLUMN_REF:
+    case RESOLVED_CONSTANT:
+    case RESOLVED_EXPRESSION_COLUMN:
+    case RESOLVED_GET_JSON_FIELD:
+    case RESOLVED_GET_PROTO_FIELD:
+    case RESOLVED_GET_ROW_FIELD:
+    case RESOLVED_GET_VARIANT_FIELD:
+    case RESOLVED_GRAPH_GET_ELEMENT_PROPERTY:
+      return true;
+
+    // Conservatively treat any unrecognized or newly added ResolvedExpr kind as
+    // potentially inferring an implicit alias.
+    default:
+      return true;
+  }
+}
+
+}  // namespace
+
+absl::Status SQLBuilder::ProcessArgs(
+    const ResolvedFunctionCallBase* function_call,
+    std::vector<std::string>* inputs, bool* allow_chained_call) {
+  for (const auto& argument : function_call->argument_list()) {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
+                     ProcessNode(argument.get()));
+    inputs->push_back(result->GetSQL());
+  }
+  const FunctionSignature& signature = function_call->signature();
+  const bool supports_argument_aliases =
+      !function_call->generic_argument_list().empty() &&
+      SignatureSupportsArgumentAliases(signature);
+  if (supports_argument_aliases) {
+    GOOGLESQL_RET_CHECK(signature.HasConcreteArguments()) << function_call->DebugString();
+    GOOGLESQL_RET_CHECK_EQ(signature.NumConcreteArguments(),
+                 function_call->generic_argument_list_size())
+        << function_call->DebugString();
+  }
+  for (int i = 0; i < function_call->generic_argument_list_size(); ++i) {
+    const ResolvedFunctionArgument* argument =
+        function_call->generic_argument_list(i);
+    const bool first_arg = (i == 0);
+    if (argument->expr() != nullptr) {
+      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
+                       ProcessNode(argument->expr()));
+      inputs->push_back(result->GetSQL());
+    } else {
+      if (first_arg) {
+        *allow_chained_call = false;
+      }
+      if (argument->inline_lambda() != nullptr) {
+        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
+                         ProcessNode(argument->inline_lambda()));
+        inputs->push_back(result->GetSQL());
+      } else if (argument->function_ref() != nullptr) {
+        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
+                         ProcessNode(argument->function_ref()));
+        inputs->push_back(result->GetSQL());
+      } else if (argument->sequence() != nullptr) {
+        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
+                         ProcessNode(argument->sequence()));
+        inputs->push_back(result->GetSQL());
+      } else if (argument->model() != nullptr) {
+        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
+                         ProcessNode(argument->model()));
+        inputs->push_back(result->GetSQL());
+      } else {
+        GOOGLESQL_RET_CHECK_FAIL() << "Unexpected function call argument: "
+                         << argument->DebugString();
+      }
+    }
+    if (!argument->argument_alias().empty()) {
+      absl::StrAppend(&inputs->back(), " AS ",
+                      ToIdentifierLiteral(argument->argument_alias()));
+      if (first_arg) {
+        *allow_chained_call = false;
+      }
+    } else if (supports_argument_aliases && argument->expr() != nullptr &&
+               signature.ConcreteArgument(i).options().argument_alias_kind() ==
+                   FunctionEnums::ARGUMENT_ALIASED &&
+               MayInferImplicitAlias(argument->expr())) {
+      // Prevent re-analysis from inferring an implicit alias for an expression
+      // that must remain anonymous (e.g., an identifier, path expression, or
+      // field access). CASE WHEN TRUE THEN ... END requires no extra language
+      // features, preserves collation/annotations, and cannot be shadowed by a
+      // UDF.
+      inputs->back() =
+          absl::StrCat("CASE WHEN TRUE THEN ", inputs->back(), " END");
+    }
+  }
+  return absl::OkStatus();
+}
+
 absl::Status SQLBuilder::VisitResolvedFunctionCall(
     const ResolvedFunctionCall* node) {
   std::vector<std::string> inputs;
@@ -1400,52 +1559,8 @@ absl::Status SQLBuilder::VisitResolvedFunctionCall(
     }
   }
 
-  for (const auto& argument : node->argument_list()) {
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
-                     ProcessNode(argument.get()));
-    inputs.push_back(result->GetSQL());
-  }
   bool allow_chained_call = true;
-  bool first_arg = true;
-  for (const auto& argument : node->generic_argument_list()) {
-    if (argument->expr() != nullptr) {
-      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
-                       ProcessNode(argument->expr()));
-      inputs.push_back(result->GetSQL());
-    } else {
-      if (first_arg) {
-        allow_chained_call = false;
-      }
-      if (argument->inline_lambda() != nullptr) {
-        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
-                         ProcessNode(argument->inline_lambda()));
-        inputs.push_back(result->GetSQL());
-      } else if (argument->function_ref() != nullptr) {
-        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
-                         ProcessNode(argument->function_ref()));
-        inputs.push_back(result->GetSQL());
-      } else if (argument->sequence() != nullptr) {
-        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
-                         ProcessNode(argument->sequence()));
-        inputs.push_back(result->GetSQL());
-      } else if (argument->model() != nullptr) {
-        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
-                         ProcessNode(argument->model()));
-        inputs.push_back(result->GetSQL());
-      } else {
-        GOOGLESQL_RET_CHECK_FAIL() << "Unexpected function call argument: "
-                         << argument->DebugString();
-      }
-    }
-    if (!argument->argument_alias().empty()) {
-      absl::StrAppend(&inputs.back(), " AS ",
-                      ToIdentifierLiteral(argument->argument_alias()));
-      if (first_arg) {
-        allow_chained_call = false;
-      }
-    }
-    first_arg = false;
-  }
+  GOOGLESQL_RETURN_IF_ERROR(ProcessArgs(node, &inputs, &allow_chained_call));
   GOOGLESQL_ASSIGN_OR_RETURN(auto sql, GetFunctionCallSQL(node, std::move(inputs),
                                                 /*arguments_suffix=*/"",
                                                 allow_chained_call));
@@ -1543,13 +1658,7 @@ absl::Status SQLBuilder::VisitResolvedAggregateFunctionCall(
   }
 
   std::vector<std::string> inputs;
-  if (node->argument_list_size() > 0) {
-    for (const auto& argument : node->argument_list()) {
-      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
-                       ProcessNode(argument.get()));
-      inputs.push_back(result->GetSQL());
-    }
-  }
+  GOOGLESQL_RETURN_IF_ERROR(ProcessArgs(node, &inputs, &allow_chained_call));
 
   GOOGLESQL_RETURN_IF_ERROR(AddNullHandlingModifier(node->null_handling_modifier(),
                                           &arguments_suffix));
@@ -3231,9 +3340,11 @@ absl::Status SQLBuilder::VisitResolvedTableScan(const ResolvedTableScan* node) {
   const std::string table_reference =
       is_string_literal_table ? ToStringLiteral(node->name_string())
                               : TableToIdentifierLiteral(node->table());
-  if (UseTableClause(node, options_.language_options)) {
-    GOOGLESQL_RET_CHECK(!is_string_literal_table)
-        << "TABLE clause doesn't support STRING literal table references";
+  // A STRING literal table from TABLE 'path' is printed like FROM 'path', with
+  // the explicit alias below. As a subquery (TABLE 'path' ) AS alias, it would
+  // lose the pseudo-columns of a value table on re-analysis (b/584541414).
+  if (!is_string_literal_table &&
+      UseTableClause(node, options_.language_options)) {
     absl::StrAppend(&from, "(TABLE ", table_reference, " )");
   } else {
     absl::StrAppend(&from, table_reference);
@@ -9262,6 +9373,36 @@ absl::Status SQLBuilder::VisitResolvedInsertRow(const ResolvedInsertRow* node) {
   return absl::OkStatus();
 }
 
+absl::Status SQLBuilder::VisitResolvedInsertColumnUsingItem(
+    const ResolvedInsertColumnUsingItem* node) {
+  std::string sql;
+  if (node->using_expr() != nullptr) {
+    const ResolvedExpr* unwrapped = node->using_expr();
+    if (unwrapped->Is<ResolvedCast>()) {
+      unwrapped = unwrapped->GetAs<ResolvedCast>()->expr();
+    }
+    GOOGLESQL_RET_CHECK(unwrapped != nullptr && unwrapped->Is<ResolvedFunctionCall>());
+    const ResolvedFunctionCall* fn_call =
+        unwrapped->GetAs<ResolvedFunctionCall>();
+    node->using_expr()->MarkFieldsAccessed();
+    absl::StrAppend(
+        &sql, " USING FUNCTION ",
+        fn_call->error_mode() == ResolvedFunctionCallBase::SAFE_ERROR_MODE
+            ? "SAFE."
+            : "",
+        IdentifierPathToString(fn_call->function()->FunctionNamePath()));
+    if (node->default_expr() != nullptr) {
+      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> default_frag,
+                       ProcessNode(node->default_expr()));
+      absl::StrAppend(&sql, " DEFAULT ", default_frag->GetSQL());
+    }
+  } else {
+    GOOGLESQL_RET_CHECK(node->default_expr() == nullptr);
+  }
+  PushQueryFragment(node, sql);
+  return absl::OkStatus();
+}
+
 absl::Status SQLBuilder::VisitResolvedInsertStmt(
     const ResolvedInsertStmt* node) {
   return VisitResolvedInsertStmtImpl(node, /*generate_as_pipe=*/false);
@@ -9327,9 +9468,13 @@ absl::Status SQLBuilder::VisitResolvedInsertStmtImpl(
   }
 
   if (node->insert_column_list_size() > 0) {
-    absl::StrAppend(&sql, "(",
-                    GetInsertColumnListSQL(node->insert_column_list()), ") ");
+    GOOGLESQL_ASSIGN_OR_RETURN(std::string insert_column_list_sql,
+                     GetInsertColumnListSQL(node->insert_column_list(),
+                                            node->insert_column_using_list()));
+    absl::StrAppend(&sql, "(", insert_column_list_sql, ") ");
   }
+  // Dummy access for insert_row_column_list.
+  node->insert_row_column_list();
 
   if (node->row_list_size() > 0) {
     GOOGLESQL_RET_CHECK(!generate_as_pipe);
@@ -9476,9 +9621,10 @@ absl::Status SQLBuilder::VisitResolvedMergeWhen(const ResolvedMergeWhen* node) {
                    node->insert_row()->value_list_size());
       GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> row_value,
                        ProcessNode(node->insert_row()));
-      absl::StrAppend(&sql, "INSERT (",
-                      GetInsertColumnListSQL(node->insert_column_list()), ") ",
-                      "VALUES ", row_value->GetSQL());
+      GOOGLESQL_ASSIGN_OR_RETURN(std::string insert_column_list_sql,
+                       GetInsertColumnListSQL(node->insert_column_list()));
+      absl::StrAppend(&sql, "INSERT (", insert_column_list_sql, ") ", "VALUES ",
+                      row_value->GetSQL());
       break;
     }
     case ResolvedMergeWhen::UPDATE: {
@@ -10323,8 +10469,7 @@ absl::StatusOr<std::string> SQLBuilder::ProcessExecuteImmediateArgument(
                    ProcessNode(node->expression()));
   absl::StrAppend(&sql, expr->GetSQL());
   if (!node->name().empty()) {
-    absl::StrAppend(&sql, " AS ");
-    absl::StrAppend(&sql, node->name());
+    absl::StrAppend(&sql, " AS ", ToIdentifierLiteral(node->name()));
   }
   return sql;
 }
@@ -10337,7 +10482,11 @@ absl::Status SQLBuilder::VisitResolvedExecuteImmediateStmt(
   absl::StrAppend(&sql, dynamic_sql->GetSQL());
 
   if (!node->into_identifier_list().empty()) {
-    std::string identifiers = absl::StrJoin(node->into_identifier_list(), ", ");
+    std::string identifiers =
+        absl::StrJoin(node->into_identifier_list(), ", ",
+                      [](std::string* out, absl::string_view identifier) {
+                        absl::StrAppend(out, ToIdentifierLiteral(identifier));
+                      });
     absl::StrAppend(&sql, " INTO ", identifiers);
   }
 
@@ -10385,12 +10534,22 @@ absl::StatusOr<std::string> SQLBuilder::GetUpdateItemListSQL(
   return absl::StrJoin(update_item_list_sql, ", ");
 }
 
-std::string SQLBuilder::GetInsertColumnListSQL(
-    absl::Span<const ResolvedColumn> insert_column_list) const {
+absl::StatusOr<std::string> SQLBuilder::GetInsertColumnListSQL(
+    absl::Span<const ResolvedColumn> insert_column_list,
+    absl::Span<const std::unique_ptr<const ResolvedInsertColumnUsingItem>>
+        insert_column_using_list) {
+  GOOGLESQL_RET_CHECK(insert_column_using_list.empty() ||
+            insert_column_using_list.size() == insert_column_list.size());
   std::vector<std::string> columns_sql;
   columns_sql.reserve(insert_column_list.size());
-  for (const auto& col : insert_column_list) {
-    columns_sql.push_back(ToIdentifierLiteral(col.name()));
+  for (int i = 0; i < insert_column_list.size(); ++i) {
+    std::string col_sql = ToIdentifierLiteral(insert_column_list[i].name());
+    if (!insert_column_using_list.empty()) {
+      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> using_frag,
+                       ProcessNode(insert_column_using_list[i].get()));
+      absl::StrAppend(&col_sql, using_frag->GetSQL());
+    }
+    columns_sql.push_back(std::move(col_sql));
   }
   return absl::StrJoin(columns_sql, ", ");
 }

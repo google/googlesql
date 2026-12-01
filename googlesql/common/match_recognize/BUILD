@@ -321,7 +321,11 @@ cc_library(
         ":compiled_nfa",
         ":nfa",
         ":row_edge_list",
+        "//googlesql/base:status",
+        "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/functional:any_invocable",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
     ],
 )
 
@@ -349,5 +353,6 @@ cc_test(
         ":row_edge_list",
         "//googlesql/base/testing:googlesql_gtest_main",
         "//googlesql/base/testing:status_matchers",
+        "@com_google_absl//absl/status",
     ],
 )

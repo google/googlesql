@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "googlesql/public/value.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 
@@ -43,6 +44,12 @@ struct MatchOptions {
   std::function<absl::StatusOr<Value>(
       std::variant<int, absl::string_view> param_name_or_index)>
       parameter_evaluator;
+
+  // Optional callback invoked periodically during potentially long-running
+  // matching operations (e.g., AddRow() or Finalize()) to check for query
+  // cancellation or yield. If this returns a non-OK status, matching aborts
+  // and propagates that status.
+  std::function<absl::Status()> cancellation_check;
 };
 
 struct Match {

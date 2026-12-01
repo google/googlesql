@@ -816,6 +816,18 @@ const EnumType* UnsupportedFieldsEnumType();
 // a KLL sketch.
 absl::StatusOr<const EnumType*> RankTypeEnumType();
 
+// Accessor for the enum type (functions::ArraySortEnums::SortOrder)
+// that represents the sort order to be used as an argument of
+// the function ARRAY_SORT.
+// This is an opaque enum type.
+absl::StatusOr<const EnumType*> SortOrderEnumType();
+
+// Accessor for the enum type (functions::ArraySortEnums::NullOrder)
+// that represents the null ordering to be used as an argument of
+// the function ARRAY_SORT.
+// This is an opaque enum type.
+absl::StatusOr<const EnumType*> NullOrderEnumType();
+
 // Returns the opaque enum type, given its SQL name.
 absl::StatusOr<const EnumType*> GetOpaqueEnumTypeFromSqlName(
     absl::string_view enum_name);

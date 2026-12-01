@@ -635,6 +635,8 @@ std::string ASTUnaryExpression::GetSQLForOperator() const {
       return "IS UNKNOWN";
     case IS_NOT_UNKNOWN:
       return "IS NOT UNKNOWN";
+    case IS_ANY:
+      return "IS ANY";
   }
 }
 
@@ -1950,9 +1952,22 @@ std::string ASTGqlDelete::SingleNodeDebugString() const {
 }
 
 std::string ASTForVersionClause::SingleNodeDebugString() const {
-  // TODO: b/538182270 - Update once more version modes are enabled.
-  return absl::StrCat(ASTNode::SingleNodeDebugString(),
-                      "(version_type=SYSTEM_TIME)");
+  switch (version_type_) {
+    case SYSTEM_TIME:
+      return absl::StrCat(ASTNode::SingleNodeDebugString(),
+                          "(version_type=SYSTEM_TIME)");
+    case TIMESTAMP:
+      return absl::StrCat(ASTNode::SingleNodeDebugString(),
+                          "(version_type=TIMESTAMP)");
+    case VERSION:
+      return absl::StrCat(ASTNode::SingleNodeDebugString(),
+                          "(version_type=VERSION)");
+    case VERSION_TYPE_UNSPECIFIED:
+      // Invalid.
+      ABSL_LOG(ERROR) << "Unexpected FOR VERSION type: " << version_type_;
+      return absl::StrCat(ASTNode::SingleNodeDebugString(),
+                          "(version_type=VERSION_TYPE_UNSPECIFIED)");
+  }
 }
 
 }  // namespace googlesql

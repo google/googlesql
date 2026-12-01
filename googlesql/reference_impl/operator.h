@@ -99,6 +99,7 @@ class AlgebraNode;
 class AnalyticFunctionBody;
 class AnalyticFunctionCallExpr;
 class CppValueArg;
+class EstimatorFunctionBody;
 class ExprArg;
 class InlineLambdaArg;
 class InlineLambdaExpr;
@@ -1110,33 +1111,114 @@ class WithinBoundsArg final : public AlgebraArg {
   std::unique_ptr<WithinBoundExprArg> upper_bound_;
 };
 
-// TODO: Use AggregateEstimatorArg here with EstimatorArg as the
-// base class.
-// Argument class representing an estimator function call in ALIGN operator,
-// e.g. `AVG(col) WITHIN (1 PERIOD PRECEDING)`. It wraps the aggregate argument
-// and the bounds (WITHIN clause) that define the evaluation window.
-class EstimatorArg final : public ExprArg {
+// Abstract class representing an estimator function call in ALIGN operator,
+// e.g. `AVG(col) WITHIN (1 PERIOD PRECEDING)`. It holds the bounds (WITHIN
+// clause) that define the evaluation window. Subclasses define how the function
+// is evaluated over the input rows in the window.
+class EstimatorArg : public ExprArg {
  public:
-  EstimatorArg(std::unique_ptr<AggregateArg> aggregate_arg,
-               std::unique_ptr<WithinBoundsArg> within_bounds);
-
   EstimatorArg(const EstimatorArg&) = delete;
   EstimatorArg& operator=(const EstimatorArg&) = delete;
 
-  const AggregateArg* aggregate_arg() const { return aggregate_arg_.get(); }
   const WithinBoundsArg* within_bounds() const { return within_bounds_.get(); }
+
+  virtual absl::Status SetSchemasForEvaluation(
+      const TupleSchema& input_schema,
+      absl::Span<const TupleSchema* const> params_schemas,
+      const TupleSchema& aligned_timestamp_schema) = 0;
+
+  // Evaluates the estimator function over `window_rows`, the input rows that
+  // fall within the WITHIN range. `window_rows` are ordered by timestamp in
+  // ascending order and have unique timestamps. `params` includes the aligned
+  // timestamp.
+  virtual absl::StatusOr<Value> Eval(
+      absl::Span<const TupleData* const> window_rows,
+      absl::Span<const TupleData* const> params,
+      EvaluationContext* context) const = 0;
+
+ protected:
+  EstimatorArg(const VariableId& variable_id, const Type* type,
+               std::unique_ptr<WithinBoundsArg> within_bounds,
+               ResolvedFunctionCallBase::ErrorMode error_mode);
+
+  std::unique_ptr<WithinBoundsArg> within_bounds_;
+  const ResolvedFunctionCallBase::ErrorMode error_mode_;
+};
+
+// Represents an aggregate function call used as an estimator in ALIGN operator.
+class AggregateEstimatorArg final : public EstimatorArg {
+ public:
+  static absl::StatusOr<std::unique_ptr<AggregateEstimatorArg>> Create(
+      std::unique_ptr<AggregateArg> aggregate_arg,
+      std::unique_ptr<WithinBoundsArg> within_bounds,
+      ResolvedFunctionCallBase::ErrorMode error_mode);
+
+  AggregateEstimatorArg(const AggregateEstimatorArg&) = delete;
+  AggregateEstimatorArg& operator=(const AggregateEstimatorArg&) = delete;
+  ~AggregateEstimatorArg() override = default;
+
+  const AggregateArg* aggregate_arg() const { return aggregate_arg_.get(); }
 
   absl::Status SetSchemasForEvaluation(
       const TupleSchema& input_schema,
       absl::Span<const TupleSchema* const> params_schemas,
-      const TupleSchema& aligned_timestamp_schema);
+      const TupleSchema& aligned_timestamp_schema) override;
+
+  absl::StatusOr<Value> Eval(absl::Span<const TupleData* const> window_rows,
+                             absl::Span<const TupleData* const> params,
+                             EvaluationContext* context) const override;
 
   std::string DebugInternal(const std::string& indent,
                             bool verbose) const override;
 
  private:
+  AggregateEstimatorArg(std::unique_ptr<AggregateArg> aggregate_arg,
+                        std::unique_ptr<WithinBoundsArg> within_bounds,
+                        ResolvedFunctionCallBase::ErrorMode error_mode);
+
   std::unique_ptr<AggregateArg> aggregate_arg_;
-  std::unique_ptr<WithinBoundsArg> within_bounds_;
+};
+
+// Represents a non-aggregate estimator function call in ALIGN operator (e.g.
+// analytic functions that support the WITHIN clause - FIRST_VALUE, LAST_VALUE,
+// and Mode::ESTIMATOR functions).
+class NonAggregateEstimatorArg final : public EstimatorArg {
+ public:
+  static absl::StatusOr<std::unique_ptr<NonAggregateEstimatorArg>> Create(
+      const VariableId& variable_id,
+      std::unique_ptr<const EstimatorFunctionBody> function,
+      std::unique_ptr<WithinBoundsArg> within_bounds,
+      std::vector<std::unique_ptr<ValueExpr>> non_const_arguments,
+      std::vector<std::unique_ptr<ValueExpr>> const_arguments,
+      ResolvedFunctionCallBase::ErrorMode error_mode);
+
+  NonAggregateEstimatorArg(const NonAggregateEstimatorArg&) = delete;
+  NonAggregateEstimatorArg& operator=(const NonAggregateEstimatorArg&) = delete;
+
+  absl::Status SetSchemasForEvaluation(
+      const TupleSchema& input_schema,
+      absl::Span<const TupleSchema* const> params_schemas,
+      const TupleSchema& aligned_timestamp_schema) override;
+
+  absl::StatusOr<Value> Eval(absl::Span<const TupleData* const> window_rows,
+                             absl::Span<const TupleData* const> params,
+                             EvaluationContext* context) const override;
+
+  std::string DebugInternal(const std::string& indent,
+                            bool verbose) const override;
+
+ private:
+  NonAggregateEstimatorArg(
+      const VariableId& variable_id,
+      std::unique_ptr<const EstimatorFunctionBody> function,
+      std::unique_ptr<WithinBoundsArg> within_bounds,
+      std::vector<std::unique_ptr<ValueExpr>> non_const_arguments,
+      std::vector<std::unique_ptr<ValueExpr>> const_arguments,
+      ResolvedFunctionCallBase::ErrorMode error_mode);
+
+  std::unique_ptr<const EstimatorFunctionBody> function_;
+  std::vector<std::unique_ptr<ValueExpr>> non_const_arguments_;
+  std::vector<std::unique_ptr<ValueExpr>> const_arguments_;
 };
 
 // An argument in the tree that generates column filters for an
@@ -3843,7 +3925,7 @@ class ExistsExpr final : public ValueExpr {
 // Defines an executable function.
 class FunctionBody {
  public:
-  enum Mode { kScalar, kAggregate, kAnalytic };
+  enum Mode { kScalar, kAggregate, kAnalytic, kEstimator };
 
   FunctionBody(Mode mode, const Type* output_type)
       : output_type_(output_type) {}
@@ -4209,6 +4291,33 @@ class AnalyticFunctionCallExpr final : public ValueExpr {
             absl::Status* status) const override;
 
   std::unique_ptr<const AnalyticFunctionBody> function_;
+};
+
+// Base class for (non-aggregate) estimator functions.
+class EstimatorFunctionBody : public FunctionBody {
+ public:
+  explicit EstimatorFunctionBody(const Type* output_type)
+      : FunctionBody(kEstimator, output_type) {}
+
+  EstimatorFunctionBody(const EstimatorFunctionBody&) = delete;
+  EstimatorFunctionBody& operator=(const EstimatorFunctionBody&) = delete;
+  ~EstimatorFunctionBody() override = default;
+
+  // Evaluates the function over the input rows in a single WITHIN window and
+  // returns a single value. The rows in the window are ordered by timestamp in
+  // ascending order and have unique timestamps.
+  //
+  // Each element in `arguments` is a vector and gives the result of an argument
+  // expression. If the argument expression must be constant according to the
+  // function specification, the element is a vector with a single value that is
+  // equal to the constant argument value. Otherwise, the element must be a
+  // vector of the same size as `tuples`, with each value being the result of
+  // the argument expression on a tuple in `tuples`.
+  virtual absl::StatusOr<Value> Eval(
+      absl::Span<const TupleData* const> tuples,
+      absl::Span<const std::vector<Value>> arguments,
+      ResolvedFunctionCallBase::ErrorMode error_mode,
+      EvaluationContext* context) const = 0;
 };
 
 // Operator backing conditional statements such as IF, CASE, and COALESCE. If

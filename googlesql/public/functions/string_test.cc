@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "googlesql/common/string_search.h"
 #include "googlesql/base/testing/status_matchers.h"
 #include "googlesql/compliance/functions_testlib.h"
 #include "googlesql/public/functions/normalize_mode.pb.h"
@@ -1290,6 +1291,593 @@ TEST_P(SplitSubstrTemplateTest, Testlib) {
 INSTANTIATE_TEST_SUITE_P(
     String, SplitSubstrTemplateTest,
     testing::ValuesIn(GetFunctionTestsSplitSubstr(/*skip_collation=*/true)));
+
+// Substring search must take linear time. With a quadratic-time search, each of
+// these calls takes seconds to minutes, and the test times out.
+constexpr int64_t kLargeSize = 2 << 20;
+
+TEST(SubstringSearchTest, AdversarialInputsAreLinearTime) {
+  const std::string str(kLargeSize, 'a');
+  // Every position in `str` is a candidate match that fails at the last byte.
+  const std::string no_match =
+      absl::StrCat(std::string(kLargeSize / 2 - 1, 'a'), "b");
+  absl::Status error;
+
+  int64_t pos;
+  ASSERT_TRUE(StrposUtf8(str, no_match, &pos, &error));
+  EXPECT_EQ(pos, 0);
+  ASSERT_TRUE(StrposBytes(str, no_match, &pos, &error));
+  EXPECT_EQ(pos, 0);
+  ASSERT_TRUE(StrPosOccurrenceUtf8(str, no_match, -1, 1, &pos, &error));
+  EXPECT_EQ(pos, 0);
+  ASSERT_TRUE(StrPosOccurrenceBytes(str, no_match, -1, 1, &pos, &error));
+  EXPECT_EQ(pos, 0);
+
+  std::string replaced;
+  EXPECT_FALSE(ReplaceUtf8(str, no_match, "", &replaced, &error));
+  EXPECT_THAT(error, StatusIs(absl::StatusCode::kOutOfRange,
+                              HasSubstr("exceeds max allowed output size")));
+
+  std::vector<absl::string_view> pieces;
+  ASSERT_TRUE(SplitUtf8(str, no_match, &pieces, &error));
+  EXPECT_THAT(pieces, ::testing::ElementsAre(str));
+  ASSERT_TRUE(SplitBytes(str, no_match, &pieces, &error));
+  EXPECT_THAT(pieces, ::testing::ElementsAre(str));
+
+  std::string split_substr;
+  GOOGLESQL_ASSERT_OK(SplitSubstr(str, no_match, 1, &split_substr));
+  EXPECT_EQ(split_substr, str);
+}
+
+TEST(SubstringSearchTest, ManyOverlappingOccurrencesAreLinearTime) {
+  const std::string str(kLargeSize, 'a');
+  const std::string substr(kLargeSize / 2, 'a');
+  // There are kLargeSize / 2 + 1 overlapping occurrences.
+  const int64_t num_occurrences = kLargeSize / 2 + 1;
+  absl::Status error;
+  int64_t pos;
+  ASSERT_TRUE(
+      StrPosOccurrenceUtf8(str, substr, 1, num_occurrences, &pos, &error));
+  EXPECT_EQ(pos, num_occurrences);
+  ASSERT_TRUE(
+      StrPosOccurrenceUtf8(str, substr, 1, num_occurrences + 1, &pos, &error));
+  EXPECT_EQ(pos, 0);
+  ASSERT_TRUE(
+      StrPosOccurrenceBytes(str, substr, 1, num_occurrences, &pos, &error));
+  EXPECT_EQ(pos, num_occurrences);
+  ASSERT_TRUE(
+      StrPosOccurrenceUtf8(str, substr, -1, num_occurrences, &pos, &error));
+  EXPECT_EQ(pos, 1);
+  ASSERT_TRUE(
+      StrPosOccurrenceBytes(str, substr, -1, num_occurrences, &pos, &error));
+  EXPECT_EQ(pos, 1);
+  ASSERT_TRUE(StrPosOccurrenceBytes(str, substr, -1, num_occurrences + 1, &pos,
+                                    &error));
+  EXPECT_EQ(pos, 0);
+}
+
+// A needle longer than the haystack returns 0 without building search state,
+// but argument and UTF-8 errors are still reported.
+TEST(SubstringSearchTest, NeedleLongerThanHaystack) {
+  const std::string needle(100, 'a');
+  absl::Status error;
+  int64_t pos = -1;
+  for (int64_t p : {1, 2, 100, -1, -2, -100}) {
+    SCOPED_TRACE(p);
+    ASSERT_TRUE(StrPosOccurrenceUtf8("aaa", needle, p, 1, &pos, &error));
+    EXPECT_EQ(pos, 0);
+    ASSERT_TRUE(StrPosOccurrenceBytes("aaa", needle, p, 1, &pos, &error));
+    EXPECT_EQ(pos, 0);
+    ASSERT_TRUE(StrPosOccurrenceUtf8WithSearcher(
+        "aaa", SubstringSearcher(needle), p, 1, &pos, &error));
+    EXPECT_EQ(pos, 0);
+    ASSERT_TRUE(StrPosOccurrenceBytesWithSearcher(
+        "aaa", SubstringSearcher(needle), p, 1, &pos, &error));
+    EXPECT_EQ(pos, 0);
+  }
+  EXPECT_FALSE(StrPosOccurrenceUtf8("aaa", needle, 0, 1, &pos, &error));
+  EXPECT_FALSE(StrPosOccurrenceBytes("aaa", needle, 1, 0, &pos, &error));
+  // The invalid UTF-8 byte is skipped by `pos` before searching.
+  EXPECT_FALSE(StrPosOccurrenceUtf8("\xFF!", needle, 2, 1, &pos, &error));
+  EXPECT_FALSE(StrPosOccurrenceUtf8("!\xFF", needle, -2, 1, &pos, &error));
+}
+
+// Tests with explicit expected values for the substring search functions. Each
+// expectation is checked for the string version and for the `*WithSearcher`
+// version, with a searcher built by `SubstringSearcher(needle)` (which always
+// precomputes the Two-Way parameters for needles longer than
+// kMaxShortNeedleSize) and with a searcher limited to the haystack size (as
+// the string versions build, which skips the precomputation when naive search
+// is linear).
+//
+// Most cases use needles longer than kMaxShortNeedleSize, containing multibyte
+// UTF-8 characters, in haystacks long enough that both kinds of searchers use
+// the Two-Way algorithm (see SubstringSearchExpectedValuesTest.UsesTwoWay).
+
+constexpr absl::string_view kTwoByteChar = "\xC3\xA9";  // "é"
+
+std::string Repeat(absl::string_view s, int n) {
+  std::string out;
+  for (int i = 0; i < n; ++i) absl::StrAppend(&out, s);
+  return out;
+}
+
+// A non-periodic needle of 81 bytes and 41 characters: 40 "é", then "b".
+std::string LongNeedle() { return absl::StrCat(Repeat(kTwoByteChar, 40), "b"); }
+
+// A long needle that does not occur in LongNeedleHaystack().
+std::string AbsentLongNeedle() {
+  return absl::StrCat(Repeat(kTwoByteChar, 40), "c");
+}
+
+// 1000 "é".
+std::string Filler() { return Repeat(kTwoByteChar, 1000); }
+
+// 2083 characters (4163 bytes), with LongNeedle() at characters 1001 and 2042
+// (bytes 2001 and 4082). Every "é" starts a partial match of 40 characters.
+std::string LongNeedleHaystack() {
+  return absl::StrCat(Filler(), LongNeedle(), Filler(), LongNeedle(), "x");
+}
+
+// A needle of 90 bytes and 60 characters: "éa" repeated 30 times. Its smallest
+// period is 3 bytes (2 characters).
+std::string PeriodicNeedle() {
+  return Repeat(absl::StrCat(kTwoByteChar, "a"), 30);
+}
+
+// 2064 characters (4096 bytes): 1000 "é", then "éa" repeated 32 times, then
+// 1000 "é". PeriodicNeedle() occurs (overlapping) at characters 1001, 1003, and
+// 1005 (bytes 2001, 2004, and 2007).
+std::string PeriodicNeedleHaystack() {
+  return absl::StrCat(Filler(), Repeat(absl::StrCat(kTwoByteChar, "a"), 32),
+                      Filler());
+}
+
+// Returns searchers for `needle` as described above.
+std::vector<SubstringSearcher> SearchersFor(absl::string_view needle,
+                                            absl::string_view haystack) {
+  return {SubstringSearcher(needle),
+          SubstringSearcher(needle, haystack.size())};
+}
+
+using StrPosOccurrenceFn = bool (*)(absl::string_view, absl::string_view,
+                                    int64_t, int64_t, int64_t*, absl::Status*);
+using StrPosOccurrenceWithSearcherFn = bool (*)(absl::string_view,
+                                                const SubstringSearcher&,
+                                                int64_t, int64_t, int64_t*,
+                                                absl::Status*);
+using StrposFn = bool (*)(absl::string_view, absl::string_view, int64_t*,
+                          absl::Status*);
+using StrposWithSearcherFn = bool (*)(absl::string_view,
+                                      const SubstringSearcher&, int64_t*,
+                                      absl::Status*);
+
+void ExpectInstr(StrPosOccurrenceFn instr,
+                 StrPosOccurrenceWithSearcherFn instr_with_searcher,
+                 StrposFn strpos, StrposWithSearcherFn strpos_with_searcher,
+                 absl::string_view haystack, absl::string_view needle,
+                 int64_t pos, int64_t occurrence, int64_t expected) {
+  SCOPED_TRACE(
+      absl::Substitute("haystack size $0, needle size $1, pos $2, "
+                       "occurrence $3",
+                       haystack.size(), needle.size(), pos, occurrence));
+  absl::Status error;
+  int64_t out = -1;
+  ASSERT_TRUE(instr(haystack, needle, pos, occurrence, &out, &error));
+  EXPECT_EQ(out, expected);
+  for (const SubstringSearcher& searcher : SearchersFor(needle, haystack)) {
+    out = -1;
+    ASSERT_TRUE(
+        instr_with_searcher(haystack, searcher, pos, occurrence, &out, &error));
+    EXPECT_EQ(out, expected);
+  }
+  if (pos == 1 && occurrence == 1) {
+    out = -1;
+    ASSERT_TRUE(strpos(haystack, needle, &out, &error));
+    EXPECT_EQ(out, expected);
+    for (const SubstringSearcher& searcher : SearchersFor(needle, haystack)) {
+      out = -1;
+      ASSERT_TRUE(strpos_with_searcher(haystack, searcher, &out, &error));
+      EXPECT_EQ(out, expected);
+    }
+  }
+}
+
+// Expects INSTR(haystack, needle, pos, occurrence) on STRING to be `expected`.
+// If `pos` and `occurrence` are 1, also checks STRPOS.
+void ExpectInstrUtf8(absl::string_view haystack, absl::string_view needle,
+                     int64_t pos, int64_t occurrence, int64_t expected) {
+  ExpectInstr(&StrPosOccurrenceUtf8, &StrPosOccurrenceUtf8WithSearcher,
+              &StrposUtf8, &StrposUtf8WithSearcher, haystack, needle, pos,
+              occurrence, expected);
+}
+
+// Same as ExpectInstrUtf8, for BYTES.
+void ExpectInstrBytes(absl::string_view haystack, absl::string_view needle,
+                      int64_t pos, int64_t occurrence, int64_t expected) {
+  ExpectInstr(&StrPosOccurrenceBytes, &StrPosOccurrenceBytesWithSearcher,
+              &StrposBytes, &StrposBytesWithSearcher, haystack, needle, pos,
+              occurrence, expected);
+}
+
+// Expects REPLACE(haystack, oldsub, newsub) to be `expected`, for STRING and
+// BYTES.
+void ExpectReplace(absl::string_view haystack, absl::string_view oldsub,
+                   absl::string_view newsub, absl::string_view expected) {
+  SCOPED_TRACE(absl::Substitute("haystack size $0, oldsub size $1",
+                                haystack.size(), oldsub.size()));
+  absl::Status error;
+  std::string out;
+  ASSERT_TRUE(ReplaceUtf8(haystack, oldsub, newsub, &out, &error));
+  EXPECT_EQ(out, expected);
+  ASSERT_TRUE(ReplaceBytes(haystack, oldsub, newsub, &out, &error));
+  EXPECT_EQ(out, expected);
+  for (const SubstringSearcher& searcher : SearchersFor(oldsub, haystack)) {
+    ASSERT_TRUE(
+        ReplaceUtf8WithSearcher(haystack, searcher, newsub, &out, &error));
+    EXPECT_EQ(out, expected);
+    ASSERT_TRUE(
+        ReplaceBytesWithSearcher(haystack, searcher, newsub, &out, &error));
+    EXPECT_EQ(out, expected);
+  }
+}
+
+// Expects SPLIT(haystack, delimiter) to be `expected_utf8` for STRING and
+// `expected_bytes` for BYTES. (They differ only for an empty delimiter, which
+// splits STRING into characters and BYTES into bytes.)
+void ExpectSplit(absl::string_view haystack, absl::string_view delimiter,
+                 const std::vector<std::string>& expected_utf8,
+                 const std::vector<std::string>& expected_bytes) {
+  SCOPED_TRACE(absl::Substitute("haystack size $0, delimiter size $1",
+                                haystack.size(), delimiter.size()));
+  absl::Status error;
+  std::vector<std::string> pieces;
+  std::vector<absl::string_view> views;
+  ASSERT_TRUE(SplitUtf8(haystack, delimiter, &pieces, &error));
+  EXPECT_EQ(pieces, expected_utf8);
+  ASSERT_TRUE(SplitUtf8(haystack, delimiter, &views, &error));
+  EXPECT_THAT(views, ::testing::ElementsAreArray(expected_utf8));
+  ASSERT_TRUE(SplitBytes(haystack, delimiter, &pieces, &error));
+  EXPECT_EQ(pieces, expected_bytes);
+  ASSERT_TRUE(SplitBytes(haystack, delimiter, &views, &error));
+  EXPECT_THAT(views, ::testing::ElementsAreArray(expected_bytes));
+  for (const SubstringSearcher& searcher : SearchersFor(delimiter, haystack)) {
+    ASSERT_TRUE(SplitUtf8WithSearcher(haystack, searcher, &pieces, &error));
+    EXPECT_EQ(pieces, expected_utf8);
+    ASSERT_TRUE(SplitUtf8WithSearcher(haystack, searcher, &views, &error));
+    EXPECT_THAT(views, ::testing::ElementsAreArray(expected_utf8));
+    ASSERT_TRUE(SplitBytesWithSearcher(haystack, searcher, &pieces, &error));
+    EXPECT_EQ(pieces, expected_bytes);
+    ASSERT_TRUE(SplitBytesWithSearcher(haystack, searcher, &views, &error));
+    EXPECT_THAT(views, ::testing::ElementsAreArray(expected_bytes));
+  }
+}
+
+// Expects SPLIT(haystack, delimiter) to be `expected`, for STRING and BYTES.
+void ExpectSplit(absl::string_view haystack, absl::string_view delimiter,
+                 const std::vector<std::string>& expected) {
+  ExpectSplit(haystack, delimiter, expected, expected);
+}
+
+// Expects SPLIT_SUBSTR(text, delimiter, start_index) to be `expected`.
+void ExpectSplitSubstr(absl::string_view text, absl::string_view delimiter,
+                       int64_t start_index, absl::string_view expected) {
+  SCOPED_TRACE(absl::Substitute("text size $0, delimiter size $1, start $2",
+                                text.size(), delimiter.size(), start_index));
+  std::string out;
+  GOOGLESQL_ASSERT_OK(SplitSubstr(text, delimiter, start_index, &out));
+  EXPECT_EQ(out, expected);
+  for (const SubstringSearcher& searcher : SearchersFor(delimiter, text)) {
+    GOOGLESQL_ASSERT_OK(SplitSubstrWithSearcher(text, searcher, start_index, &out));
+    EXPECT_EQ(out, expected);
+  }
+}
+
+// Expects SPLIT_SUBSTR(text, delimiter, start_index, count) to be `expected`.
+void ExpectSplitSubstrWithCount(absl::string_view text,
+                                absl::string_view delimiter,
+                                int64_t start_index, int64_t count,
+                                absl::string_view expected) {
+  SCOPED_TRACE(
+      absl::Substitute("text size $0, delimiter size $1, start $2, count $3",
+                       text.size(), delimiter.size(), start_index, count));
+  std::string out;
+  GOOGLESQL_ASSERT_OK(SplitSubstrWithCount(text, delimiter, start_index, count, &out));
+  EXPECT_EQ(out, expected);
+  for (const SubstringSearcher& searcher : SearchersFor(delimiter, text)) {
+    GOOGLESQL_ASSERT_OK(SplitSubstrWithCountWithSearcher(text, searcher, start_index,
+                                               count, &out));
+    EXPECT_EQ(out, expected);
+  }
+}
+
+// Expects SPLIT_SUBSTR(text, delimiter, start_index[, 1]) to fail with an
+// error containing `message`.
+void ExpectSplitSubstrError(absl::string_view text, absl::string_view delimiter,
+                            int64_t start_index, absl::string_view message) {
+  SCOPED_TRACE(absl::Substitute("text size $0, delimiter size $1, start $2",
+                                text.size(), delimiter.size(), start_index));
+  const auto matcher =
+      StatusIs(absl::StatusCode::kOutOfRange, HasSubstr(message));
+  std::string out;
+  EXPECT_THAT(SplitSubstr(text, delimiter, start_index, &out), matcher);
+  EXPECT_THAT(SplitSubstrWithCount(text, delimiter, start_index, 1, &out),
+              matcher);
+  for (const SubstringSearcher& searcher : SearchersFor(delimiter, text)) {
+    EXPECT_THAT(SplitSubstrWithSearcher(text, searcher, start_index, &out),
+                matcher);
+    EXPECT_THAT(
+        SplitSubstrWithCountWithSearcher(text, searcher, start_index, 1, &out),
+        matcher);
+  }
+}
+
+// The long-needle test inputs must be large enough that the string versions
+// use the Two-Way algorithm rather than absl::string_view::find().
+TEST(SubstringSearchExpectedValuesTest, UsesTwoWay) {
+  EXPECT_GT(LongNeedle().size(), kMaxShortNeedleSize);
+  EXPECT_GT(PeriodicNeedle().size(), kMaxShortNeedleSize);
+  EXPECT_FALSE(
+      NaiveSearchIsLinear(LongNeedle().size(), LongNeedleHaystack().size()));
+  EXPECT_FALSE(NaiveSearchIsLinear(PeriodicNeedle().size(),
+                                   PeriodicNeedleHaystack().size()));
+  EXPECT_EQ(SubstringSearcher(PeriodicNeedle()).short_period(), 3u);
+}
+
+TEST(SubstringSearchExpectedValuesTest, InstrShortNeedle) {
+  ExpectInstrUtf8("abcab,ab,,", "ab", 1, 1, 1);
+  ExpectInstrUtf8("abcab,ab,,", "ab", 1, 2, 4);
+  ExpectInstrUtf8("abcab,ab,,", "ab", 1, 3, 7);
+  ExpectInstrUtf8("abcab,ab,,", "ab", 1, 4, 0);
+  ExpectInstrUtf8("abcab,ab,,", "ab", 2, 1, 4);
+  ExpectInstrUtf8("abcab,ab,,", "ab", -1, 1, 7);
+  ExpectInstrUtf8("abcab,ab,,", "ab", -1, 3, 1);
+  ExpectInstrUtf8("abcab,ab,,", "ab", -5, 1, 4);
+  ExpectInstrUtf8("abcab,ab,,", "x", 1, 1, 0);
+  ExpectInstrUtf8("abcab,ab,,", "x", -1, 1, 0);
+  ExpectInstrUtf8("ab", "", 1, 1, 1);
+  ExpectInstrUtf8("ab", "", 1, 3, 3);
+  ExpectInstrUtf8("ab", "", 1, 4, 0);
+  ExpectInstrUtf8("ab", "", -1, 1, 3);
+
+  // "été"
+  const std::string ete = absl::StrCat(kTwoByteChar, "t", kTwoByteChar);
+  ExpectInstrUtf8(ete, kTwoByteChar, 1, 1, 1);
+  ExpectInstrUtf8(ete, kTwoByteChar, 1, 2, 3);
+  ExpectInstrUtf8(ete, kTwoByteChar, -1, 1, 3);
+  ExpectInstrUtf8(ete, kTwoByteChar, -2, 1, 1);
+  ExpectInstrBytes(ete, kTwoByteChar, 1, 1, 1);
+  ExpectInstrBytes(ete, kTwoByteChar, 1, 2, 4);
+  ExpectInstrBytes(ete, kTwoByteChar, -1, 1, 4);
+  ExpectInstrBytes(ete, kTwoByteChar, -2, 1, 4);
+  ExpectInstrBytes(ete, kTwoByteChar, -3, 1, 1);
+}
+
+TEST(SubstringSearchExpectedValuesTest, InstrLongNeedleUtf8) {
+  const std::string haystack = LongNeedleHaystack();
+  const std::string needle = LongNeedle();
+  ExpectInstrUtf8(haystack, needle, 1, 1, 1001);
+  ExpectInstrUtf8(haystack, needle, 1, 2, 2042);
+  ExpectInstrUtf8(haystack, needle, 1, 3, 0);
+  ExpectInstrUtf8(haystack, needle, 1001, 1, 1001);
+  ExpectInstrUtf8(haystack, needle, 1002, 1, 2042);
+  ExpectInstrUtf8(haystack, needle, 2043, 1, 0);
+  // Negative positions. Position -k starts the backward search at character
+  // 2084 - k.
+  ExpectInstrUtf8(haystack, needle, -1, 1, 2042);
+  ExpectInstrUtf8(haystack, needle, -1, 2, 1001);
+  ExpectInstrUtf8(haystack, needle, -1, 3, 0);
+  ExpectInstrUtf8(haystack, needle, -42, 1, 2042);
+  ExpectInstrUtf8(haystack, needle, -43, 1, 1001);
+  ExpectInstrUtf8(haystack, needle, -1083, 1, 1001);
+  ExpectInstrUtf8(haystack, needle, -1084, 1, 0);
+
+  ExpectInstrUtf8(haystack, AbsentLongNeedle(), 1, 1, 0);
+  ExpectInstrUtf8(haystack, AbsentLongNeedle(), -1, 1, 0);
+}
+
+TEST(SubstringSearchExpectedValuesTest, InstrLongNeedleBytes) {
+  const std::string haystack = LongNeedleHaystack();
+  const std::string needle = LongNeedle();
+  ExpectInstrBytes(haystack, needle, 1, 1, 2001);
+  ExpectInstrBytes(haystack, needle, 1, 2, 4082);
+  ExpectInstrBytes(haystack, needle, 1, 3, 0);
+  ExpectInstrBytes(haystack, needle, 2001, 1, 2001);
+  // Starts in the middle of the first character of the first occurrence.
+  ExpectInstrBytes(haystack, needle, 2002, 1, 4082);
+  ExpectInstrBytes(haystack, needle, 4083, 1, 0);
+  // Negative positions. Position -k starts the backward search at byte
+  // 4164 - k.
+  ExpectInstrBytes(haystack, needle, -1, 1, 4082);
+  ExpectInstrBytes(haystack, needle, -1, 2, 2001);
+  ExpectInstrBytes(haystack, needle, -1, 3, 0);
+  ExpectInstrBytes(haystack, needle, -82, 1, 4082);
+  ExpectInstrBytes(haystack, needle, -83, 1, 2001);
+  ExpectInstrBytes(haystack, needle, -2163, 1, 2001);
+  ExpectInstrBytes(haystack, needle, -2164, 1, 0);
+
+  ExpectInstrBytes(haystack, AbsentLongNeedle(), 1, 1, 0);
+  ExpectInstrBytes(haystack, AbsentLongNeedle(), -1, 1, 0);
+}
+
+TEST(SubstringSearchExpectedValuesTest, InstrPeriodicLongNeedleUtf8) {
+  const std::string haystack = PeriodicNeedleHaystack();
+  const std::string needle = PeriodicNeedle();
+  ExpectInstrUtf8(haystack, needle, 1, 1, 1001);
+  ExpectInstrUtf8(haystack, needle, 1, 2, 1003);
+  ExpectInstrUtf8(haystack, needle, 1, 3, 1005);
+  ExpectInstrUtf8(haystack, needle, 1, 4, 0);
+  ExpectInstrUtf8(haystack, needle, 1002, 1, 1003);
+  ExpectInstrUtf8(haystack, needle, 1004, 1, 1005);
+  ExpectInstrUtf8(haystack, needle, 1004, 2, 0);
+  // Negative positions. Position -k starts the backward search at character
+  // 2065 - k.
+  ExpectInstrUtf8(haystack, needle, -1, 1, 1005);
+  ExpectInstrUtf8(haystack, needle, -1, 2, 1003);
+  ExpectInstrUtf8(haystack, needle, -1, 3, 1001);
+  ExpectInstrUtf8(haystack, needle, -1, 4, 0);
+  ExpectInstrUtf8(haystack, needle, -1060, 1, 1005);
+  ExpectInstrUtf8(haystack, needle, -1061, 1, 1003);
+  ExpectInstrUtf8(haystack, needle, -1061, 2, 1001);
+  ExpectInstrUtf8(haystack, needle, -1061, 3, 0);
+}
+
+TEST(SubstringSearchExpectedValuesTest, InstrPeriodicLongNeedleBytes) {
+  const std::string haystack = PeriodicNeedleHaystack();
+  const std::string needle = PeriodicNeedle();
+  ExpectInstrBytes(haystack, needle, 1, 1, 2001);
+  ExpectInstrBytes(haystack, needle, 1, 2, 2004);
+  ExpectInstrBytes(haystack, needle, 1, 3, 2007);
+  ExpectInstrBytes(haystack, needle, 1, 4, 0);
+  ExpectInstrBytes(haystack, needle, 2002, 1, 2004);
+  // Negative positions. Position -k starts the backward search at byte
+  // 4097 - k.
+  ExpectInstrBytes(haystack, needle, -1, 1, 2007);
+  ExpectInstrBytes(haystack, needle, -1, 2, 2004);
+  ExpectInstrBytes(haystack, needle, -1, 3, 2001);
+  ExpectInstrBytes(haystack, needle, -1, 4, 0);
+  ExpectInstrBytes(haystack, needle, -2090, 1, 2007);
+  ExpectInstrBytes(haystack, needle, -2091, 1, 2004);
+  ExpectInstrBytes(haystack, needle, -2091, 2, 2001);
+}
+
+TEST(SubstringSearchExpectedValuesTest, Replace) {
+  ExpectReplace("abcab,ab,,", "ab", "xy", "xycxy,xy,,");
+  ExpectReplace("abcab,ab,,", "ab", "", "c,,,");
+  ExpectReplace(absl::StrCat(kTwoByteChar, "t", kTwoByteChar), kTwoByteChar,
+                "e", "ete");
+
+  ExpectReplace(LongNeedleHaystack(), LongNeedle(), "Z",
+                absl::StrCat(Filler(), "Z", Filler(), "Zx"));
+  ExpectReplace(LongNeedleHaystack(), AbsentLongNeedle(), "Z",
+                LongNeedleHaystack());
+  // Occurrences don't overlap, so only the first one is replaced, leaving two
+  // "éa" of the 32.
+  ExpectReplace(PeriodicNeedleHaystack(), PeriodicNeedle(), "Z",
+                absl::StrCat(Filler(), "Z", kTwoByteChar, "a", kTwoByteChar,
+                             "a", Filler()));
+}
+
+TEST(SubstringSearchExpectedValuesTest, Split) {
+  ExpectSplit("abcab,ab,,", ",", {"abcab", "ab", "", ""});
+  ExpectSplit("abcab,ab,,", "ab", {"", "c", ",", ",,"});
+
+  ExpectSplit(LongNeedleHaystack(), LongNeedle(), {Filler(), Filler(), "x"});
+  ExpectSplit(LongNeedleHaystack(), AbsentLongNeedle(), {LongNeedleHaystack()});
+  ExpectSplit(LongNeedle(), LongNeedle(), {"", ""});
+  ExpectSplit(
+      PeriodicNeedleHaystack(), PeriodicNeedle(),
+      {Filler(), absl::StrCat(kTwoByteChar, "a", kTwoByteChar, "a", Filler())});
+}
+
+TEST(SubstringSearchExpectedValuesTest, SplitSubstr) {
+  ExpectSplitSubstr("a,b,c", ",", 2, "b,c");
+  ExpectSplitSubstr("a,b,c", ",", -1, "c");
+  ExpectSplitSubstrWithCount("a,b,c", ",", 2, 1, "b");
+
+  const std::string haystack = LongNeedleHaystack();
+  const std::string needle = LongNeedle();
+  ExpectSplitSubstr(haystack, needle, 1, haystack);
+  ExpectSplitSubstr(haystack, needle, 2, absl::StrCat(Filler(), needle, "x"));
+  ExpectSplitSubstr(haystack, needle, 3, "x");
+  ExpectSplitSubstr(haystack, needle, 4, "");
+  ExpectSplitSubstr(haystack, needle, -1, "x");
+  ExpectSplitSubstr(haystack, needle, -2, absl::StrCat(Filler(), needle, "x"));
+  ExpectSplitSubstr(haystack, needle, -5, haystack);
+  ExpectSplitSubstrWithCount(haystack, needle, 1, 2,
+                             absl::StrCat(Filler(), needle, Filler()));
+  ExpectSplitSubstrWithCount(haystack, needle, 2, 1, Filler());
+  ExpectSplitSubstrWithCount(haystack, needle, -1, 5, "x");
+
+  ExpectSplitSubstrWithCount(PeriodicNeedleHaystack(), PeriodicNeedle(), 1, 1,
+                             Filler());
+  ExpectSplitSubstr(
+      PeriodicNeedleHaystack(), PeriodicNeedle(), 2,
+      absl::StrCat(kTwoByteChar, "a", kTwoByteChar, "a", Filler()));
+}
+
+// Empty and one-character haystacks, empty needles, needles longer than the
+// haystack, and positions outside the haystack.
+TEST(SubstringSearchExpectedValuesTest, EdgeCases) {
+  const std::string long_needle = LongNeedle();
+  for (const auto& expect_instr : {&ExpectInstrUtf8, &ExpectInstrBytes}) {
+    expect_instr("", "a", 1, 1, 0);
+    expect_instr("", "a", -1, 1, 0);
+    expect_instr("", "", 1, 1, 1);
+    expect_instr("", "", 1, 2, 0);
+    expect_instr("a", "a", 1, 1, 1);
+    expect_instr("a", "a", 1, 2, 0);
+    expect_instr("a", "a", 2, 1, 0);
+    expect_instr("a", "a", -1, 1, 1);
+    expect_instr("a", "a", -2, 1, 0);
+    expect_instr("abc", "c", 5, 1, 0);
+    expect_instr("abc", "", 4, 1, 4);
+    expect_instr("abc", "", 5, 1, 0);
+    expect_instr("abc", "a", -3, 1, 1);
+    expect_instr("abc", "a", -4, 1, 0);
+    expect_instr("aaa", long_needle, 1, 1, 0);
+    expect_instr("aaa", long_needle, -1, 1, 0);
+  }
+
+  // An empty `oldsub` leaves the string unchanged.
+  ExpectReplace("abc", "", "xy", "abc");
+  ExpectReplace("", "", "xy", "");
+  ExpectReplace("", "a", "xy", "");
+  ExpectReplace("a", "a", "", "");
+  ExpectReplace("a", "a", "xy", "xy");
+  ExpectReplace("aaa", long_needle, "Z", "aaa");
+
+  ExpectSplit("", "a", {""});
+  ExpectSplit("", "", {""});
+  ExpectSplit("a", "a", {"", ""});
+  ExpectSplit("a", ",", {"a"});
+  ExpectSplit("aaa", long_needle, {"aaa"});
+  // An empty delimiter splits STRING into characters, and BYTES into bytes.
+  ExpectSplit("ab", "", {"a", "b"});
+  ExpectSplit(absl::StrCat(kTwoByteChar, "t", kTwoByteChar), "",
+              {std::string(kTwoByteChar), "t", std::string(kTwoByteChar)},
+              {"\xC3", "\xA9", "t", "\xC3", "\xA9"});
+
+  ExpectSplitSubstr("", ",", 1, "");
+  ExpectSplitSubstr("", ",", -1, "");
+  ExpectSplitSubstr("a", ",", 1, "a");
+  ExpectSplitSubstr("a", "a", 1, "a");
+  ExpectSplitSubstr("a", "a", 2, "");
+  ExpectSplitSubstr("aaa", long_needle, 1, "aaa");
+  ExpectSplitSubstr("aaa", long_needle, 2, "");
+  ExpectSplitSubstrError(
+      "abc", "", 1, "Delimiter of SPLIT_SUBSTR function must be non-empty");
+  ExpectSplitSubstrError(
+      "", "", 1, "Delimiter of SPLIT_SUBSTR function must be non-empty");
+}
+
+// A single searcher can be reused for different haystacks and functions.
+TEST(SubstringSearchExpectedValuesTest, SearcherIsReusable) {
+  const std::string needle = LongNeedle();
+  const SubstringSearcher searcher(needle);
+  const std::string long_haystack = LongNeedleHaystack();
+  const std::string short_haystack = absl::StrCat("x", needle, "y");
+  absl::Status error;
+  int64_t pos;
+  ASSERT_TRUE(StrposUtf8WithSearcher(long_haystack, searcher, &pos, &error));
+  EXPECT_EQ(pos, 1001);
+  ASSERT_TRUE(StrposUtf8WithSearcher(short_haystack, searcher, &pos, &error));
+  EXPECT_EQ(pos, 2);
+  ASSERT_TRUE(StrPosOccurrenceBytesWithSearcher(long_haystack, searcher, -1, 1,
+                                                &pos, &error));
+  EXPECT_EQ(pos, 4082);
+  std::string replaced;
+  ASSERT_TRUE(ReplaceUtf8WithSearcher(short_haystack, searcher, "Z", &replaced,
+                                      &error));
+  EXPECT_EQ(replaced, "xZy");
+  std::vector<absl::string_view> pieces;
+  ASSERT_TRUE(SplitBytesWithSearcher(long_haystack, searcher, &pieces, &error));
+  EXPECT_THAT(pieces, ::testing::ElementsAre(Filler(), Filler(), "x"));
+  std::string split_substr;
+  GOOGLESQL_ASSERT_OK(
+      SplitSubstrWithSearcher(short_haystack, searcher, 2, &split_substr));
+  EXPECT_EQ(split_substr, "y");
+}
 
 }  // anonymous namespace
 }  // namespace functions

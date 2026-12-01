@@ -400,7 +400,16 @@ class Evaluator {
            compiled_relational_op_ != nullptr;
   }
 
-  std::unique_ptr<EvaluationContext> CreateEvaluationContext() const {
+  absl::StatusOr<std::unique_ptr<EvaluationContext>> CreateEvaluationContext()
+      const {
+    // The reference implementation does not handle a negative limit
+    // consistently, so reject it up front.
+    if (evaluator_options_.max_value_byte_size < 0) {
+      return ::googlesql_base::InvalidArgumentErrorBuilder()
+             << "EvaluatorOptions::max_value_byte_size must not be negative, "
+             << "but found " << evaluator_options_.max_value_byte_size;
+    }
+
     // Construct the EvaluationOptions for the internal evaluation API from the
     // user-provided EvaluatorOptions. These are two different struct types with
     // unfortunately similar names.
@@ -419,6 +428,8 @@ class Evaluator {
         evaluator_options_.return_all_insert_rows_insert_ignore_dml;
     evaluation_options.enable_function_args_memory_accounting =
         evaluator_options_.enable_function_args_memory_accounting;
+    evaluation_options.max_datetime_format_string_byte_size =
+        evaluator_options_.max_datetime_format_string_byte_size;
     auto context = std::make_unique<EvaluationContext>(evaluation_options);
 
     context->SetClockAndClearCurrentTimestamp(evaluator_options_.clock);
@@ -979,7 +990,8 @@ Evaluator::SetupExecution(const ExpressionOptions& options) const {
   GOOGLESQL_RETURN_IF_ERROR(ValidateParameters(parameters));
   GOOGLESQL_RETURN_IF_ERROR(ValidateSystemVariables(system_variables));
 
-  std::unique_ptr<EvaluationContext> context = CreateEvaluationContext();
+  GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<EvaluationContext> context,
+                   CreateEvaluationContext());
   context->SetStatementEvaluationDeadline(options.deadline);
 
   if (options.session_user.has_value()) {

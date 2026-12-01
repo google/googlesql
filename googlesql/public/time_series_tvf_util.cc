@@ -313,6 +313,12 @@ absl::StatusOr<ResolvedTimestampColumnPath> ResolveTimestampColumnPath(
     // Find the column in the input relation that matches the first component.
     int matched_col_idx = -1;
     for (int i = 0; i < input_relation.num_columns(); ++i) {
+      // Passthrough columns are skipped because they are only present to be
+      // passed through the TVF, and the TVF must not act on their values
+      // ((broken link)).
+      if (input_relation.column(i).is_passthrough_column) {
+        continue;
+      }
       if (googlesql_base::CaseEqual(input_relation.column(i).name,
                                  components[0])) {
         if (matched_col_idx != -1) {

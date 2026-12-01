@@ -946,8 +946,6 @@ select count(*)
 from (SELECT DISTINCT distinct_8 from TableDistincts LIMIT 8)
 --
 ARRAY<STRUCT<INT64>>[{8}]
-
-NOTE: Reference implementation reports non-determinism.
 ==
 
 [name=limit_on_distinct_3]

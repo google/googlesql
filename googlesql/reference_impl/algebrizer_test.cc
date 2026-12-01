@@ -45,9 +45,11 @@
 #include "googlesql/public/types/type_factory.h"
 #include "googlesql/public/types/value_equality_check_options.h"
 #include "googlesql/public/value.h"
+#include "googlesql/reference_impl/evaluation.h"
 #include "googlesql/reference_impl/functions/variant.h"
 #include "googlesql/reference_impl/operator.h"
 #include "googlesql/reference_impl/parameters.h"
+#include "googlesql/reference_impl/tuple.h"
 #include "googlesql/reference_impl/variable_generator.h"
 #include "googlesql/reference_impl/variable_id.h"
 #include "googlesql/resolved_ast/make_node_vector.h"
@@ -438,6 +440,12 @@ class AlgebrizerTestBase : public ::testing::Test {
                                    std::move(input_scan));
   }
 
+  // Allows tests to access the private method Algebrizer::AlgebrizeScan().
+  absl::StatusOr<std::unique_ptr<RelationalOp>> AlgebrizeScan(
+      const ResolvedScan& resolved_scan) {
+    return algebrizer_->AlgebrizeScan(&resolved_scan);
+  }
+
   absl::StatusOr<std::unique_ptr<ArrayNestExpr>> AlgebrizeAndNestInStruct(
       const ResolvedScan* resolved_scan) {
     GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<RelationalOp> relation,
@@ -772,6 +780,209 @@ TEST_F(ExpressionAlgebrizerTest, AlgebrizeVariantSubscriptInt64) {
   EXPECT_EQ(algebra_output->DebugString(true),
             "VariantSubscript(ConstExpr(Variant(null)), "
             "ConstExpr(Int64(0)))");
+}
+
+TEST_F(ExpressionAlgebrizerTest, AlgebrizeVariantQuery) {
+  RegisterBuiltinVariantFunctions();
+  Function fn("variant_query", Function::kGoogleSQLFunctionGroupName,
+              Function::SCALAR);
+  FunctionSignature sig(types::VariantType(),
+                        {types::VariantType(), types::StringType()},
+                        FN_VARIANT_QUERY);
+  std::unique_ptr<const ResolvedExpr> fn_call(MakeResolvedFunctionCall(
+      types::VariantType(), &fn, sig,
+      MakeNodeVectorP<const ResolvedExpr>(
+          MakeResolvedLiteral(types::VariantType(), Value::VariantNull()),
+          MakeResolvedLiteral(Value::String("$.a"))),
+      DEFAULT_ERROR_MODE));
+
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_VARIANT_TYPE);
+  std::unique_ptr<ValueExpr> algebra_output;
+  Parameters parameters(ParameterMap{});
+  ParameterMap column_map;
+  SystemVariablesAlgebrizerMap system_variables_map;
+  GOOGLESQL_ASSERT_OK(Algebrizer::AlgebrizeExpression(
+      language_options, AlgebrizerOptions(), &type_factory_, fn_call.get(),
+      &algebra_output, &parameters, &column_map, &system_variables_map));
+  EXPECT_EQ(algebra_output->DebugString(true),
+            "VariantQuery(ConstExpr(Variant(null)), "
+            "ConstExpr(String(\"$.a\")))");
+
+  std::unique_ptr<const ResolvedExpr> safe_fn_call(MakeResolvedFunctionCall(
+      types::VariantType(), &fn, sig,
+      MakeNodeVectorP<const ResolvedExpr>(
+          MakeResolvedLiteral(types::VariantType(), Value::VariantNull()),
+          MakeResolvedLiteral(Value::String("invalid_path"))),
+      ResolvedFunctionCallBase::SAFE_ERROR_MODE));
+  std::unique_ptr<ValueExpr> safe_algebra_output;
+  GOOGLESQL_ASSERT_OK(Algebrizer::AlgebrizeExpression(
+      language_options, AlgebrizerOptions(), &type_factory_, safe_fn_call.get(),
+      &safe_algebra_output, &parameters, &column_map, &system_variables_map));
+  EXPECT_EQ(safe_algebra_output->DebugString(true),
+            "VariantQuery(ConstExpr(Variant(null)), "
+            "ConstExpr(String(\"invalid_path\")))");
+  EvaluationContext context((EvaluationOptions()));
+  Value result;
+  absl::Status status;
+  std::shared_ptr<TupleSlot::SharedProtoState> shared_proto_state;
+  VirtualTupleSlot slot(&result, &shared_proto_state);
+  EXPECT_TRUE(safe_algebra_output->Eval({}, &context, &slot, &status))
+      << status;
+  GOOGLESQL_ASSERT_OK(status);
+  EXPECT_EQ(result, Value::NullVariant());
+}
+
+TEST_F(ExpressionAlgebrizerTest, AlgebrizeVariantType) {
+  RegisterBuiltinVariantFunctions();
+  Function fn("variant_type", Function::kGoogleSQLFunctionGroupName,
+              Function::SCALAR);
+  FunctionSignature sig(types::StringType(), {types::VariantType()},
+                        FN_VARIANT_TYPE);
+  std::unique_ptr<const ResolvedExpr> fn_call(MakeResolvedFunctionCall(
+      types::StringType(), &fn, sig,
+      MakeNodeVectorP<const ResolvedExpr>(
+          MakeResolvedLiteral(types::VariantType(), Value::VariantNull())),
+      DEFAULT_ERROR_MODE));
+
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_VARIANT_TYPE);
+  std::unique_ptr<ValueExpr> algebra_output;
+  Parameters parameters(ParameterMap{});
+  ParameterMap column_map;
+  SystemVariablesAlgebrizerMap system_variables_map;
+  GOOGLESQL_ASSERT_OK(Algebrizer::AlgebrizeExpression(
+      language_options, AlgebrizerOptions(), &type_factory_, fn_call.get(),
+      &algebra_output, &parameters, &column_map, &system_variables_map));
+  EXPECT_EQ(algebra_output->DebugString(true),
+            "VariantType(ConstExpr(Variant(null)))");
+
+  EvaluationContext context((EvaluationOptions()));
+  context.SetLanguageOptions(language_options);
+  Value result;
+  absl::Status status;
+  std::shared_ptr<TupleSlot::SharedProtoState> shared_proto_state;
+  VirtualTupleSlot slot(&result, &shared_proto_state);
+  EXPECT_TRUE(algebra_output->Eval({}, &context, &slot, &status)) << status;
+  GOOGLESQL_ASSERT_OK(status);
+  EXPECT_EQ(result, Value::String("null"));
+}
+
+TEST_F(ExpressionAlgebrizerTest, AlgebrizeVariantTypeSafeErrorMode) {
+  RegisterBuiltinVariantFunctions();
+  Function fn("variant_type", Function::kGoogleSQLFunctionGroupName,
+              Function::SCALAR);
+  FunctionSignature sig(types::StringType(), {types::VariantType()},
+                        FN_VARIANT_TYPE);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value malformed_json_variant,
+      Value::Variant(Value::UnvalidatedJsonString(R"({"a": 10)")));
+  std::unique_ptr<const ResolvedExpr> safe_fn_call(MakeResolvedFunctionCall(
+      types::StringType(), &fn, sig,
+      MakeNodeVectorP<const ResolvedExpr>(
+          MakeResolvedLiteral(types::VariantType(), malformed_json_variant)),
+      ResolvedFunctionCallBase::SAFE_ERROR_MODE));
+
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_VARIANT_TYPE);
+  std::unique_ptr<ValueExpr> safe_algebra_output;
+  Parameters parameters(ParameterMap{});
+  ParameterMap column_map;
+  SystemVariablesAlgebrizerMap system_variables_map;
+  GOOGLESQL_ASSERT_OK(Algebrizer::AlgebrizeExpression(
+      language_options, AlgebrizerOptions(), &type_factory_, safe_fn_call.get(),
+      &safe_algebra_output, &parameters, &column_map, &system_variables_map));
+  EXPECT_EQ(safe_algebra_output->DebugString(true),
+            R"(VariantType(ConstExpr(Variant({"a": 10))))");
+
+  EvaluationContext context((EvaluationOptions()));
+  context.SetLanguageOptions(language_options);
+  Value result;
+  absl::Status status;
+  std::shared_ptr<TupleSlot::SharedProtoState> shared_proto_state;
+  VirtualTupleSlot slot(&result, &shared_proto_state);
+  EXPECT_TRUE(safe_algebra_output->Eval({}, &context, &slot, &status))
+      << status;
+  GOOGLESQL_ASSERT_OK(status);
+  EXPECT_EQ(result, Value::NullString());
+}
+
+TEST_F(ExpressionAlgebrizerTest, AlgebrizeVariantQueryString) {
+  RegisterBuiltinVariantFunctions();
+  Function fn("variant_query_string", Function::kGoogleSQLFunctionGroupName,
+              Function::SCALAR);
+  FunctionSignature sig(types::StringType(),
+                        {types::VariantType(), types::StringType()},
+                        FN_VARIANT_QUERY_STRING);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value int_variant, Value::Variant(Value::Int64(42)));
+  std::unique_ptr<const ResolvedExpr> fn_call(MakeResolvedFunctionCall(
+      types::StringType(), &fn, sig,
+      MakeNodeVectorP<const ResolvedExpr>(
+          MakeResolvedLiteral(types::VariantType(), int_variant),
+          MakeResolvedLiteral(Value::String("$"))),
+      DEFAULT_ERROR_MODE));
+
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_VARIANT_TYPE);
+  std::unique_ptr<ValueExpr> algebra_output;
+  Parameters parameters(ParameterMap{});
+  ParameterMap column_map;
+  SystemVariablesAlgebrizerMap system_variables_map;
+  GOOGLESQL_ASSERT_OK(Algebrizer::AlgebrizeExpression(
+      language_options, AlgebrizerOptions(), &type_factory_, fn_call.get(),
+      &algebra_output, &parameters, &column_map, &system_variables_map));
+  EXPECT_EQ(algebra_output->DebugString(true),
+            "VariantQueryString(ConstExpr(Variant(42)), "
+            "ConstExpr(String(\"$\")))");
+
+  EvaluationContext context((EvaluationOptions()));
+  context.SetLanguageOptions(language_options);
+  Value result;
+  absl::Status status;
+  std::shared_ptr<TupleSlot::SharedProtoState> shared_proto_state;
+  VirtualTupleSlot slot(&result, &shared_proto_state);
+  EXPECT_TRUE(algebra_output->Eval({}, &context, &slot, &status)) << status;
+  GOOGLESQL_ASSERT_OK(status);
+  EXPECT_EQ(result, Value::String("42"));
+}
+
+TEST_F(ExpressionAlgebrizerTest, AlgebrizeVariantQueryStringSafeErrorMode) {
+  RegisterBuiltinVariantFunctions();
+  Function fn("variant_query_string", Function::kGoogleSQLFunctionGroupName,
+              Function::SCALAR);
+  FunctionSignature sig(types::StringType(),
+                        {types::VariantType(), types::StringType()},
+                        FN_VARIANT_QUERY_STRING);
+  std::unique_ptr<const ResolvedExpr> safe_fn_call(MakeResolvedFunctionCall(
+      types::StringType(), &fn, sig,
+      MakeNodeVectorP<const ResolvedExpr>(
+          MakeResolvedLiteral(types::VariantType(), Value::VariantNull()),
+          MakeResolvedLiteral(Value::String("invalid_path"))),
+      ResolvedFunctionCallBase::SAFE_ERROR_MODE));
+
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_VARIANT_TYPE);
+  std::unique_ptr<ValueExpr> safe_algebra_output;
+  Parameters parameters(ParameterMap{});
+  ParameterMap column_map;
+  SystemVariablesAlgebrizerMap system_variables_map;
+  GOOGLESQL_ASSERT_OK(Algebrizer::AlgebrizeExpression(
+      language_options, AlgebrizerOptions(), &type_factory_, safe_fn_call.get(),
+      &safe_algebra_output, &parameters, &column_map, &system_variables_map));
+  EXPECT_EQ(safe_algebra_output->DebugString(true),
+            "VariantQueryString(ConstExpr(Variant(null)), "
+            "ConstExpr(String(\"invalid_path\")))");
+
+  EvaluationContext context((EvaluationOptions()));
+  context.SetLanguageOptions(language_options);
+  Value result;
+  absl::Status status;
+  std::shared_ptr<TupleSlot::SharedProtoState> shared_proto_state;
+  VirtualTupleSlot slot(&result, &shared_proto_state);
+  EXPECT_TRUE(safe_algebra_output->Eval({}, &context, &slot, &status))
+      << status;
+  GOOGLESQL_ASSERT_OK(status);
+  EXPECT_EQ(result, Value::NullString());
 }
 
 TEST_F(StatementAlgebrizerTest, SingleRowScan) {
@@ -2396,12 +2607,6 @@ class BarrierScanAlgebrizerTest : public StatementAlgebrizerTest {
                        &parameters_, &column_map_, &system_variables_map_));
   }
 
-  // Allows tests to access the private method Algebrizer::AlgebrizeScan().
-  absl::StatusOr<std::unique_ptr<const RelationalOp>> AlgebrizeScan(
-      const Algebrizer* algebrizer, const ResolvedScan& scan) {
-    return algebrizer_->AlgebrizeScan(&scan);
-  }
-
   // Creates a sample table scan for "table" containing two columns col1 and
   // col2.
   std::unique_ptr<ResolvedTableScan> CreateSampleTableScan() {
@@ -2495,7 +2700,7 @@ TEST_F(BarrierScanAlgebrizerTest, BasicBarrierScanTest) {
       column_list, MakeResolvedSingleRowScan(column_list));
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const AlgebraNode> algebrized_scan,
-                       AlgebrizeScan(algebrizer_.get(), *barrier_scan));
+                       AlgebrizeScan(*barrier_scan));
   EXPECT_EQ(algebrized_scan->DebugString(/*verbose=*/true),
             "BarrierScanOp(\n"
             "+-input: EnumerateOp(ConstExpr(Int64(1))))");
@@ -2523,7 +2728,7 @@ TEST_F(BarrierScanAlgebrizerTest, NoFilterPushdownForFilterScans) {
   // `InListColumnFilterArg` field).
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<const AlgebraNode> algebrized_filter_scan,
-      AlgebrizeScan(algebrizer_.get(), *filter_scan));
+      AlgebrizeScan(*filter_scan));
   EXPECT_EQ(algebrized_filter_scan->DebugString(/*verbose=*/true),
             "FilterOp(\n"
             "+-condition: Equal(DerefExpr(col1), ConstExpr(Int64(1))),\n"
@@ -2550,7 +2755,7 @@ TEST_F(BarrierScanAlgebrizerTest, NoFilterPushdownForFilterScans) {
           /*filter_expr=*/EqualFunctionCall(col1_, /*target_value=*/1));
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<const AlgebraNode> algebrized_filter_scan_with_barrier,
-      AlgebrizeScan(algebrizer_.get(), *filter_scan_with_barrier));
+      AlgebrizeScan(*filter_scan_with_barrier));
   EXPECT_EQ(algebrized_filter_scan_with_barrier->DebugString(/*verbose=*/true),
             "FilterOp(\n"
             "+-condition: Equal(DerefExpr(col1), ConstExpr(Int64(1))),\n"
@@ -2588,7 +2793,7 @@ TEST_F(BarrierScanAlgebrizerTest, FilterPushdownAllowedInsideBarrierScan) {
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<const AlgebraNode> algebrized_filter_scan,
-      AlgebrizeScan(algebrizer_.get(), *filter_scan));
+      AlgebrizeScan(*filter_scan));
   EXPECT_EQ(algebrized_filter_scan->DebugString(/*verbose=*/true),
             "FilterOp(\n"
             "+-condition: Equal(DerefExpr(col1), ConstExpr(Int64(2))),\n"
@@ -2630,7 +2835,7 @@ TEST_F(BarrierScanAlgebrizerTest, FilterPushdownNotAllowedJoinScan) {
   // and the filter "table2.col3 = 2" is pushed down into the table2 scan.
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<const AlgebraNode> algebrized_filter_scan,
-      AlgebrizeScan(algebrizer_.get(), *filter_scan));
+      AlgebrizeScan(*filter_scan));
   EXPECT_EQ(algebrized_filter_scan->DebugString(/*verbose=*/true),
             "JoinOp(INNER\n"
             "+-hash_join_equality_left_exprs: {},\n"
@@ -2678,8 +2883,7 @@ TEST_F(BarrierScanAlgebrizerTest, FilterPushdownNotAllowedJoinScan) {
   filter_scan = MakeResolvedFilterScan(
       column_list, std::move(join_scan),
       /*filter_expr=*/EqualFunctionCall(col3_, /*target_value=*/2));
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(algebrized_filter_scan,
-                       AlgebrizeScan(algebrizer_.get(), *filter_scan));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(algebrized_filter_scan, AlgebrizeScan(*filter_scan));
 
   // The filters are pushed down to the left_input and right_input, but not
   // further down inside the barrier scans.

@@ -363,6 +363,50 @@ TEST(RegexpExtractGroupsTest, NullDataInputPreservesNonParticipatingGroup) {
   EXPECT_EQ(out.field(1), Value::String(""));    // (.*) matched empty
 }
 
+TEST(RegexpExtractGroupsTest, MaxValueByteSize) {
+  TypeFactory type_factory;
+  // Nested groups each capture the whole input, so the result is larger than
+  // the input.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto re, MakeRegExpUtf8("((a+))(b)?"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const Type* result_type,
+                       re->ExtractGroupsResultStruct(&type_factory));
+  const std::string input(1000, 'a');
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value out, re->ExtractGroups(input, result_type));
+  EXPECT_EQ(out.field(0), Value::String(input));
+  EXPECT_EQ(out.field(1), Value::String(input));
+  EXPECT_EQ(out.field(2), Value::NullString());
+  const int64_t result_size = out.physical_byte_size();
+  EXPECT_GT(result_size, 2 * input.size());
+
+  // The limit is exact.
+  EXPECT_THAT(re->ExtractGroups(input, result_type, result_size),
+              absl_testing::IsOkAndHolds(out));
+  EXPECT_THAT(re->ExtractGroups(input, result_type, result_size - 1),
+              absl_testing::StatusIs(
+                  absl::StatusCode::kOutOfRange,
+                  testing::HasSubstr("exceeds the maximum value size")));
+  // The limit is larger than the input, but smaller than the result.
+  EXPECT_THAT(re->ExtractGroups(input, result_type, input.size() + 500),
+              absl_testing::StatusIs(
+                  absl::StatusCode::kOutOfRange,
+                  testing::HasSubstr("exceeds the maximum value size")));
+  // A negative limit is invalid.
+  EXPECT_THAT(re->ExtractGroups(input, result_type, -1),
+              absl_testing::StatusIs(absl::StatusCode::kInternal));
+
+  // The limit also applies to the NULL struct returned when there is no match.
+  const Value null_result = Value::Null(result_type);
+  EXPECT_THAT(
+      re->ExtractGroups("xyz", result_type, null_result.physical_byte_size()),
+      absl_testing::IsOkAndHolds(null_result));
+  EXPECT_THAT(re->ExtractGroups("xyz", result_type,
+                                null_result.physical_byte_size() - 1),
+              absl_testing::StatusIs(
+                  absl::StatusCode::kOutOfRange,
+                  testing::HasSubstr("exceeds the maximum value size")));
+}
+
 class RegexpExtractGroupsTest
     : public testing::TestWithParam<FunctionTestCall> {
  public:

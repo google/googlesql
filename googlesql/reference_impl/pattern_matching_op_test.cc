@@ -39,17 +39,28 @@
 #include "googlesql/reference_impl/tuple_test_util.h"
 #include "googlesql/reference_impl/variable_id.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
+#include "googlesql/testing/test_value.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 
 using ::testing::_;
 using ::testing::ElementsAre;
 using ::testing::HasSubstr;
+using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
 
+using googlesql::test_values::Array;
+using googlesql::test_values::kIgnoresOrder;
+using googlesql::test_values::kPreservesOrder;
+using googlesql::test_values::MakeStructType;
+using googlesql::test_values::Map;
+using googlesql::test_values::Struct;
 using googlesql::values::Bool;
 using googlesql::values::Int64;
 using googlesql::values::NullInt64;
@@ -289,6 +300,367 @@ TEST_F(PatternMatchingOpTest, ReturnsErrorIfMemorIsTooLow) {
   EXPECT_THAT(ReadFromTupleIterator(memory_iter.get()),
               StatusIs(absl::StatusCode::kResourceExhausted,
                        HasSubstr("Out of memory")));
+}
+
+absl::StatusOr<std::unique_ptr<PatternMatchingOp>>
+BuildPatternMatchingOpForDeterminism(
+    std::vector<const Type*> key_types,
+    std::vector<std::vector<Value>> key_rows, absl::string_view pattern_sql,
+    std::vector<std::string> pattern_var_names) {
+  const int num_keys = static_cast<int>(key_types.size());
+  std::vector<VariableId> input_vars;
+  input_vars.reserve(num_keys + 1);
+  for (int i = 0; i < num_keys; ++i) {
+    input_vars.emplace_back(absl::StrCat("k", i));
+  }
+  VariableId order_var("o");
+  input_vars.push_back(order_var);
+
+  std::vector<TupleData> tuples;
+  tuples.reserve(key_rows.size());
+  for (int row_idx = 0; row_idx < static_cast<int>(key_rows.size());
+       ++row_idx) {
+    TupleData tuple(/*num_slots=*/num_keys + 1);
+    for (int i = 0; i < num_keys; ++i) {
+      tuple.mutable_slot(i)->SetValue(std::move(key_rows[row_idx][i]));
+    }
+    // Use unique row indices as the order key so order ties never mask
+    // partition-key determinism behavior.
+    tuple.mutable_slot(num_keys)->SetValue(Int64(row_idx));
+    tuples.push_back(std::move(tuple));
+  }
+
+  auto input_op = std::make_unique<TestRelationalOp>(
+      input_vars, std::move(tuples), /*preserves_order=*/true);
+
+  std::vector<std::unique_ptr<KeyArg>> partition_keys;
+  partition_keys.reserve(num_keys);
+  for (int i = 0; i < num_keys; ++i) {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ValueExpr> deref_key,
+                     DerefExpr::Create(input_vars[i], key_types[i]));
+    partition_keys.push_back(std::make_unique<KeyArg>(
+        input_vars[i], std::move(deref_key), KeyArg::kAscending));
+  }
+
+  GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ValueExpr> deref_order,
+                   DerefExpr::Create(order_var, types::Int64Type()));
+  std::vector<std::unique_ptr<KeyArg>> order_keys;
+  order_keys.push_back(std::make_unique<KeyArg>(
+      order_var, std::move(deref_order), KeyArg::kAscending));
+
+  functions::match_recognize::TestPatternResolver pattern_resolver;
+  GOOGLESQL_ASSIGN_OR_RETURN(const ResolvedMatchRecognizeScan* resolved_pattern,
+                   pattern_resolver.ResolvePattern(pattern_sql));
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<const functions::match_recognize::CompiledPattern>
+          compiled_pattern,
+      functions::match_recognize::CompiledPattern::Create(
+          *resolved_pattern, functions::match_recognize::PatternOptions{}));
+
+  std::vector<std::unique_ptr<ValueExpr>> predicates;
+  predicates.reserve(pattern_var_names.size());
+  for (int i = 0; i < static_cast<int>(pattern_var_names.size()); ++i) {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ConstExpr> always_true,
+                     ConstExpr::Create(Bool(true)));
+    predicates.push_back(std::move(always_true));
+  }
+
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<PatternMatchingOp> op,
+      PatternMatchingOp::Create(
+          std::move(partition_keys), std::move(order_keys),
+          /*match_result_variables=*/
+          {VariableId("match_id"), VariableId("row_number"),
+           VariableId("assigned_label"), VariableId("is_sentinel")},
+          std::move(pattern_var_names), std::move(predicates),
+          std::move(compiled_pattern),
+          /*query_parameter_keys=*/std::vector<std::string>{},
+          /*query_parameter_values=*/{}, std::move(input_op)));
+  GOOGLESQL_RETURN_IF_ERROR(op->SetSchemasForEvaluation(/*params_schemas=*/{}));
+  return op;
+}
+
+absl::StatusOr<bool> RunPatternMatchingPartitionDeterminism(
+    std::vector<const Type*> key_types,
+    std::vector<std::vector<Value>> key_rows,
+    absl::string_view pattern_sql = "p",
+    std::vector<std::string> pattern_var_names = {"p"},
+    EvaluationOptions eval_options = EvaluationOptions()) {
+  GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<PatternMatchingOp> op,
+                   BuildPatternMatchingOpForDeterminism(
+                       std::move(key_types), std::move(key_rows), pattern_sql,
+                       std::move(pattern_var_names)));
+
+  EvaluationContext context(eval_options);
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<TupleIterator> iter,
+      op->CreateIterator(/*params=*/{}, /*num_extra_slots=*/0, &context));
+  GOOGLESQL_RETURN_IF_ERROR(ReadFromTupleIterator(iter.get()).status());
+  return context.IsDeterministicOutput();
+}
+
+TEST(PatternMatchingOpPartitionKeyDeterminismTest, UnorderedArrayKeys) {
+  const std::vector<const Type*> key_types = {types::Int64ArrayType()};
+
+  // Empty input remains deterministic.
+  EXPECT_THAT(RunPatternMatchingPartitionDeterminism(key_types, {}),
+              IsOkAndHolds(true));
+
+  // Single row with an unordered array cannot split or merge partitions.
+  EXPECT_THAT(RunPatternMatchingPartitionDeterminism(
+                  key_types, {{Array({Int64(1), Int64(2)}, kIgnoresOrder)}}),
+              IsOkAndHolds(true));
+
+  // Same permutation across two rows with unordered arrays (single partition)
+  // must still be reported as non-deterministic because element order is
+  // arbitrary.
+  EXPECT_THAT(RunPatternMatchingPartitionDeterminism(
+                  key_types, {{Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                              {Array({Int64(1), Int64(2)}, kIgnoresOrder)}}),
+              IsOkAndHolds(false));
+
+  // Different permutations across two rows with unordered arrays (split into
+  // separate partitions) must be reported as non-deterministic even when no
+  // pattern matches are produced for "p q".
+  EXPECT_THAT(RunPatternMatchingPartitionDeterminism(
+                  key_types,
+                  {{Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                   {Array({Int64(2), Int64(1)}, kIgnoresOrder)}},
+                  /*pattern_sql=*/"p q",
+                  /*pattern_var_names=*/{"p", "q"}),
+              IsOkAndHolds(false));
+
+  // Mixed ordered and unordered arrays of the same length, in either order.
+  EXPECT_THAT(RunPatternMatchingPartitionDeterminism(
+                  key_types, {{Array({Int64(1), Int64(2)}, kPreservesOrder)},
+                              {Array({Int64(2), Int64(1)}, kIgnoresOrder)}}),
+              IsOkAndHolds(false));
+  EXPECT_THAT(RunPatternMatchingPartitionDeterminism(
+                  key_types, {{Array({Int64(2), Int64(1)}, kIgnoresOrder)},
+                              {Array({Int64(1), Int64(2)}, kPreservesOrder)}}),
+              IsOkAndHolds(false));
+
+  // Collision across a later partition boundary (`[1]`, then `[1, 2]` vs
+  // `[2, 1]`).
+  EXPECT_THAT(RunPatternMatchingPartitionDeterminism(
+                  key_types, {{Array({Int64(1)}, kPreservesOrder)},
+                              {Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                              {Array({Int64(2), Int64(1)}, kIgnoresOrder)}}),
+              IsOkAndHolds(false));
+
+  // Ordered arrays of the same length remain deterministic.
+  EXPECT_THAT(RunPatternMatchingPartitionDeterminism(
+                  key_types, {{Array({Int64(1), Int64(2)}, kPreservesOrder)},
+                              {Array({Int64(2), Int64(1)}, kPreservesOrder)}}),
+              IsOkAndHolds(true));
+
+  // Unordered arrays with only identical elements have a unique permutation and
+  // remain deterministic.
+  EXPECT_THAT(RunPatternMatchingPartitionDeterminism(
+                  key_types, {{Array({Int64(1), Int64(1)}, kIgnoresOrder)},
+                              {Array({Int64(1), Int64(1)}, kIgnoresOrder)}}),
+              IsOkAndHolds(true));
+
+  // Distinct array lengths across a partition boundary stay deterministic.
+  // Also verifies that a peeked `first_tuple_in_next_partition_` tuple is not
+  // double-counted when transitioning to the next partition.
+  EXPECT_THAT(
+      RunPatternMatchingPartitionDeterminism(
+          key_types, {{Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                      {Array({Int64(1), Int64(2), Int64(3)}, kIgnoresOrder)}}),
+      IsOkAndHolds(true));
+
+  // NULL paired with a single unordered array remains deterministic.
+  EXPECT_THAT(RunPatternMatchingPartitionDeterminism(
+                  key_types, {{Value::Null(types::Int64ArrayType())},
+                              {Array({Int64(1), Int64(2)}, kIgnoresOrder)}}),
+              IsOkAndHolds(true));
+
+  // Scrambling wrapper (`MaybeReorder`) preserves the non-determinism signal.
+  EXPECT_THAT(
+      RunPatternMatchingPartitionDeterminism(
+          key_types,
+          {{Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+           {Array({Int64(2), Int64(1)}, kIgnoresOrder)}},
+          /*pattern_sql=*/"p",
+          /*pattern_var_names=*/{"p"}, GetScramblingEvaluationOptions()),
+      IsOkAndHolds(false));
+}
+
+TEST(PatternMatchingOpPartitionKeyDeterminismTest,
+     NestedUnorderedArrayInStruct) {
+  const StructType* struct_type = MakeStructType(
+      {{"id", types::Int64Type()}, {"arr", types::Int64ArrayType()}});
+
+  // Ordered nested arrays stay deterministic.
+  EXPECT_THAT(
+      RunPatternMatchingPartitionDeterminism(
+          {struct_type},
+          {{Struct({"id", "arr"},
+                   {Int64(1), Array({Int64(1), Int64(2)}, kPreservesOrder)})},
+           {Struct({"id", "arr"},
+                   {Int64(1), Array({Int64(2), Int64(1)}, kPreservesOrder)})}}),
+      IsOkAndHolds(true));
+
+  // Nested unordered arrays of equal length trigger non-determinism.
+  EXPECT_THAT(
+      RunPatternMatchingPartitionDeterminism(
+          {struct_type},
+          {{Struct({"id", "arr"},
+                   {Int64(1), Array({Int64(1), Int64(2)}, kIgnoresOrder)})},
+           {Struct({"id", "arr"},
+                   {Int64(2), Array({Int64(2), Int64(1)}, kIgnoresOrder)})}}),
+      IsOkAndHolds(false));
+
+  // Distinct nested array lengths across partitions stay deterministic.
+  EXPECT_THAT(
+      RunPatternMatchingPartitionDeterminism(
+          {struct_type},
+          {{Struct({"id", "arr"},
+                   {Int64(1), Array({Int64(1), Int64(2)}, kIgnoresOrder)})},
+           {Struct({"id", "arr"},
+                   {Int64(2),
+                    Array({Int64(1), Int64(2), Int64(3)}, kIgnoresOrder)})}}),
+      IsOkAndHolds(true));
+}
+
+TEST(PatternMatchingOpPartitionKeyDeterminismTest, MultiplePartitionKeys) {
+  const std::vector<const Type*> key_types = {types::Int64Type(),
+                                              types::Int64ArrayType()};
+
+  EXPECT_THAT(
+      RunPatternMatchingPartitionDeterminism(
+          key_types, {{Int64(1), Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                      {Int64(1), Array({Int64(2), Int64(1)}, kIgnoresOrder)}}),
+      IsOkAndHolds(false));
+
+  EXPECT_THAT(
+      RunPatternMatchingPartitionDeterminism(
+          key_types,
+          {{Int64(1), Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+           {Int64(2), Array({Int64(1), Int64(2), Int64(3)}, kIgnoresOrder)}}),
+      IsOkAndHolds(true));
+}
+
+TEST(PatternMatchingOpPartitionKeyDeterminismTest, EmptyPartitionKeys) {
+  EXPECT_THAT(RunPatternMatchingPartitionDeterminism(
+                  /*key_types=*/{}, /*key_rows=*/{{}, {}}),
+              IsOkAndHolds(true));
+}
+
+TEST(PatternMatchingOpPartitionKeyDeterminismTest,
+     EarlyStopDetectsCollisionOnFirstPartition) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<PatternMatchingOp> op,
+                       BuildPatternMatchingOpForDeterminism(
+                           {types::Int64ArrayType()},
+                           {{Array({Int64(1), Int64(2)}, kIgnoresOrder)},
+                            {Array({Int64(1), Int64(2)}, kIgnoresOrder)}},
+                           /*pattern_sql=*/"p",
+                           /*pattern_var_names=*/{"p"}));
+
+  EvaluationContext context((EvaluationOptions()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<TupleIterator> iter,
+      op->CreateIterator(/*params=*/{}, /*num_extra_slots=*/0, &context));
+
+  // Stopping after a single output row (e.g., LIMIT 1) must still report
+  // non-determinism because the entire first partition was already loaded.
+  ASSERT_NE(iter->Next(), nullptr);
+  GOOGLESQL_EXPECT_OK(iter->Status());
+  EXPECT_FALSE(context.IsDeterministicOutput());
+}
+
+TEST(PatternMatchingOpPartitionKeyDeterminismTest,
+     MapPartitionKeyReturnsError) {
+  const Value map_value = Map({{Int64(1), Int64(2)}});
+  const Type* map_type = map_value.type();
+
+  // First-row path (`first_tuple_in_next_partition_ == nullptr`).
+  EXPECT_THAT(RunPatternMatchingPartitionDeterminism({map_type}, {{map_value}}),
+              StatusIs(absl::StatusCode::kInternal));
+
+  // Partition-loading loop path (first row NULL, second row non-NULL MAP).
+  EXPECT_THAT(RunPatternMatchingPartitionDeterminism(
+                  {map_type}, {{Value::Null(map_type)}, {map_value}}),
+              StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(PatternMatchingOpPartitionKeyDeterminismTest,
+     SortOpBeforePatternMatchingOp) {
+  // Mirrors Algebrizer::AlgebrizeMatchRecognizeScan: a SortOp precedes
+  // PatternMatchingOp and must preserve the kIgnoresOrder tag on array
+  // partition keys.
+  VariableId k("k"), o("o");
+  std::vector<TupleData> tuples = CreateTestTupleDatas(
+      {{Array({Int64(2), Int64(1)}, kIgnoresOrder), Int64(1)},
+       {Array({Int64(1), Int64(2)}, kIgnoresOrder), Int64(2)}});
+  auto input_op = std::make_unique<TestRelationalOp>(
+      std::vector<VariableId>{k, o}, std::move(tuples),
+      /*preserves_order=*/true);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ValueExpr> sort_deref_k,
+                       DerefExpr::Create(k, types::Int64ArrayType()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ValueExpr> sort_deref_o,
+                       DerefExpr::Create(o, types::Int64Type()));
+  std::vector<std::unique_ptr<KeyArg>> sort_keys;
+  sort_keys.push_back(
+      std::make_unique<KeyArg>(k, std::move(sort_deref_k), KeyArg::kAscending));
+  sort_keys.push_back(
+      std::make_unique<KeyArg>(o, std::move(sort_deref_o), KeyArg::kAscending));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<SortOp> sort_op,
+      SortOp::Create(std::move(sort_keys), /*values=*/{},
+                     /*limit=*/nullptr, /*offset=*/nullptr, std::move(input_op),
+                     /*is_order_preserving=*/true,
+                     /*is_stable_sort=*/false));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ValueExpr> part_deref_k,
+                       DerefExpr::Create(k, types::Int64ArrayType()));
+  std::vector<std::unique_ptr<KeyArg>> partition_keys;
+  partition_keys.push_back(
+      std::make_unique<KeyArg>(k, std::move(part_deref_k), KeyArg::kAscending));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ValueExpr> order_deref_o,
+                       DerefExpr::Create(o, types::Int64Type()));
+  std::vector<std::unique_ptr<KeyArg>> order_keys;
+  order_keys.push_back(std::make_unique<KeyArg>(o, std::move(order_deref_o),
+                                                KeyArg::kAscending));
+
+  functions::match_recognize::TestPatternResolver pattern_resolver;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const ResolvedMatchRecognizeScan* resolved_pattern,
+                       pattern_resolver.ResolvePattern("p"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const functions::match_recognize::CompiledPattern>
+          compiled_pattern,
+      functions::match_recognize::CompiledPattern::Create(
+          *resolved_pattern, functions::match_recognize::PatternOptions{}));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ConstExpr> always_true,
+                       ConstExpr::Create(Bool(true)));
+  std::vector<std::unique_ptr<ValueExpr>> predicates;
+  predicates.push_back(std::move(always_true));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<PatternMatchingOp> pattern_matching_op,
+      PatternMatchingOp::Create(
+          std::move(partition_keys), std::move(order_keys),
+          /*match_result_variables=*/
+          {VariableId("match_id"), VariableId("row_number"),
+           VariableId("assigned_label"), VariableId("is_sentinel")},
+          /*pattern_variable_names=*/{"p"}, std::move(predicates),
+          std::move(compiled_pattern),
+          /*query_parameter_keys=*/std::vector<std::string>{},
+          /*query_parameter_values=*/{}, std::move(sort_op)));
+  GOOGLESQL_ASSERT_OK(
+      pattern_matching_op->SetSchemasForEvaluation(/*params_schemas=*/{}));
+
+  EvaluationContext context((EvaluationOptions()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<TupleIterator> iter,
+                       pattern_matching_op->CreateIterator(
+                           /*params=*/{}, /*num_extra_slots=*/0, &context));
+  GOOGLESQL_ASSERT_OK(ReadFromTupleIterator(iter.get()));
+  EXPECT_FALSE(context.IsDeterministicOutput());
 }
 
 }  // namespace

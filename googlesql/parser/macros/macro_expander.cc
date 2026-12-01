@@ -1211,8 +1211,8 @@ absl::Status MacroExpander::ExpandStringBuiltin(
 
 absl::Status MacroExpander::ValidateStringBuiltinInvocation(
     const StackFrame& builtin_invocation_frame,
-    const std::vector<TokenWithLocation>& unexpanded_args,
-    const std::vector<std::vector<TokenWithLocation>>& expanded_args) {
+    absl::Span<const TokenWithLocation> unexpanded_args,
+    absl::Span<const std::vector<TokenWithLocation>> expanded_args) {
   absl::string_view arg_spec =
       "Invocation requires exactly one argument that is a macro invocation "
       "or a macro argument reference";
@@ -1295,7 +1295,7 @@ absl::Status MacroExpander::ValidateStringBuiltinInvocation(
 //           macro catalog.
 absl::Status MacroExpander::ExpandUserMacroInvocation(
     const Macro& macro, StackFrame& macro_invocation_stack_frame,
-    const std::vector<TokenWithLocation>& unexpanded_args,
+    absl::Span<const TokenWithLocation> unexpanded_args,
     const std::vector<std::vector<TokenWithLocation>>& expanded_args,
     std::vector<TokenWithLocation>& expanded_tokens) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();

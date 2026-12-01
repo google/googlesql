@@ -915,7 +915,7 @@ QueryStmt
         |     +-type=INT64
         |     +-subquery_type=SCALAR
         |     +-parameter_list=
-        |     | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=WithTable2.struct_for_measures_from_table_WithTable2#26)
+        |     | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=WithTable2.struct_for_measures_from_table_WithTable2#27)
         |     +-subquery=
         |       +-ProjectScan
         |         +-column_list=[$aggregate.$agg1#20]
@@ -929,9 +929,9 @@ QueryStmt
         |                 +-column_list=[$aggregate.constituent_aggregate_1#28]
         |                 +-input_scan=
         |                 | +-ProjectScan
-        |                 |   +-column_list=[$subquery1.struct_for_measures_from_table_$subquery1#27]
+        |                 |   +-column_list=[$subquery1.struct_for_measures_from_table_$subquery1#26]
         |                 |   +-expr_list=
-        |                 |   | +-struct_for_measures_from_table_$subquery1#27 := ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=WithTable2.struct_for_measures_from_table_WithTable2#26, is_correlated=TRUE)
+        |                 |   | +-struct_for_measures_from_table_$subquery1#26 := ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=WithTable2.struct_for_measures_from_table_WithTable2#27, is_correlated=TRUE)
         |                 |   +-input_scan=
         |                 |     +-SingleRowScan
         |                 +-aggregate_list=
@@ -941,7 +941,7 @@ QueryStmt
         |                       +-where_expr=
         |                       | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
         |                       |   +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
-        |                       |     +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=$subquery1.struct_for_measures_from_table_$subquery1#27)
+        |                       |     +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=$subquery1.struct_for_measures_from_table_$subquery1#26)
         |                       +-group_by_list=
         |                       | +-grain_lock_key_0#30 :=
         |                       |   +-GetStructField
@@ -950,7 +950,7 @@ QueryStmt
         |                       |     | +-GetStructField
         |                       |     |   +-type=STRUCT<key INT64>
         |                       |     |   +-expr=
-        |                       |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=$subquery1.struct_for_measures_from_table_$subquery1#27)
+        |                       |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=$subquery1.struct_for_measures_from_table_$subquery1#26)
         |                       |     |   +-field_idx=1
         |                       |     +-field_idx=0
         |                       +-group_by_aggregate_list=
@@ -962,11 +962,11 @@ QueryStmt
         |                               | +-GetStructField
         |                               |   +-type=STRUCT<price INT64>
         |                               |   +-expr=
-        |                               |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=$subquery1.struct_for_measures_from_table_$subquery1#27)
+        |                               |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=$subquery1.struct_for_measures_from_table_$subquery1#26)
         |                               |   +-field_idx=0
         |                               +-field_idx=0
         +-input_scan=
-          +-WithRefScan(column_list=WithTable2.[struct_for_measures_from_table_WithTable2#26, measure_sum_quantity#18], with_query_name="WithTable2")
+          +-WithRefScan(column_list=WithTable2.[struct_for_measures_from_table_WithTable2#27, measure_sum_quantity#18], with_query_name="WithTable2")
 
 [SQLBUILDER_OUTPUT]
 WITH

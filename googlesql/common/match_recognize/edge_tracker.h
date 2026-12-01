@@ -17,6 +17,7 @@
 #ifndef GOOGLESQL_COMMON_MATCH_RECOGNIZE_EDGE_TRACKER_H_
 #define GOOGLESQL_COMMON_MATCH_RECOGNIZE_EDGE_TRACKER_H_
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -24,9 +25,23 @@
 
 #include "googlesql/common/match_recognize/compiled_nfa.h"
 #include "googlesql/common/match_recognize/row_edge_list.h"
+#include "absl/base/optimization.h"
 #include "absl/functional/any_invocable.h"
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
 
 namespace googlesql::functions::match_recognize {
+
+inline absl::Status CheckCancellationPeriodically(
+    const std::function<absl::Status()>& cancellation_check, int& num_calls) {
+  constexpr int kCancellationCheckInterval = 1024;
+  if (ABSL_PREDICT_FALSE(cancellation_check &&
+                         (++num_calls % kCancellationCheckInterval) == 0)) {
+    return cancellation_check();
+  }
+  return absl::OkStatus();
+}
+
 // Builds up a RowEdgeList, marking edges for each row which lead to a match.
 class EdgeTracker {
  public:
@@ -58,9 +73,10 @@ class EdgeTracker {
   // since the last time a RowEdgeList was returned, otherwise, returns nullptr.
   // The returned RowEdgeList is set up so that an edge is marked if and only if
   // taking that edge while consuming the row leads to a match.
-  std::unique_ptr<const RowEdgeList> ProcessRow(
+  absl::StatusOr<std::unique_ptr<const RowEdgeList>> ProcessRow(
       absl::AnyInvocable<bool(const Edge&)> edge_predicate,
-      bool disallow_match_start = false);
+      bool disallow_match_start = false,
+      const std::function<absl::Status()>& cancellation_check = nullptr);
 
   std::string DebugString() const;
 
@@ -74,7 +90,8 @@ class EdgeTracker {
   // This function assumes that no matches can continue onward past the last
   // row, thus, in the final row, any edge leading to a non-final state is
   // unmarked.
-  void FinalizeMarkedEdges();
+  absl::Status FinalizeMarkedEdges(
+      const std::function<absl::Status()>& cancellation_check);
 
   // Returns true if a marked edge exists at `row_number` that allows a match
   // to continue onto the next row (e.g. an edge not to the final state).

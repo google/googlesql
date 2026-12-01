@@ -207,6 +207,16 @@ class PivotTupleIterator : public TupleIterator {
 
       // Find matching pivot value and dispatch to aggregators.
       for (int pv_idx = 0; pv_idx < pivot_values.size(); ++pv_idx) {
+        // IsDistinctFrom uses strict positional equality for arrays. When
+        // either value contains an array with uncertain element order
+        // (kIgnoresOrder with >= 2 distinct elements) and the two values are
+        // equal as bags, whether they match depends on arbitrary array element
+        // ordering.
+        if (context_->IsDeterministicOutput() &&
+            AreValuesBagEquatable(for_expr_slot.value(),
+                                  pivot_values[pv_idx])) {
+          context_->SetNonDeterministicOutput();
+        }
         if (!IsDistinctFrom(for_expr_slot.value(), pivot_values[pv_idx])) {
           bool stop_bit = false;
           absl::Status agg_status;

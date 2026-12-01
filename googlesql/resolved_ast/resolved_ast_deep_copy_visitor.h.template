@@ -31,7 +31,8 @@
 #include "googlesql/resolved_ast/resolved_ast_visitor.h"
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "googlesql/base/ret_check.h"
-#include "googlesql/base/status.h"
+#include "absl/status/status.h"
+#include "googlesql/base/status_macros.h"
 #include "absl/status/statusor.h"
 
 namespace googlesql {

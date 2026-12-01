@@ -463,6 +463,87 @@ Lateral column alias will shadow original target: INT64 ($subquery1.d#1) [at 5:1
 [googlesql.DeprecationWarning] { kind: LATERAL_COLUMN_REFERENCE }
 ==
 
+# Same, with a repeated alias. Without the feature, the ambiguous alias target
+# still falls back to the outer column, and the inner subquery must still
+# record the correlated reference in its parameter_list.
+[language_features=MAXIMUM,{{-|+}}LATERAL_COLUMN_REFERENCES]
+SELECT
+  (
+    SELECT AS STRUCT
+      2 AS d,
+      3 AS d,
+      (SELECT d)
+  )
+FROM (SELECT 1 AS d)
+--
+ALTERNATION GROUP: -
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#7 AS `$col1` [STRUCT<d INT64, d INT64, INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#7]
+    +-expr_list=
+    | +-$col1#7 :=
+    |   +-SubqueryExpr
+    |     +-type=STRUCT<d INT64, d INT64, INT64>
+    |     +-subquery_type=SCALAR
+    |     +-parameter_list=
+    |     | +-ColumnRef(type=INT64, column=$subquery1.d#1)
+    |     +-subquery=
+    |       +-ProjectScan
+    |         +-column_list=[$make_struct.$struct#6]
+    |         +-expr_list=
+    |         | +-$struct#6 :=
+    |         |   +-MakeStruct
+    |         |     +-type=STRUCT<d INT64, d INT64, INT64>
+    |         |     +-field_list=
+    |         |       +-ColumnRef(type=INT64, column=$expr_subquery.d#3)
+    |         |       +-ColumnRef(type=INT64, column=$expr_subquery.d#4)
+    |         |       +-ColumnRef(type=INT64, column=$expr_subquery.$col3#5)
+    |         +-input_scan=
+    |           +-ProjectScan
+    |             +-column_list=$expr_subquery.[d#3, d#4, $col3#5]
+    |             +-expr_list=
+    |             | +-d#3 := Literal(type=INT64, value=2)
+    |             | +-d#4 := Literal(type=INT64, value=3)
+    |             | +-$col3#5 :=
+    |             |   +-SubqueryExpr
+    |             |     +-type=INT64
+    |             |     +-subquery_type=SCALAR
+    |             |     +-parameter_list=
+    |             |     | +-ColumnRef(type=INT64, column=$subquery1.d#1, is_correlated=TRUE)
+    |             |     +-subquery=
+    |             |       +-ProjectScan
+    |             |         +-column_list=[$expr_subquery.d#2]
+    |             |         +-expr_list=
+    |             |         | +-d#2 := ColumnRef(type=INT64, column=$subquery1.d#1, is_correlated=TRUE)
+    |             |         +-input_scan=
+    |             |           +-SingleRowScan
+    |             +-input_scan=
+    |               +-SingleRowScan
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$subquery1.d#1]
+        +-expr_list=
+        | +-d#1 := Literal(type=INT64, value=1)
+        +-input_scan=
+          +-SingleRowScan
+
+DEPRECATION WARNING:
+Lateral column alias will shadow original target: INT64 ($subquery1.d#1) [at 6:15]
+      (SELECT d)
+              ^
+[googlesql.DeprecationWarning] { kind: LATERAL_COLUMN_REFERENCE }
+--
+ALTERNATION GROUP: +
+--
+ERROR: Column name d is ambiguous [at 6:15]
+      (SELECT d)
+              ^
+==
+
 # A GRAPH_TABLE element variable with the same name as an earlier SELECT-list
 # alias, which is tracked for lateral column references but doesn't have a
 # ResolvedColumn.

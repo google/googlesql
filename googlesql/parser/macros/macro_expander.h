@@ -40,6 +40,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "googlesql/base/arena.h"
 
 namespace googlesql {
@@ -317,7 +318,7 @@ class MacroExpander final : public TokenStream {
   //           macro catalog.
   absl::Status ExpandUserMacroInvocation(
       const Macro& macro, StackFrame& macro_invocation_stack_frame,
-      const std::vector<TokenWithLocation>& unexpanded_args,
+      absl::Span<const TokenWithLocation> unexpanded_args,
       const std::vector<std::vector<TokenWithLocation>>& expanded_args,
       std::vector<TokenWithLocation>& expanded_tokens);
 
@@ -369,8 +370,8 @@ class MacroExpander final : public TokenStream {
   // parser error at the first invalid argument token.
   absl::Status ValidateStringBuiltinInvocation(
       const StackFrame& builtin_invocation_frame,
-      const std::vector<TokenWithLocation>& unexpanded_args,
-      const std::vector<std::vector<TokenWithLocation>>& expanded_args);
+      absl::Span<const TokenWithLocation> unexpanded_args,
+      absl::Span<const std::vector<TokenWithLocation>> expanded_args);
 
   // Expands a string literal or a quoted identifier.
   absl::StatusOr<TokenWithLocation> ExpandLiteral(

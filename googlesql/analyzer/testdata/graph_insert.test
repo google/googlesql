@@ -991,6 +991,432 @@ RETURN COUNT(n.name) AS count
        ^
 ==
 
+# GROUP BY in RETURN after INSERT is not supported.
+GRAPH aml
+INSERT (n:Person {name: "A"})
+RETURN n.name AS name GROUP BY name
+--
+ERROR: Aggregation is not supported in RETURN after INSERT [at 3:8]
+RETURN n.name AS name GROUP BY name
+       ^
+==
+
+# Nested GQL subquery in RETURN after INSERT does not clear the ban on
+# top-level aggregation in the enclosing RETURN.
+GRAPH aml
+INSERT (n:Person {name: "A"})
+RETURN EXISTS { MATCH (p:Person) RETURN 1 AS one } AS ex,
+       COUNT(n.name) AS cnt
+--
+ERROR: Aggregation is not supported in RETURN after INSERT [at 3:8]
+RETURN EXISTS { MATCH (p:Person) RETURN 1 AS one } AS ex,
+       ^
+==
+
+# Aggregation inside nested SQL subqueries in RETURN and ORDER BY after INSERT
+# is allowed.
+GRAPH aml
+INSERT (n:Person {name: "A"})
+RETURN
+  n.name AS name,
+  EXISTS(SELECT 1 FROM KeyValue GROUP BY Key) AS has_keys,
+  (SELECT COUNT(*) FROM KeyValue) AS key_cnt,
+  ARRAY(SELECT COUNT(*) FROM KeyValue GROUP BY Key ORDER BY 1) AS group_cnts
+ORDER BY (SELECT MAX(Key) FROM KeyValue)
+--
+GeneralizedQueryStmt
++-output_schema=
+| +-OutputSchema
+|   +-output_column_list=
+|     +-$graph_table.name#13 AS name [STRING]
+|     +-$graph_table.has_keys#14 AS has_keys [BOOL]
+|     +-$graph_table.key_cnt#15 AS key_cnt [INT64]
+|     +-$graph_table.group_cnts#16 AS group_cnts [ARRAY<INT64>]
++-query=
+  +-GraphTableScan
+    +-column_list=$graph_table.[name#13, has_keys#14, key_cnt#15, group_cnts#16]
+    +-property_graph=aml
+    +-input_scan=
+      +-GraphLinearScan
+        +-column_list=$graph_table.[name#13, has_keys#14, key_cnt#15, group_cnts#16]
+        +-scan_list=
+          +-GraphLinearScan
+            +-column_list=$graph_table.[name#13, has_keys#14, key_cnt#15, group_cnts#16]
+            +-scan_list=
+              +-GraphInsertScan
+              | +-column_list=[$element_table.n#1]
+              | +-input_scan=
+              | | +-SingleRowScan
+              | +-insert_node_list=
+              | | +-n#1 :=
+              | |   +-GraphInsertElement
+              | |     +-type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>
+              | |     +-property_list=
+              | |     | +-GraphDMLPropertyItem
+              | |     |   +-property_name="name"
+              | |     |   +-property=name(STRING)
+              | |     |   +-property_value=
+              | |     |     +-Literal(type=STRING, value="A")
+              | |     +-label_list=
+              | |     | +-GraphLabel(label=aml.Person)
+              | |     +-element_table=Person
+              | +-path_element_list=[$element_table.n#1]
+              +-OrderByScan
+                +-column_list=$graph_table.[name#13, has_keys#14, key_cnt#15, group_cnts#16]
+                +-is_ordered=TRUE
+                +-input_scan=
+                | +-ProjectScan
+                |   +-column_list=[$element_table.n#1, $graph_table.name#13, $graph_table.has_keys#14, $graph_table.key_cnt#15, $graph_table.group_cnts#16, $orderby.$orderbycol1#20]
+                |   +-expr_list=
+                |   | +-$orderbycol1#20 :=
+                |   |   +-SubqueryExpr
+                |   |     +-type=INT64
+                |   |     +-subquery_type=SCALAR
+                |   |     +-subquery=
+                |   |       +-ProjectScan
+                |   |         +-column_list=[$aggregate.$agg1#19]
+                |   |         +-input_scan=
+                |   |           +-AggregateScan
+                |   |             +-column_list=[$aggregate.$agg1#19]
+                |   |             +-input_scan=
+                |   |             | +-TableScan(column_list=[KeyValue.Key#17], table=KeyValue, column_index_list=[0])
+                |   |             +-aggregate_list=
+                |   |               +-$agg1#19 :=
+                |   |                 +-AggregateFunctionCall(GoogleSQL:max(INT64) -> INT64)
+                |   |                   +-ColumnRef(type=INT64, column=KeyValue.Key#17)
+                |   +-input_scan=
+                |     +-ProjectScan
+                |       +-column_list=[$element_table.n#1, $graph_table.name#13, $graph_table.has_keys#14, $graph_table.key_cnt#15, $graph_table.group_cnts#16]
+                |       +-expr_list=
+                |       | +-name#13 :=
+                |       | | +-GraphGetElementProperty
+                |       | |   +-type=STRING
+                |       | |   +-expr=
+                |       | |   | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.n#1)
+                |       | |   +-property=name(STRING)
+                |       | +-has_keys#14 :=
+                |       | | +-SubqueryExpr
+                |       | |   +-type=BOOL
+                |       | |   +-subquery_type=EXISTS
+                |       | |   +-subquery=
+                |       | |     +-ProjectScan
+                |       | |       +-column_list=[$expr_subquery.$col1#5]
+                |       | |       +-expr_list=
+                |       | |       | +-$col1#5 := Literal(type=INT64, value=1)
+                |       | |       +-input_scan=
+                |       | |         +-AggregateScan
+                |       | |           +-input_scan=
+                |       | |           | +-TableScan(column_list=[KeyValue.Key#2], table=KeyValue, column_index_list=[0])
+                |       | |           +-group_by_list=
+                |       | |             +-Key#4 := ColumnRef(type=INT64, column=KeyValue.Key#2)
+                |       | +-key_cnt#15 :=
+                |       | | +-SubqueryExpr
+                |       | |   +-type=INT64
+                |       | |   +-subquery_type=SCALAR
+                |       | |   +-subquery=
+                |       | |     +-ProjectScan
+                |       | |       +-column_list=[$aggregate.$agg1#8]
+                |       | |       +-input_scan=
+                |       | |         +-AggregateScan
+                |       | |           +-column_list=[$aggregate.$agg1#8]
+                |       | |           +-input_scan=
+                |       | |           | +-TableScan(table=KeyValue)
+                |       | |           +-aggregate_list=
+                |       | |             +-$agg1#8 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+                |       | +-group_cnts#16 :=
+                |       |   +-SubqueryExpr
+                |       |     +-type=ARRAY<INT64>
+                |       |     +-subquery_type=ARRAY
+                |       |     +-subquery=
+                |       |       +-OrderByScan
+                |       |         +-column_list=[$aggregate.$agg1#11]
+                |       |         +-is_ordered=TRUE
+                |       |         +-input_scan=
+                |       |         | +-AggregateScan
+                |       |         |   +-column_list=[$aggregate.$agg1#11]
+                |       |         |   +-input_scan=
+                |       |         |   | +-TableScan(column_list=[KeyValue.Key#9], table=KeyValue, column_index_list=[0])
+                |       |         |   +-group_by_list=
+                |       |         |   | +-Key#12 := ColumnRef(type=INT64, column=KeyValue.Key#9)
+                |       |         |   +-aggregate_list=
+                |       |         |     +-$agg1#11 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+                |       |         +-order_by_item_list=
+                |       |           +-OrderByItem
+                |       |             +-column_ref=
+                |       |               +-ColumnRef(type=INT64, column=$aggregate.$agg1#11)
+                |       +-input_scan=
+                |         +-GraphRefScan(column_list=[$element_table.n#1])
+                +-order_by_item_list=
+                  +-OrderByItem
+                    +-column_ref=
+                      +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#20)
+==
+
+# Aggregation inside nested GQL subqueries and GRAPH_TABLE subqueries in
+# RETURN after INSERT is allowed.
+GRAPH aml
+INSERT (n:Person {name: "A"})
+RETURN
+  n.name AS name,
+  VALUE { MATCH (p:Person) RETURN COUNT(p.id) AS c } AS person_cnt,
+  ARRAY {
+    MATCH (p:Person)
+    RETURN COUNT(p.id) AS c GROUP BY p.name ORDER BY c
+  } AS cnts_by_name,
+  EXISTS {
+    MATCH (p:Person)
+    RETURN p.name AS pname GROUP BY pname
+  } AS has_grouped_persons,
+  (
+    SELECT c
+    FROM GRAPH_TABLE(aml MATCH (p:Person) RETURN COUNT(p.id) AS c)
+  ) AS gt_cnt
+--
+GeneralizedQueryStmt
++-output_schema=
+| +-OutputSchema
+|   +-output_column_list=
+|     +-$graph_table.name#11 AS name [STRING]
+|     +-$graph_table.person_cnt#12 AS person_cnt [INT64]
+|     +-$graph_table.cnts_by_name#13 AS cnts_by_name [ARRAY<INT64>]
+|     +-$graph_table.has_grouped_persons#14 AS has_grouped_persons [BOOL]
+|     +-$graph_table.gt_cnt#15 AS gt_cnt [INT64]
++-query=
+  +-GraphTableScan
+    +-column_list=$graph_table.[name#11, person_cnt#12, cnts_by_name#13, has_grouped_persons#14, gt_cnt#15]
+    +-property_graph=aml
+    +-input_scan=
+      +-GraphLinearScan
+        +-column_list=$graph_table.[name#11, person_cnt#12, cnts_by_name#13, has_grouped_persons#14, gt_cnt#15]
+        +-scan_list=
+          +-GraphLinearScan
+            +-column_list=$graph_table.[name#11, person_cnt#12, cnts_by_name#13, has_grouped_persons#14, gt_cnt#15]
+            +-scan_list=
+              +-GraphInsertScan
+              | +-column_list=[$element_table.n#1]
+              | +-input_scan=
+              | | +-SingleRowScan
+              | +-insert_node_list=
+              | | +-n#1 :=
+              | |   +-GraphInsertElement
+              | |     +-type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>
+              | |     +-property_list=
+              | |     | +-GraphDMLPropertyItem
+              | |     |   +-property_name="name"
+              | |     |   +-property=name(STRING)
+              | |     |   +-property_value=
+              | |     |     +-Literal(type=STRING, value="A")
+              | |     +-label_list=
+              | |     | +-GraphLabel(label=aml.Person)
+              | |     +-element_table=Person
+              | +-path_element_list=[$element_table.n#1]
+              +-ProjectScan
+                +-column_list=$graph_table.[name#11, person_cnt#12, cnts_by_name#13, has_grouped_persons#14, gt_cnt#15]
+                +-expr_list=
+                | +-name#11 :=
+                | | +-GraphGetElementProperty
+                | |   +-type=STRING
+                | |   +-expr=
+                | |   | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.n#1)
+                | |   +-property=name(STRING)
+                | +-person_cnt#12 :=
+                | | +-SubqueryExpr
+                | |   +-type=INT64
+                | |   +-subquery_type=SCALAR
+                | |   +-subquery=
+                | |     +-GraphTableScan
+                | |       +-column_list=[$graph_table.c#3]
+                | |       +-property_graph=aml
+                | |       +-input_scan=
+                | |         +-GraphLinearScan
+                | |           +-column_list=[$graph_table.c#3]
+                | |           +-scan_list=
+                | |             +-GraphLinearScan
+                | |               +-column_list=[$graph_table.c#3]
+                | |               +-scan_list=
+                | |                 +-GraphScan
+                | |                 | +-column_list=[$element_table.p#2]
+                | |                 | +-input_scan_list=
+                | |                 | | +-GraphPathScan
+                | |                 | |   +-column_list=[$element_table.p#2]
+                | |                 | |   +-input_scan_list=
+                | |                 | |   | +-GraphNodeScan
+                | |                 | |   |   +-column_list=[$element_table.p#2]
+                | |                 | |   |   +-label_expr=
+                | |                 | |   |   | +-GraphLabel(parse_location=84-90, label=aml.Person)
+                | |                 | |   |   +-target_element_table_list=[aml.Person]
+                | |                 | |   +-head=$element_table.p#2
+                | |                 | |   +-tail=$element_table.p#2
+                | |                 | +-input_scan=
+                | |                 |   +-SingleRowScan
+                | |                 +-ProjectScan
+                | |                   +-column_list=[$graph_table.c#3]
+                | |                   +-input_scan=
+                | |                     +-AggregateScan
+                | |                       +-column_list=[$graph_table.c#3]
+                | |                       +-input_scan=
+                | |                       | +-GraphRefScan(column_list=[$element_table.p#2])
+                | |                       +-aggregate_list=
+                | |                         +-c#3 :=
+                | |                           +-AggregateFunctionCall(GoogleSQL:count(INT64) -> INT64)
+                | |                             +-GraphGetElementProperty
+                | |                               +-type=INT64
+                | |                               +-expr=
+                | |                               | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.p#2)
+                | |                               +-property=id(INT64)
+                | +-cnts_by_name#13 :=
+                | | +-SubqueryExpr
+                | |   +-type=ARRAY<INT64>
+                | |   +-subquery_type=ARRAY
+                | |   +-subquery=
+                | |     +-GraphTableScan
+                | |       +-column_list=[$graph_table.c#5]
+                | |       +-property_graph=aml
+                | |       +-input_scan=
+                | |         +-GraphLinearScan
+                | |           +-column_list=[$graph_table.c#5]
+                | |           +-scan_list=
+                | |             +-GraphLinearScan
+                | |               +-column_list=[$graph_table.c#5]
+                | |               +-scan_list=
+                | |                 +-GraphScan
+                | |                 | +-column_list=[$element_table.p#4]
+                | |                 | +-input_scan_list=
+                | |                 | | +-GraphPathScan
+                | |                 | |   +-column_list=[$element_table.p#4]
+                | |                 | |   +-input_scan_list=
+                | |                 | |   | +-GraphNodeScan
+                | |                 | |   |   +-column_list=[$element_table.p#4]
+                | |                 | |   |   +-label_expr=
+                | |                 | |   |   | +-GraphLabel(parse_location=156-162, label=aml.Person)
+                | |                 | |   |   +-target_element_table_list=[aml.Person]
+                | |                 | |   +-head=$element_table.p#4
+                | |                 | |   +-tail=$element_table.p#4
+                | |                 | +-input_scan=
+                | |                 |   +-SingleRowScan
+                | |                 +-OrderByScan
+                | |                   +-column_list=[$graph_table.c#5]
+                | |                   +-is_ordered=TRUE
+                | |                   +-input_scan=
+                | |                   | +-AggregateScan
+                | |                   |   +-column_list=[$graph_table.c#5]
+                | |                   |   +-input_scan=
+                | |                   |   | +-GraphRefScan(column_list=[$element_table.p#4])
+                | |                   |   +-group_by_list=
+                | |                   |   | +-name#6 :=
+                | |                   |   |   +-GraphGetElementProperty
+                | |                   |   |     +-type=STRING
+                | |                   |   |     +-expr=
+                | |                   |   |     | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.p#4)
+                | |                   |   |     +-property=name(STRING)
+                | |                   |   +-aggregate_list=
+                | |                   |     +-c#5 :=
+                | |                   |       +-AggregateFunctionCall(GoogleSQL:count(INT64) -> INT64)
+                | |                   |         +-GraphGetElementProperty
+                | |                   |           +-type=INT64
+                | |                   |           +-expr=
+                | |                   |           | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.p#4)
+                | |                   |           +-property=id(INT64)
+                | |                   +-order_by_item_list=
+                | |                     +-OrderByItem
+                | |                       +-column_ref=
+                | |                         +-ColumnRef(type=INT64, column=$graph_table.c#5)
+                | +-has_grouped_persons#14 :=
+                | | +-SubqueryExpr
+                | |   +-type=BOOL
+                | |   +-subquery_type=EXISTS
+                | |   +-subquery=
+                | |     +-GraphTableScan
+                | |       +-column_list=[$graph_table.pname#8]
+                | |       +-property_graph=aml
+                | |       +-input_scan=
+                | |         +-GraphLinearScan
+                | |           +-column_list=[$graph_table.pname#8]
+                | |           +-scan_list=
+                | |             +-GraphLinearScan
+                | |               +-column_list=[$graph_table.pname#8]
+                | |               +-scan_list=
+                | |                 +-GraphScan
+                | |                 | +-column_list=[$element_table.p#7]
+                | |                 | +-input_scan_list=
+                | |                 | | +-GraphPathScan
+                | |                 | |   +-column_list=[$element_table.p#7]
+                | |                 | |   +-input_scan_list=
+                | |                 | |   | +-GraphNodeScan
+                | |                 | |   |   +-column_list=[$element_table.p#7]
+                | |                 | |   |   +-label_expr=
+                | |                 | |   |   | +-GraphLabel(parse_location=264-270, label=aml.Person)
+                | |                 | |   |   +-target_element_table_list=[aml.Person]
+                | |                 | |   +-head=$element_table.p#7
+                | |                 | |   +-tail=$element_table.p#7
+                | |                 | +-input_scan=
+                | |                 |   +-SingleRowScan
+                | |                 +-ProjectScan
+                | |                   +-column_list=[$graph_table.pname#8]
+                | |                   +-input_scan=
+                | |                     +-AggregateScan
+                | |                       +-column_list=[$graph_table.pname#8]
+                | |                       +-input_scan=
+                | |                       | +-GraphRefScan(column_list=[$element_table.p#7])
+                | |                       +-group_by_list=
+                | |                         +-pname#8 :=
+                | |                           +-GraphGetElementProperty
+                | |                             +-type=STRING
+                | |                             +-expr=
+                | |                             | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.p#7)
+                | |                             +-property=name(STRING)
+                | +-gt_cnt#15 :=
+                |   +-SubqueryExpr
+                |     +-type=INT64
+                |     +-subquery_type=SCALAR
+                |     +-subquery=
+                |       +-ProjectScan
+                |         +-column_list=[$graph_table.c#10]
+                |         +-input_scan=
+                |           +-GraphTableScan
+                |             +-column_list=[$graph_table.c#10]
+                |             +-property_graph=aml
+                |             +-input_scan=
+                |               +-GraphLinearScan
+                |                 +-column_list=[$graph_table.c#10]
+                |                 +-scan_list=
+                |                   +-GraphLinearScan
+                |                     +-column_list=[$graph_table.c#10]
+                |                     +-scan_list=
+                |                       +-GraphScan
+                |                       | +-column_list=[$element_table.p#9]
+                |                       | +-input_scan_list=
+                |                       | | +-GraphPathScan
+                |                       | |   +-column_list=[$element_table.p#9]
+                |                       | |   +-input_scan_list=
+                |                       | |   | +-GraphNodeScan
+                |                       | |   |   +-column_list=[$element_table.p#9]
+                |                       | |   |   +-label_expr=
+                |                       | |   |   | +-GraphLabel(parse_location=393-399, label=aml.Person)
+                |                       | |   |   +-target_element_table_list=[aml.Person]
+                |                       | |   +-head=$element_table.p#9
+                |                       | |   +-tail=$element_table.p#9
+                |                       | +-input_scan=
+                |                       |   +-SingleRowScan
+                |                       +-ProjectScan
+                |                         +-column_list=[$graph_table.c#10]
+                |                         +-input_scan=
+                |                           +-AggregateScan
+                |                             +-column_list=[$graph_table.c#10]
+                |                             +-input_scan=
+                |                             | +-GraphRefScan(column_list=[$element_table.p#9])
+                |                             +-aggregate_list=
+                |                               +-c#10 :=
+                |                                 +-AggregateFunctionCall(GoogleSQL:count(INT64) -> INT64)
+                |                                   +-GraphGetElementProperty
+                |                                     +-type=INT64
+                |                                     +-expr=
+                |                                     | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.p#9)
+                |                                     +-property=id(INT64)
+                +-input_scan=
+                  +-GraphRefScan(column_list=[$element_table.n#1])
+==
+
 #######################################################
 # INSERT property writability
 #######################################################
@@ -2519,3 +2945,517 @@ INSERT (p)-[:PersonOwnAccount]->(a:Account {id: 1})
 ERROR: Variable 'p' belongs to property graph aml_enhanced, which does not match target property graph aml [at 4:9]
 INSERT (p)-[:PersonOwnAccount]->(a:Account {id: 1})
         ^
+==
+
+# Positive: Edge referencing non-key column 'val' with newly inserted endpoints
+GRAPH aml_dml
+INSERT (src:TestLabel {id: 1, val: "a"})
+       -[e:EdgeRefVal {id: 10}]->(dst:TestLabel {id: 2, val: "b"})
+RETURN e.id AS edge_id,
+       src IS SOURCE OF e AS is_src,
+       dst IS DESTINATION OF e AS is_dst
+--
+GeneralizedQueryStmt
++-output_schema=
+| +-OutputSchema
+|   +-output_column_list=
+|     +-$graph_table.edge_id#4 AS edge_id [INT64]
+|     +-$graph_table.is_src#5 AS is_src [BOOL]
+|     +-$graph_table.is_dst#6 AS is_dst [BOOL]
++-query=
+  +-GraphTableScan
+    +-column_list=$graph_table.[edge_id#4, is_src#5, is_dst#6]
+    +-property_graph=aml_dml
+    +-input_scan=
+      +-GraphLinearScan
+        +-column_list=$graph_table.[edge_id#4, is_src#5, is_dst#6]
+        +-scan_list=
+          +-GraphLinearScan
+            +-column_list=$graph_table.[edge_id#4, is_src#5, is_dst#6]
+            +-scan_list=
+              +-GraphInsertScan
+              | +-column_list=$element_table.[src#1, dst#2, e#3]
+              | +-input_scan=
+              | | +-SingleRowScan
+              | +-insert_node_list=
+              | | +-src#1 :=
+              | | | +-GraphInsertElement
+              | | |   +-type=GRAPH_NODE(aml_dml)<derived_func_prop STRING, derived_prop STRING, id INT64, measure_prop INT64, readonly_prop STRING, val STRING, val_alias STRING>
+              | | |   +-property_list=
+              | | |   | +-GraphDMLPropertyItem
+              | | |   | | +-property_name="id"
+              | | |   | | +-property=id(INT64)
+              | | |   | | +-property_value=
+              | | |   | |   +-Literal(type=INT64, value=1)
+              | | |   | +-GraphDMLPropertyItem
+              | | |   |   +-property_name="val"
+              | | |   |   +-property=val(STRING)
+              | | |   |   +-property_value=
+              | | |   |     +-Literal(type=STRING, value="a")
+              | | |   +-label_list=
+              | | |   | +-GraphLabel(label=aml_dml.TestLabel)
+              | | |   +-element_table=DmlTestTable
+              | | +-dst#2 :=
+              | |   +-GraphInsertElement
+              | |     +-type=GRAPH_NODE(aml_dml)<derived_func_prop STRING, derived_prop STRING, id INT64, measure_prop INT64, readonly_prop STRING, val STRING, val_alias STRING>
+              | |     +-property_list=
+              | |     | +-GraphDMLPropertyItem
+              | |     | | +-property_name="id"
+              | |     | | +-property=id(INT64)
+              | |     | | +-property_value=
+              | |     | |   +-Literal(type=INT64, value=2)
+              | |     | +-GraphDMLPropertyItem
+              | |     |   +-property_name="val"
+              | |     |   +-property=val(STRING)
+              | |     |   +-property_value=
+              | |     |     +-Literal(type=STRING, value="b")
+              | |     +-label_list=
+              | |     | +-GraphLabel(label=aml_dml.TestLabel)
+              | |     +-element_table=DmlTestTable
+              | +-insert_edge_list=
+              | | +-e#3 :=
+              | |   +-GraphInsertElement
+              | |     +-type=GRAPH_EDGE(aml_dml)<id INT64>
+              | |     +-property_list=
+              | |     | +-GraphDMLPropertyItem
+              | |     |   +-property_name="id"
+              | |     |   +-property=id(INT64)
+              | |     |   +-property_value=
+              | |     |     +-Literal(type=INT64, value=10)
+              | |     +-label_list=
+              | |     | +-GraphLabel(label=aml_dml.EdgeRefVal)
+              | |     +-source_node=
+              | |     | +-ColumnRef(type=GRAPH_NODE(aml_dml)<derived_func_prop STRING, derived_prop STRING, id INT64, measure_prop INT64, readonly_prop STRING, val STRING, val_alias STRING>, column=$element_table.src#1)
+              | |     +-dest_node=
+              | |     | +-ColumnRef(type=GRAPH_NODE(aml_dml)<derived_func_prop STRING, derived_prop STRING, id INT64, measure_prop INT64, readonly_prop STRING, val STRING, val_alias STRING>, column=$element_table.dst#2)
+              | |     +-element_table=EdgeRefValTable
+              | +-path_element_list=$element_table.[src#1, e#3, dst#2]
+              +-ProjectScan
+                +-column_list=$graph_table.[edge_id#4, is_src#5, is_dst#6]
+                +-expr_list=
+                | +-edge_id#4 :=
+                | | +-GraphGetElementProperty
+                | |   +-type=INT64
+                | |   +-expr=
+                | |   | +-ColumnRef(type=GRAPH_EDGE(aml_dml)<id INT64>, column=$element_table.e#3)
+                | |   +-property=id(INT64)
+                | +-is_src#5 :=
+                | | +-FunctionCall(GoogleSQL:$is_source_node(GRAPH_NODE(aml_dml)<derived_func_prop STRING, derived_prop STRING, id INT64, measure_prop INT64, readonly_prop STRING, val STRING, val_alias STRING>, GRAPH_EDGE(aml_dml)<id INT64>) -> BOOL)
+                | |   +-ColumnRef(type=GRAPH_NODE(aml_dml)<derived_func_prop STRING, derived_prop STRING, id INT64, measure_prop INT64, readonly_prop STRING, val STRING, val_alias STRING>, column=$element_table.src#1)
+                | |   +-ColumnRef(type=GRAPH_EDGE(aml_dml)<id INT64>, column=$element_table.e#3)
+                | +-is_dst#6 :=
+                |   +-FunctionCall(GoogleSQL:$is_dest_node(GRAPH_NODE(aml_dml)<derived_func_prop STRING, derived_prop STRING, id INT64, measure_prop INT64, readonly_prop STRING, val STRING, val_alias STRING>, GRAPH_EDGE(aml_dml)<id INT64>) -> BOOL)
+                |     +-ColumnRef(type=GRAPH_NODE(aml_dml)<derived_func_prop STRING, derived_prop STRING, id INT64, measure_prop INT64, readonly_prop STRING, val STRING, val_alias STRING>, column=$element_table.dst#2)
+                |     +-ColumnRef(type=GRAPH_EDGE(aml_dml)<id INT64>, column=$element_table.e#3)
+                +-input_scan=
+                  +-GraphRefScan(column_list=$element_table.[src#1, dst#2, e#3])
+==
+
+# Positive: Edge referencing non-key column 'val' with existing MATCH endpoints
+GRAPH aml_dml
+MATCH (src:TestLabel), (dst:TestLabel)
+INSERT (src)-[e:EdgeRefVal {id: 11}]->(dst)
+RETURN e.id AS edge_id,
+       src IS SOURCE OF e AS is_src,
+       dst IS DESTINATION OF e AS is_dst
+--
+GeneralizedQueryStmt
++-output_schema=
+| +-OutputSchema
+|   +-output_column_list=
+|     +-$graph_table.edge_id#4 AS edge_id [INT64]
+|     +-$graph_table.is_src#5 AS is_src [BOOL]
+|     +-$graph_table.is_dst#6 AS is_dst [BOOL]
++-query=
+  +-GraphTableScan
+    +-column_list=$graph_table.[edge_id#4, is_src#5, is_dst#6]
+    +-property_graph=aml_dml
+    +-input_scan=
+      +-GraphLinearScan
+        +-column_list=$graph_table.[edge_id#4, is_src#5, is_dst#6]
+        +-scan_list=
+          +-GraphLinearScan
+            +-column_list=$graph_table.[edge_id#4, is_src#5, is_dst#6]
+            +-scan_list=
+              +-GraphScan
+              | +-column_list=$element_table.[src#1, dst#2]
+              | +-input_scan_list=
+              | | +-GraphPathScan
+              | | | +-column_list=[$element_table.src#1]
+              | | | +-input_scan_list=
+              | | | | +-GraphNodeScan
+              | | | |   +-column_list=[$element_table.src#1]
+              | | | |   +-label_expr=
+              | | | |   | +-GraphLabel(parse_location=25-34, label=aml_dml.TestLabel)
+              | | | |   +-target_element_table_list=[aml_dml.DmlTestTable]
+              | | | +-head=$element_table.src#1
+              | | | +-tail=$element_table.src#1
+              | | +-GraphPathScan
+              | |   +-column_list=[$element_table.dst#2]
+              | |   +-input_scan_list=
+              | |   | +-GraphNodeScan
+              | |   |   +-column_list=[$element_table.dst#2]
+              | |   |   +-label_expr=
+              | |   |   | +-GraphLabel(parse_location=42-51, label=aml_dml.TestLabel)
+              | |   |   +-target_element_table_list=[aml_dml.DmlTestTable]
+              | |   +-head=$element_table.dst#2
+              | |   +-tail=$element_table.dst#2
+              | +-input_scan=
+              |   +-SingleRowScan
+              +-GraphInsertScan
+              | +-column_list=$element_table.[src#1, dst#2, e#3]
+              | +-input_scan=
+              | | +-GraphRefScan(column_list=$element_table.[src#1, dst#2])
+              | +-insert_edge_list=
+              | | +-e#3 :=
+              | |   +-GraphInsertElement
+              | |     +-type=GRAPH_EDGE(aml_dml)<id INT64>
+              | |     +-property_list=
+              | |     | +-GraphDMLPropertyItem
+              | |     |   +-property_name="id"
+              | |     |   +-property=id(INT64)
+              | |     |   +-property_value=
+              | |     |     +-Literal(type=INT64, value=11)
+              | |     +-label_list=
+              | |     | +-GraphLabel(label=aml_dml.EdgeRefVal)
+              | |     +-source_node=
+              | |     | +-ColumnRef(type=GRAPH_NODE(aml_dml)<derived_func_prop STRING, derived_prop STRING, id INT64, measure_prop INT64, readonly_prop STRING, val STRING, val_alias STRING>, column=$element_table.src#1)
+              | |     +-dest_node=
+              | |     | +-ColumnRef(type=GRAPH_NODE(aml_dml)<derived_func_prop STRING, derived_prop STRING, id INT64, measure_prop INT64, readonly_prop STRING, val STRING, val_alias STRING>, column=$element_table.dst#2)
+              | |     +-element_table=EdgeRefValTable
+              | +-path_element_list=$element_table.[src#1, e#3, dst#2]
+              +-ProjectScan
+                +-column_list=$graph_table.[edge_id#4, is_src#5, is_dst#6]
+                +-expr_list=
+                | +-edge_id#4 :=
+                | | +-GraphGetElementProperty
+                | |   +-type=INT64
+                | |   +-expr=
+                | |   | +-ColumnRef(type=GRAPH_EDGE(aml_dml)<id INT64>, column=$element_table.e#3)
+                | |   +-property=id(INT64)
+                | +-is_src#5 :=
+                | | +-FunctionCall(GoogleSQL:$is_source_node(GRAPH_NODE(aml_dml)<derived_func_prop STRING, derived_prop STRING, id INT64, measure_prop INT64, readonly_prop STRING, val STRING, val_alias STRING>, GRAPH_EDGE(aml_dml)<id INT64>) -> BOOL)
+                | |   +-ColumnRef(type=GRAPH_NODE(aml_dml)<derived_func_prop STRING, derived_prop STRING, id INT64, measure_prop INT64, readonly_prop STRING, val STRING, val_alias STRING>, column=$element_table.src#1)
+                | |   +-ColumnRef(type=GRAPH_EDGE(aml_dml)<id INT64>, column=$element_table.e#3)
+                | +-is_dst#6 :=
+                |   +-FunctionCall(GoogleSQL:$is_dest_node(GRAPH_NODE(aml_dml)<derived_func_prop STRING, derived_prop STRING, id INT64, measure_prop INT64, readonly_prop STRING, val STRING, val_alias STRING>, GRAPH_EDGE(aml_dml)<id INT64>) -> BOOL)
+                |     +-ColumnRef(type=GRAPH_NODE(aml_dml)<derived_func_prop STRING, derived_prop STRING, id INT64, measure_prop INT64, readonly_prop STRING, val STRING, val_alias STRING>, column=$element_table.dst#2)
+                |     +-ColumnRef(type=GRAPH_EDGE(aml_dml)<id INT64>, column=$element_table.e#3)
+                +-input_scan=
+                  +-GraphRefScan(column_list=$element_table.[src#1, dst#2, e#3])
+==
+
+[language_features=NONE,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+SQL_GRAPH_RETURN_EXTENSIONS,+SQL_GRAPH_TERMINAL_INSERT,+SQL_GRAPH_UPDATABLE_GRAPH_ELEMENT_TYPE{{|,+SQL_GRAPH_EXPOSE_GRAPH_ELEMENT}}]
+# RETURN * after INSERT with named variables fails both without and with
+# SQL_GRAPH_EXPOSE_GRAPH_ELEMENT because GRAPH_ELEMENT columns cannot be
+# returned at statement level.
+GRAPH aml
+INSERT (n:Person {name: "John"}), (a:Account {id: 100})
+RETURN *
+--
+ALTERNATION GROUP: <empty>
+--
+ERROR: Returning graph-typed column is not supported [at 6:8]
+RETURN *
+       ^
+--
+ALTERNATION GROUP: ,+SQL_GRAPH_EXPOSE_GRAPH_ELEMENT
+--
+ERROR: Returning expressions of type GRAPH_ELEMENT is not allowed [at 4:1]
+GRAPH aml
+^
+==
+
+[language_features=NONE,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+SQL_GRAPH_RETURN_EXTENSIONS,+SQL_GRAPH_TERMINAL_INSERT,+SQL_GRAPH_UPDATABLE_GRAPH_ELEMENT_TYPE{{|,+SQL_GRAPH_EXPOSE_GRAPH_ELEMENT}}]
+# Anonymous INSERT after MATCH fails RETURN * both without and with
+# SQL_GRAPH_EXPOSE_GRAPH_ELEMENT because MATCH variable 'p' stays in scope and
+# GRAPH_ELEMENT columns cannot be returned at statement level.
+GRAPH aml
+MATCH (p:Person)
+INSERT (:Person {id: p.id, name: "John"})
+RETURN *
+--
+ALTERNATION GROUP: <empty>
+--
+ERROR: Returning graph-typed column is not supported [at 7:8]
+RETURN *
+       ^
+--
+ALTERNATION GROUP: ,+SQL_GRAPH_EXPOSE_GRAPH_ELEMENT
+--
+ERROR: Returning expressions of type GRAPH_ELEMENT is not allowed [at 4:1]
+GRAPH aml
+^
+==
+
+[language_features=NONE,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+SQL_GRAPH_RETURN_EXTENSIONS,+SQL_GRAPH_TERMINAL_INSERT,+SQL_GRAPH_UPDATABLE_GRAPH_ELEMENT_TYPE{{|,+SQL_GRAPH_EXPOSE_GRAPH_ELEMENT}}]
+# Anonymous-only INSERT followed by RETURN * fails with zero columns.
+GRAPH aml
+INSERT (:Person {name: "John"})
+RETURN *
+--
+ERROR: RETURN * would expand to zero columns [at 4:8]
+RETURN *
+       ^
+==
+
+# Scalar-only working table with anonymous INSERT allows RETURN * without
+# SQL_GRAPH_EXPOSE_GRAPH_ELEMENT.
+GRAPH aml
+MATCH (p:Person)
+WITH p.id AS pid
+INSERT (:Person {id: pid, name: "John"})
+RETURN *
+--
+GeneralizedQueryStmt
++-output_schema=
+| +-OutputSchema
+|   +-output_column_list=
+|     +-$graph_table.pid#4 AS pid [INT64]
++-query=
+  +-GraphTableScan
+    +-column_list=[$graph_table.pid#4]
+    +-property_graph=aml
+    +-input_scan=
+      +-GraphLinearScan
+        +-column_list=[$graph_table.pid#4]
+        +-scan_list=
+          +-GraphLinearScan
+            +-column_list=[$graph_table.pid#4]
+            +-scan_list=
+              +-GraphScan
+              | +-column_list=[$element_table.p#1]
+              | +-input_scan_list=
+              | | +-GraphPathScan
+              | |   +-column_list=[$element_table.p#1]
+              | |   +-input_scan_list=
+              | |   | +-GraphNodeScan
+              | |   |   +-column_list=[$element_table.p#1]
+              | |   |   +-label_expr=
+              | |   |   | +-GraphLabel(parse_location=19-25, label=aml.Person)
+              | |   |   +-target_element_table_list=[aml.Person]
+              | |   +-head=$element_table.p#1
+              | |   +-tail=$element_table.p#1
+              | +-input_scan=
+              |   +-SingleRowScan
+              +-ProjectScan
+              | +-column_list=[$graph_table.pid#2]
+              | +-expr_list=
+              | | +-pid#2 :=
+              | |   +-GraphGetElementProperty
+              | |     +-type=INT64
+              | |     +-expr=
+              | |     | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.p#1)
+              | |     +-property=id(INT64)
+              | +-input_scan=
+              |   +-GraphRefScan(column_list=[$element_table.p#1])
+              +-GraphInsertScan
+              | +-column_list=[$graph_table.pid#2]
+              | +-input_scan=
+              | | +-GraphRefScan(column_list=[$graph_table.pid#2])
+              | +-insert_node_list=
+              | | +-$insert_node#3 :=
+              | |   +-GraphInsertElement
+              | |     +-type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>
+              | |     +-property_list=
+              | |     | +-GraphDMLPropertyItem
+              | |     | | +-property_name="id"
+              | |     | | +-property=id(INT64)
+              | |     | | +-property_value=
+              | |     | |   +-ColumnRef(type=INT64, column=$graph_table.pid#2)
+              | |     | +-GraphDMLPropertyItem
+              | |     |   +-property_name="name"
+              | |     |   +-property=name(STRING)
+              | |     |   +-property_value=
+              | |     |     +-Literal(type=STRING, value="John")
+              | |     +-label_list=
+              | |     | +-GraphLabel(label=aml.Person)
+              | |     +-element_table=Person
+              | +-path_element_list=[$element_table.$insert_node#3]
+              +-ProjectScan
+                +-column_list=[$graph_table.pid#4]
+                +-expr_list=
+                | +-pid#4 := ColumnRef(type=INT64, column=$graph_table.pid#2)
+                +-input_scan=
+                  +-GraphRefScan(column_list=[$graph_table.pid#2])
+==
+
+[language_features=NONE,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+SQL_GRAPH_TERMINAL_INSERT,+SQL_GRAPH_UPDATABLE_GRAPH_ELEMENT_TYPE{{|,+SQL_GRAPH_RETURN_EXTENSIONS}}]
+# RETURN * combined with additional return items after INSERT requires
+# SQL_GRAPH_RETURN_EXTENSIONS.
+GRAPH aml
+MATCH (p:Person)
+RETURN p.id AS pid
+NEXT
+INSERT (:Person {id: pid, name: "John"})
+RETURN *, 1 AS extra
+--
+ALTERNATION GROUP: <empty>
+--
+ERROR: * cannot be combined with other return items [at 8:8]
+RETURN *, 1 AS extra
+       ^
+--
+ALTERNATION GROUP: ,+SQL_GRAPH_RETURN_EXTENSIONS
+--
+GeneralizedQueryStmt
++-output_schema=
+| +-OutputSchema
+|   +-output_column_list=
+|     +-$graph_table.pid#4 AS pid [INT64]
+|     +-$graph_table.extra#5 AS extra [INT64]
++-query=
+  +-GraphTableScan
+    +-column_list=$graph_table.[pid#4, extra#5]
+    +-property_graph=aml
+    +-input_scan=
+      +-GraphLinearScan
+        +-column_list=$graph_table.[pid#4, extra#5]
+        +-scan_list=
+          +-GraphLinearScan
+          | +-column_list=[$graph_table.pid#2]
+          | +-scan_list=
+          |   +-GraphScan
+          |   | +-column_list=[$element_table.p#1]
+          |   | +-input_scan_list=
+          |   | | +-GraphPathScan
+          |   | |   +-column_list=[$element_table.p#1]
+          |   | |   +-input_scan_list=
+          |   | |   | +-GraphNodeScan
+          |   | |   |   +-column_list=[$element_table.p#1]
+          |   | |   |   +-label_expr=
+          |   | |   |   | +-GraphLabel(parse_location=121-127, label=aml.Person)
+          |   | |   |   +-target_element_table_list=[aml.Person]
+          |   | |   +-head=$element_table.p#1
+          |   | |   +-tail=$element_table.p#1
+          |   | +-input_scan=
+          |   |   +-SingleRowScan
+          |   +-ProjectScan
+          |     +-column_list=[$graph_table.pid#2]
+          |     +-expr_list=
+          |     | +-pid#2 :=
+          |     |   +-GraphGetElementProperty
+          |     |     +-type=INT64
+          |     |     +-expr=
+          |     |     | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.p#1)
+          |     |     +-property=id(INT64)
+          |     +-input_scan=
+          |       +-GraphRefScan(column_list=[$element_table.p#1])
+          +-GraphLinearScan
+            +-column_list=$graph_table.[pid#4, extra#5]
+            +-scan_list=
+              +-GraphInsertScan
+              | +-column_list=[$graph_table.pid#2]
+              | +-input_scan=
+              | | +-GraphRefScan(column_list=[$graph_table.pid#2])
+              | +-insert_node_list=
+              | | +-$insert_node#3 :=
+              | |   +-GraphInsertElement
+              | |     +-type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>
+              | |     +-property_list=
+              | |     | +-GraphDMLPropertyItem
+              | |     | | +-property_name="id"
+              | |     | | +-property=id(INT64)
+              | |     | | +-property_value=
+              | |     | |   +-ColumnRef(type=INT64, column=$graph_table.pid#2)
+              | |     | +-GraphDMLPropertyItem
+              | |     |   +-property_name="name"
+              | |     |   +-property=name(STRING)
+              | |     |   +-property_value=
+              | |     |     +-Literal(type=STRING, value="John")
+              | |     +-label_list=
+              | |     | +-GraphLabel(label=aml.Person)
+              | |     +-element_table=Person
+              | +-path_element_list=[$element_table.$insert_node#3]
+              +-ProjectScan
+                +-column_list=$graph_table.[pid#4, extra#5]
+                +-expr_list=
+                | +-pid#4 := ColumnRef(type=INT64, column=$graph_table.pid#2)
+                | +-extra#5 := Literal(type=INT64, value=1)
+                +-input_scan=
+                  +-GraphRefScan(column_list=[$graph_table.pid#2])
+==
+
+[show_strict_mode]
+# Strict name resolution mode rejects RETURN * after INSERT.
+GRAPH aml
+MATCH (p:Person)
+WITH p.id AS pid
+INSERT (:Person {id: pid, name: "John"})
+RETURN *
+--
+STRICT MODE ERROR: RETURN * is not allowed in strict name resolution mode [at 6:8]
+RETURN *
+       ^
+--
+GeneralizedQueryStmt
++-output_schema=
+| +-OutputSchema
+|   +-output_column_list=
+|     +-$graph_table.pid#4 AS pid [INT64]
++-query=
+  +-GraphTableScan
+    +-column_list=[$graph_table.pid#4]
+    +-property_graph=aml
+    +-input_scan=
+      +-GraphLinearScan
+        +-column_list=[$graph_table.pid#4]
+        +-scan_list=
+          +-GraphLinearScan
+            +-column_list=[$graph_table.pid#4]
+            +-scan_list=
+              +-GraphScan
+              | +-column_list=[$element_table.p#1]
+              | +-input_scan_list=
+              | | +-GraphPathScan
+              | |   +-column_list=[$element_table.p#1]
+              | |   +-input_scan_list=
+              | |   | +-GraphNodeScan
+              | |   |   +-column_list=[$element_table.p#1]
+              | |   |   +-label_expr=
+              | |   |   | +-GraphLabel(parse_location=80-86, label=aml.Person)
+              | |   |   +-target_element_table_list=[aml.Person]
+              | |   +-head=$element_table.p#1
+              | |   +-tail=$element_table.p#1
+              | +-input_scan=
+              |   +-SingleRowScan
+              +-ProjectScan
+              | +-column_list=[$graph_table.pid#2]
+              | +-expr_list=
+              | | +-pid#2 :=
+              | |   +-GraphGetElementProperty
+              | |     +-type=INT64
+              | |     +-expr=
+              | |     | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.p#1)
+              | |     +-property=id(INT64)
+              | +-input_scan=
+              |   +-GraphRefScan(column_list=[$element_table.p#1])
+              +-GraphInsertScan
+              | +-column_list=[$graph_table.pid#2]
+              | +-input_scan=
+              | | +-GraphRefScan(column_list=[$graph_table.pid#2])
+              | +-insert_node_list=
+              | | +-$insert_node#3 :=
+              | |   +-GraphInsertElement
+              | |     +-type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>
+              | |     +-property_list=
+              | |     | +-GraphDMLPropertyItem
+              | |     | | +-property_name="id"
+              | |     | | +-property=id(INT64)
+              | |     | | +-property_value=
+              | |     | |   +-ColumnRef(type=INT64, column=$graph_table.pid#2)
+              | |     | +-GraphDMLPropertyItem
+              | |     |   +-property_name="name"
+              | |     |   +-property=name(STRING)
+              | |     |   +-property_value=
+              | |     |     +-Literal(type=STRING, value="John")
+              | |     +-label_list=
+              | |     | +-GraphLabel(label=aml.Person)
+              | |     +-element_table=Person
+              | +-path_element_list=[$element_table.$insert_node#3]
+              +-ProjectScan
+                +-column_list=[$graph_table.pid#4]
+                +-expr_list=
+                | +-pid#4 := ColumnRef(type=INT64, column=$graph_table.pid#2)
+                +-input_scan=
+                  +-GraphRefScan(column_list=[$graph_table.pid#2])

@@ -100,8 +100,6 @@ SELECT COUNT(a) FROM (
 SELECT a FROM (SELECT 1 a UNION ALL SELECT 2 UNION ALL SELECT 3) LIMIT 3 OFFSET 0)
 --
 ARRAY<STRUCT<INT64>>[{3}]
-
-NOTE: Reference implementation reports non-determinism.
 ==
 [name=limit_3_offset_1]
 SELECT COUNT(a) FROM (

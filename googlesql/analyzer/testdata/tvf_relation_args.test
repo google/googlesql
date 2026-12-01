@@ -8320,7 +8320,6 @@ QueryStmt
 
 [prepare_database=db_collation_tvf]
 [language_features=MAXIMUM,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS,+COLLATION_SUPPORT,+ANNOTATION_FRAMEWORK]
-[no_java]
 [no_run_deserializer]
 CREATE TABLE FUNCTION tvf_with_string_arg(t TABLE<a STRING>)
 RETURNS TABLE<a STRING>
@@ -8344,7 +8343,6 @@ CreateTableFunctionStmt
 
 [use_database=db_collation_tvf]
 [language_features=MAXIMUM,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS,+COLLATION_SUPPORT,+ANNOTATION_FRAMEWORK]
-[no_java]
 [no_run_deserializer]
 # Verifies that when a relation argument has a column with collation, but the TVF
 # signature expects a column without collation, the collation is correctly dropped
@@ -8400,7 +8398,6 @@ QueryStmt
 
 [prepare_database=db_collation_tvf]
 [language_features=MAXIMUM,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS,+COLLATION_SUPPORT,+ANNOTATION_FRAMEWORK]
-[no_java]
 [no_run_deserializer]
 CREATE TABLE FUNCTION tvf_with_any_table(t ANY TABLE)
 AS SELECT * FROM t;
@@ -8410,7 +8407,6 @@ CreateTableFunctionStmt(name_path=tvf_with_any_table, argument_name_list=[t], si
 
 [use_database=db_collation_tvf]
 [language_features=MAXIMUM,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS,+COLLATION_SUPPORT,+ANNOTATION_FRAMEWORK]
-[no_java]
 [no_run_deserializer]
 # Verifies that when a relation argument has a column with collation, and the TVF
 # signature accepts ANY TABLE, the collation is preserved on the column and no

@@ -654,6 +654,8 @@ class SQLBuilder : public ResolvedASTVisitor {
   absl::Status VisitResolvedDMLDefault(const ResolvedDMLDefault* node) override;
   absl::Status VisitResolvedDMLValue(const ResolvedDMLValue* node) override;
   absl::Status VisitResolvedInsertRow(const ResolvedInsertRow* node) override;
+  absl::Status VisitResolvedInsertColumnUsingItem(
+      const ResolvedInsertColumnUsingItem* node) override;
   absl::Status VisitResolvedUpdateItem(const ResolvedUpdateItem* node) override;
   absl::Status VisitResolvedUpdateItemElement(
       const ResolvedUpdateItemElement* node) override;
@@ -1324,6 +1326,15 @@ class SQLBuilder : public ResolvedASTVisitor {
       std::vector<std::string> inputs, absl::string_view arguments_suffix,
       bool allow_chained_call = true);
 
+  // Appends the SQL for each argument in `function_call->argument_list` and
+  // `function_call->generic_argument_list` (expressions, inline lambdas,
+  // function references, sequences, and models, with any argument aliases) to
+  // `inputs`. Sets `*allow_chained_call` to false if the first generic argument
+  // can't be the base of a chained call.
+  absl::Status ProcessArgs(const ResolvedFunctionCallBase* function_call,
+                           std::vector<std::string>* inputs,
+                           bool* allow_chained_call);
+
   // Helper function to return corresponding SQL for a list of
   // ResolvedUpdateItems.
   absl::StatusOr<std::string> GetUpdateItemListSQL(
@@ -1340,8 +1351,10 @@ class SQLBuilder : public ResolvedASTVisitor {
 
   // Helper function to return corresponding SQL for a list of columns to be
   // inserted.
-  std::string GetInsertColumnListSQL(
-      absl::Span<const ResolvedColumn> insert_column_list) const;
+  absl::StatusOr<std::string> GetInsertColumnListSQL(
+      absl::Span<const ResolvedColumn> insert_column_list,
+      absl::Span<const std::unique_ptr<const ResolvedInsertColumnUsingItem>>
+          insert_column_using_list = {});
 
   absl::Status ProcessWithPartitionColumns(
       std::string* sql, const ResolvedWithPartitionColumns* node);

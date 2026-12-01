@@ -3013,6 +3013,27 @@ public class ValueTest {
   }
 
   @Test
+  public void testColumnListSpecValueDebugString() {
+    Type colListSpecType = TypeFactory.createSimpleType(TypeKind.TYPE_COLUMN_LIST_SPEC);
+
+    Value nullValue = Value.deserialize(colListSpecType, valueProtoFromText(""));
+    assertThat(nullValue.debugString(false)).isEqualTo("NULL");
+    assertThat(nullValue.debugString(true)).isEqualTo("ColumnListSpec(NULL)");
+
+    Value emptyValue =
+        Value.deserialize(colListSpecType, valueProtoFromText("column_list_spec_value: {}"));
+    assertThat(emptyValue.debugString(false)).isEqualTo("COLUMNS([])");
+    assertThat(emptyValue.debugString(true)).isEqualTo("ColumnListSpec(COLUMNS([]))");
+
+    Value twoColumns =
+        Value.deserialize(
+            colListSpecType,
+            valueProtoFromText("column_list_spec_value: { column_names: [ \"col1\", \"col2\" ] }"));
+    assertThat(twoColumns.isNull()).isFalse();
+    assertThat(twoColumns.getElementList()).hasSize(2);
+  }
+
+  @Test
   public void testVariantNullValue() {
     Type variantType = TypeFactory.createSimpleType(TypeKind.TYPE_VARIANT);
     Value nullVariant = Value.createNullValue(variantType);

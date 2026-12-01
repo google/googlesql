@@ -17,6 +17,7 @@
 #ifndef GOOGLESQL_COMMON_MATCH_RECOGNIZE_NFA_MATCH_PARTITION_H_
 #define GOOGLESQL_COMMON_MATCH_RECOGNIZE_NFA_MATCH_PARTITION_H_
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -26,6 +27,7 @@
 #include "googlesql/common/match_recognize/row_edge_list.h"
 #include "googlesql/public/functions/match_recognize/match_partition.h"
 #include "googlesql/base/check.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 
 namespace googlesql::functions::match_recognize {
@@ -36,6 +38,8 @@ struct NFAMatchPartitionOptions {
   bool overlapping_mode = false;
 
   bool longest_match_mode = false;
+
+  std::function<absl::Status()> cancellation_check;
 
   // TODO: Add more fields for additional knobs, for example,
   // OMIT EMPTY MATCH, etc.

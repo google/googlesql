@@ -381,3 +381,87 @@ SELECT COUNT(*) FROM SimpleTypes FOR SYSTEM_TIME AS OF @test_param_string
 ERROR: FOR SYSTEM_TIME AS OF must be of type TIMESTAMP but was of type STRING [at 1:56]
 SELECT COUNT(*) FROM SimpleTypes FOR SYSTEM_TIME AS OF @test_param_string
                                                        ^
+==
+
+# Versioned read clauses that are parsed but not yet supported in the analyzer.
+[show_table_resolution_time]
+SELECT * FROM KeyValue FOR TIMESTAMP AS OF CURRENT_TIMESTAMP()
+--
+Table resolution time:
+ERROR: FOR TIMESTAMP AS OF is not supported [at 1:24]
+SELECT * FROM KeyValue FOR TIMESTAMP AS OF CURRENT_TIMESTAMP()
+                       ^
+ERROR: FOR TIMESTAMP AS OF is not supported [at 1:24]
+SELECT * FROM KeyValue FOR TIMESTAMP AS OF CURRENT_TIMESTAMP()
+                       ^
+==
+
+[show_table_resolution_time]
+SELECT * FROM KeyValue FOR VERSION AS OF "v1"
+--
+Table resolution time:
+ERROR: FOR VERSION AS OF is not supported [at 1:24]
+SELECT * FROM KeyValue FOR VERSION AS OF "v1"
+                       ^
+ERROR: FOR VERSION AS OF is not supported [at 1:24]
+SELECT * FROM KeyValue FOR VERSION AS OF "v1"
+                       ^
+==
+
+SELECT COUNT(*)
+FROM ComplexTypes t, t.Int32Array FOR TIMESTAMP AS OF CURRENT_TIMESTAMP()
+--
+ERROR: FOR TIMESTAMP AS OF is not supported [at 2:35]
+FROM ComplexTypes t, t.Int32Array FOR TIMESTAMP AS OF CURRENT_TIMESTAMP()
+                                  ^
+==
+
+SELECT COUNT(*) FROM ComplexTypes t, t.Int32Array FOR VERSION AS OF "v1"
+--
+ERROR: FOR VERSION AS OF is not supported [at 1:51]
+SELECT COUNT(*) FROM ComplexTypes t, t.Int32Array FOR VERSION AS OF "v1"
+                                                  ^
+==
+
+[show_table_resolution_time]
+SELECT * FROM KeyValue AT (version => "v1")
+--
+Table resolution time:
+ERROR: AT versioning clause on tables is not supported [at 1:24]
+SELECT * FROM KeyValue AT (version => "v1")
+                       ^
+ERROR: AT versioning clause on tables is not supported [at 1:24]
+SELECT * FROM KeyValue AT (version => "v1")
+                       ^
+==
+
+SELECT COUNT(*) FROM ComplexTypes t, t.Int32Array AT (version => "v1")
+--
+ERROR: AT versioning clause on tables is not supported [at 1:51]
+SELECT COUNT(*) FROM ComplexTypes t, t.Int32Array AT (version => "v1")
+                                                  ^
+==
+
+[language_features=NONE,+FOR_SYSTEM_TIME_AS_OF,{{+TOP_LEVEL_TABLE_STATEMENTS|}}]
+TABLE KeyValue AT (version => "v1")
+--
+ERROR: AT versioning clause in TABLE clause is not supported [at 1:16]
+TABLE KeyValue AT (version => "v1")
+               ^
+==
+
+[language_features=NONE,+FOR_SYSTEM_TIME_AS_OF,+TABLE_VALUED_FUNCTIONS,+NAMED_ARGUMENTS]
+SELECT *
+FROM
+  tvf_one_relation_arg_order_by(foobar => TABLE KeyValue AT (version => "v1"))
+--
+ERROR: AT versioning clause in TABLE clause is not supported [at 3:58]
+  tvf_one_relation_arg_order_by(foobar => TABLE KeyValue AT (version => "v1"))
+                                                         ^
+==
+
+UNDROP SCHEMA s FOR TIMESTAMP AS OF CURRENT_TIMESTAMP()
+--
+ERROR: FOR TIMESTAMP AS OF is not supported [at 1:17]
+UNDROP SCHEMA s FOR TIMESTAMP AS OF CURRENT_TIMESTAMP()
+                ^

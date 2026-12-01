@@ -279,6 +279,51 @@ FROM
   r.r2
 ==
 
+SELECT * FROM t FOR {{TIMESTAMP|VERSION}} AS OF '2011-01-01 12:20:20'
+--
+ALTERNATION GROUP: TIMESTAMP
+--
+QueryStatement [0-57] [SELECT * FROM...12:20:20']
+  Query [0-57] [SELECT * FROM...12:20:20']
+    Select [0-57] [SELECT * FROM...12:20:20']
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-57] [FROM t FOR...12:20:20']
+        TablePathExpression [14-57] [t FOR TIMESTAMP...12:20:20']
+          PathExpression [14-15] [t]
+            Identifier(t) [14-15] [t]
+          ForVersionClause(version_type=TIMESTAMP) [16-57] [FOR TIMESTAMP...12:20:20']
+            StringLiteral [36-57] ['2011-01-01 12:20:20']
+              StringLiteralComponent('2011-01-01 12:20:20') [36-57] ['2011-01-01 12:20:20']
+--
+SELECT
+  *
+FROM
+  t FOR TIMESTAMP AS OF '2011-01-01 12:20:20'
+--
+ALTERNATION GROUP: VERSION
+--
+QueryStatement [0-55] [SELECT * FROM...12:20:20']
+  Query [0-55] [SELECT * FROM...12:20:20']
+    Select [0-55] [SELECT * FROM...12:20:20']
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-55] [FROM t FOR...12:20:20']
+        TablePathExpression [14-55] [t FOR VERSION...12:20:20']
+          PathExpression [14-15] [t]
+            Identifier(t) [14-15] [t]
+          ForVersionClause(version_type=VERSION) [16-55] [FOR VERSION...12:20:20']
+            StringLiteral [34-55] ['2011-01-01 12:20:20']
+              StringLiteralComponent('2011-01-01 12:20:20') [34-55] ['2011-01-01 12:20:20']
+--
+SELECT
+  *
+FROM
+  t FOR VERSION AS OF '2011-01-01 12:20:20'
+==
+
 # Error cases
 # -----------
 
@@ -311,3 +356,25 @@ SELECT * FROM (SELECT * FROM t) FOR SYSTEM_TIME AS OF t1
 ERROR: Syntax error: Expected end of input but got keyword FOR [at 1:33]
 SELECT * FROM (SELECT * FROM t) FOR SYSTEM_TIME AS OF t1
                                 ^
+==
+
+SELECT * FROM a FOR {{other_property|SYSTEM VERSION}} AS OF t
+--
+ALTERNATION GROUP: other_property
+--
+ERROR: Syntax error: Expected SYSTEM_TIME or keyword SYSTEM or keyword TIMESTAMP or keyword VERSION but got identifier "other_property" [at 1:21]
+SELECT * FROM a FOR other_property AS OF t
+                    ^
+--
+ALTERNATION GROUP: SYSTEM VERSION
+--
+ERROR: Syntax error: Expected keyword TIME but got keyword VERSION [at 1:28]
+SELECT * FROM a FOR SYSTEM VERSION AS OF t
+                           ^
+==
+
+SELECT col FOR VERSION AS OF t FROM a
+--
+ERROR: Syntax error: Expected end of input but got keyword FOR [at 1:12]
+SELECT col FOR VERSION AS OF t FROM a
+           ^

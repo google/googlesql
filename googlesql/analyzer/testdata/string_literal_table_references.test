@@ -48,14 +48,10 @@ SELECT * FROM 'users.csv'
 #   if `name_string` is set. Tables that are only reachable through
 #   FindTableFromString aren't found by name (or a different table with the
 #   same name is found).
-# - no_test_extract_table_names: ExtractTableNames still returns an error for
-#   STRING literals, so the check that it succeeds whenever analysis succeeds
-#   fails. It will return them in a separate output.
 # - no_java: The Java test catalog is the SampleCatalog sent as a
 #   SimpleCatalogProto, which doesn't include the STRING literal tables yet.
 [default language_features=MAXIMUM,+STRING_LITERAL_TABLE_REFERENCES]
 [default no_run_deserializer]
-[default no_test_extract_table_names]
 [default no_java]
 
 SELECT {{*|name|u.name}} FROM 'users.csv' AS u
@@ -124,34 +120,51 @@ FROM
 # Literals that don't name a table. The error message shows the value, quoted
 # and escaped as a STRING literal. An empty literal is rejected before the
 # Catalog lookup.
+[show_extracted_table_names]
 SELECT * FROM {{'no_such_file.csv'|"o'brien.csv"|r'C:\data\file.csv'|'数据.csv'|''}} AS t
 --
 ALTERNATION GROUP: 'no_such_file.csv'
 --
+Extracted table names:
+'no_such_file.csv'
+
 ERROR: Cannot resolve string literal 'no_such_file.csv' as a table [at 1:15]
 SELECT * FROM 'no_such_file.csv' AS t
               ^
 --
 ALTERNATION GROUP: "o'brien.csv"
 --
+Extracted table names:
+'o\'brien.csv'
+
 ERROR: Cannot resolve string literal 'o\'brien.csv' as a table [at 1:15]
 SELECT * FROM "o'brien.csv" AS t
               ^
 --
 ALTERNATION GROUP: r'C:\data\file.csv'
 --
+Extracted table names:
+'C:\\data\\file.csv'
+
 ERROR: Cannot resolve string literal 'C:\\data\\file.csv' as a table [at 1:15]
 SELECT * FROM r'C:\data\file.csv' AS t
               ^
 --
 ALTERNATION GROUP: '数据.csv'
 --
+Extracted table names:
+'数据.csv'
+
 ERROR: Cannot resolve string literal '数据.csv' as a table [at 1:15]
 SELECT * FROM '数据.csv' AS t
               ^
 --
 ALTERNATION GROUP: ''
 --
+Extracted table names:
+ERROR: String literal table reference cannot be empty [at 1:15]
+SELECT * FROM '' AS t
+              ^
 ERROR: String literal table reference cannot be empty [at 1:15]
 SELECT * FROM '' AS t
               ^
@@ -416,8 +429,12 @@ QueryStmt
       +-TableScan(column_list=[extra.value#1], table=extra, column_index_list=[0], name_string="extra.tfrecords")
 ==
 
+[show_extracted_table_names]
 SELECT arrays.key, v FROM 'arrays.tfrecords', arrays.int_array AS v
 --
+Extracted table names:
+'arrays.tfrecords'
+
 QueryStmt
 +-output_column_list=
 | +-arrays.key#1 AS key [INT64]
@@ -801,10 +818,14 @@ QueryStmt
           +-PivotColumn(column=$pivot._1#5, pivot_expr_index=0, pivot_value_index=0)
 ==
 
+[show_extracted_table_names]
 FROM 'sales.csv,returns.csv' AS s
 |> JOIN 'sales.csv,returns.csv' USING (order_id)
 |> SELECT order_id, s.amount
 --
+Extracted table names:
+'sales.csv,returns.csv'
+
 QueryStmt
 +-output_column_list=
 | +-sales_and_returns.order_id#1 AS order_id [INT64]
@@ -891,8 +912,12 @@ QueryStmt
 ==
 
 # Array access through the table alias.
+[show_extracted_table_names]
 SELECT a.key, v FROM 'arrays.tfrecords' AS a, a.int_array AS v
 --
+Extracted table names:
+'arrays.tfrecords'
+
 QueryStmt
 +-output_column_list=
 | +-arrays.key#1 AS key [INT64]
@@ -1116,11 +1141,15 @@ QueryStmt
 ==
 
 # STRING literals never match WITH entries.
+[show_extracted_table_names]
 WITH `users.csv` AS (SELECT 1 AS id)
 SELECT * FROM {{'users.csv'|`users.csv`}} AS u
 --
 ALTERNATION GROUP: 'users.csv'
 --
+Extracted table names:
+'users.csv'
+
 QueryStmt
 +-output_column_list=
 | +-users.user_id#2 AS user_id [INT64]
@@ -1146,6 +1175,8 @@ QueryStmt
 --
 ALTERNATION GROUP: `users.csv`
 --
+Extracted table names:
+
 QueryStmt
 +-output_column_list=
 | +-users.csv.id#2 AS id [INT64]
@@ -1486,9 +1517,14 @@ UpdateStmt
   +-TableScan(column_list=users.[user_id#3, name#4], table=users, column_index_list=[0, 1], alias="u", name_string="users.csv")
 ==
 
+[show_extracted_table_names]
 [language_features=MAXIMUM,+STRING_LITERAL_TABLE_REFERENCES,+DML_DELETE_WITH_JOIN]
 DELETE KeyValue USING 'users.csv' AS u WHERE KeyValue.Key = u.user_id
 --
+Extracted table names:
+KeyValue
+'users.csv'
+
 DeleteStmt
 +-table_scan=
 | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
@@ -1765,17 +1801,18 @@ WHERE
   (keyvalue_1.Key) = (tablescan_4.a_3);
 ==
 
-# ExtractTableNames doesn't support STRING literals yet, and doesn't report a
-# literal as an identifier path.
+# ExtractTableNames returns STRING literal table references separately from
+# table names (shown here as literals), and never as identifier paths. Every
+# other test in this file also checks that ExtractTableNames returns exactly
+# the literals of the scans in the Resolved AST.
 [show_extracted_table_names]
 SELECT * FROM {{'users.csv' AS u|'a.b' AS t|KeyValue JOIN 'users.csv' AS u ON KeyValue.Key = u.user_id}}
 --
 ALTERNATION GROUP: 'users.csv' AS u
 --
 Extracted table names:
-ERROR: Extracting table names is not supported yet for string literal table references [at 1:15]
-SELECT * FROM 'users.csv' AS u
-              ^
+'users.csv'
+
 QueryStmt
 +-output_column_list=
 | +-users.user_id#1 AS user_id [INT64]
@@ -1789,9 +1826,8 @@ QueryStmt
 ALTERNATION GROUP: 'a.b' AS t
 --
 Extracted table names:
-ERROR: Extracting table names is not supported yet for string literal table references [at 1:15]
-SELECT * FROM 'a.b' AS t
-              ^
+'a.b'
+
 ERROR: Cannot resolve string literal 'a.b' as a table [at 1:15]
 SELECT * FROM 'a.b' AS t
               ^
@@ -1799,9 +1835,9 @@ SELECT * FROM 'a.b' AS t
 ALTERNATION GROUP: KeyValue JOIN 'users.csv' AS u ON KeyValue.Key = u.user_id
 --
 Extracted table names:
-ERROR: Extracting table names is not supported yet for string literal table references [at 1:29]
-SELECT * FROM KeyValue JOIN 'users.csv' AS u ON KeyValue.Key = u.user_id
-                            ^
+KeyValue
+'users.csv'
+
 QueryStmt
 +-output_column_list=
 | +-KeyValue.Key#1 AS Key [INT64]
@@ -1936,3 +1972,1596 @@ QueryStmt
         |   | +-TableScan(column_list=all_extra.[value#1, _FILE_NAME#2], table=all_extra, column_index_list=[0, 1], name_string="/*.tfrecords")
         |   +-argument_column_list=[all_extra.value#1]
         +-function_call_signature=(ANY TABLE) -> ANY TABLE
+==
+
+# Literals in subqueries, set operations and pipe operators are all extracted,
+# without duplicates.
+[show_extracted_table_names]
+FROM 'users.csv' AS u
+|> JOIN (SELECT * FROM '/cns/cell/logs/events@100.tfrecords') AS e
+  USING (user_id)
+|> UNION ALL (SELECT 1, 'x', 'y', 2 FROM 'users.csv')
+--
+Extracted table names:
+'/cns/cell/logs/events@100.tfrecords'
+'users.csv'
+
+QueryStmt
++-output_column_list=
+| +-$union_all.user_id#12 AS user_id [INT64]
+| +-$union_all.name#13 AS name [STRING]
+| +-$union_all.service#14 AS service [STRING]
+| +-$union_all.latency_ms#15 AS latency_ms [INT64]
++-query=
+  +-SetOperationScan
+    +-column_list=$union_all.[user_id#12, name#13, service#14, latency_ms#15]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-JoinScan
+      | |   +-column_list=[users.user_id#1, users.name#2, events.user_id#3, events.service#4, events.latency_ms#5]
+      | |   +-left_scan=
+      | |   | +-TableScan(column_list=users.[user_id#1, name#2], table=users, column_index_list=[0, 1], alias="u", name_string="users.csv")
+      | |   +-right_scan=
+      | |   | +-ProjectScan
+      | |   |   +-column_list=events.[user_id#3, service#4, latency_ms#5]
+      | |   |   +-input_scan=
+      | |   |     +-TableScan(column_list=events.[user_id#3, service#4, latency_ms#5], table=events, column_index_list=[0, 1, 2], name_string="/cns/cell/logs/events@100.tfrecords")
+      | |   +-join_expr=
+      | |   | +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+      | |   |   +-ColumnRef(type=INT64, column=users.user_id#1)
+      | |   |   +-ColumnRef(type=INT64, column=events.user_id#3)
+      | |   +-has_using=TRUE
+      | +-output_column_list=[users.user_id#1, users.name#2, events.service#4, events.latency_ms#5]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=$union_all1.[$col1#8, $col2#9, $col3#10, $col4#11]
+        |   +-expr_list=
+        |   | +-$col1#8 := Literal(type=INT64, value=1)
+        |   | +-$col2#9 := Literal(type=STRING, value="x")
+        |   | +-$col3#10 := Literal(type=STRING, value="y")
+        |   | +-$col4#11 := Literal(type=INT64, value=2)
+        |   +-input_scan=
+        |     +-TableScan(table=users, name_string="users.csv")
+        +-output_column_list=$union_all1.[$col1#8, $col2#9, $col3#10, $col4#11]
+==
+
+# Tables read in subqueries of a literal's postfix operators are extracted.
+[show_extracted_table_names]
+SELECT * FROM 'users.csv'
+  PIVOT(COUNTIF(user_id IN (SELECT Key FROM KeyValue)) FOR name IN ('a'))
+--
+Extracted table names:
+KeyValue
+'users.csv'
+
+QueryStmt
++-output_column_list=
+| +-$pivot.a#6 AS a [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$pivot.a#6]
+    +-input_scan=
+      +-PivotScan
+        +-column_list=[$pivot.a#6]
+        +-input_scan=
+        | +-TableScan(column_list=users.[user_id#1, name#2], table=users, column_index_list=[0, 1], name_string="users.csv")
+        +-pivot_expr_list=
+        | +-AggregateFunctionCall(GoogleSQL:countif(BOOL) -> INT64)
+        |   +-parse_location=34-80
+        |   +-SubqueryExpr
+        |     +-type=BOOL
+        |     +-subquery_type=IN
+        |     +-in_expr=
+        |     | +-ColumnRef(type=INT64, column=users.user_id#1)
+        |     +-subquery=
+        |       +-ProjectScan
+        |         +-column_list=[KeyValue.Key#3]
+        |         +-input_scan=
+        |           +-TableScan(column_list=[KeyValue.Key#3], table=KeyValue, column_index_list=[0])
+        +-for_expr=
+        | +-ColumnRef(parse_location=85-89, type=STRING, column=users.name#2)
+        +-pivot_value_list=
+        | +-Literal(type=STRING, value="a", preserve_in_literal_remover=TRUE)
+        +-pivot_column_list=
+          +-PivotColumn(column=$pivot.a#6, pivot_expr_index=0, pivot_value_index=0)
+==
+
+# Tables and literals in a FOR SYSTEM_TIME AS OF subquery are extracted.
+[show_extracted_table_names]
+SELECT 1
+FROM {{KeyValue|'users.csv'}} FOR SYSTEM_TIME AS OF
+  (SELECT CURRENT_TIMESTAMP() FROM 'arrays.tfrecords', TestTable LIMIT 1)
+--
+ALTERNATION GROUP: KeyValue
+--
+Extracted table names:
+KeyValue
+TestTable
+'arrays.tfrecords'
+
+QueryStmt
++-output_column_list=
+| +-$query.$col1#9 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#9]
+    +-expr_list=
+    | +-$col1#9 := Literal(type=INT64, value=1)
+    +-input_scan=
+      +-TableScan
+        +-table=KeyValue
+        +-for_system_time_expr=
+          +-SubqueryExpr
+            +-type=TIMESTAMP
+            +-subquery_type=SCALAR
+            +-subquery=
+              +-LimitOffsetScan
+                +-column_list=[$expr_subquery.$col1#8]
+                +-input_scan=
+                | +-ProjectScan
+                |   +-column_list=[$expr_subquery.$col1#8]
+                |   +-expr_list=
+                |   | +-$col1#8 := FunctionCall(GoogleSQL:current_timestamp() -> TIMESTAMP)
+                |   +-input_scan=
+                |     +-JoinScan
+                |       +-left_scan=
+                |       | +-TableScan(table=arrays, name_string="arrays.tfrecords")
+                |       +-right_scan=
+                |         +-TableScan(table=TestTable)
+                +-limit=
+                  +-Literal(type=INT64, value=1)
+--
+ALTERNATION GROUP: 'users.csv'
+--
+Extracted table names:
+TestTable
+'arrays.tfrecords'
+'users.csv'
+
+QueryStmt
++-output_column_list=
+| +-$query.$col1#9 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#9]
+    +-expr_list=
+    | +-$col1#9 := Literal(type=INT64, value=1)
+    +-input_scan=
+      +-TableScan
+        +-table=users
+        +-for_system_time_expr=
+        | +-SubqueryExpr
+        |   +-type=TIMESTAMP
+        |   +-subquery_type=SCALAR
+        |   +-subquery=
+        |     +-LimitOffsetScan
+        |       +-column_list=[$expr_subquery.$col1#8]
+        |       +-input_scan=
+        |       | +-ProjectScan
+        |       |   +-column_list=[$expr_subquery.$col1#8]
+        |       |   +-expr_list=
+        |       |   | +-$col1#8 := FunctionCall(GoogleSQL:current_timestamp() -> TIMESTAMP)
+        |       |   +-input_scan=
+        |       |     +-JoinScan
+        |       |       +-left_scan=
+        |       |       | +-TableScan(table=arrays, name_string="arrays.tfrecords")
+        |       |       +-right_scan=
+        |       |         +-TableScan(table=TestTable)
+        |       +-limit=
+        |         +-Literal(type=INT64, value=1)
+        +-name_string="users.csv"
+==
+
+# Tables and literals in a FOR SYSTEM_TIME AS OF subquery of a CLONE, COPY or
+# SNAPSHOT source are extracted too.
+[show_extracted_table_names]
+[language_features=MAXIMUM,+STRING_LITERAL_TABLE_REFERENCES,+CREATE_TABLE_CLONE,+CREATE_TABLE_COPY,+CREATE_SNAPSHOT_TABLE]
+{{CREATE TABLE t CLONE|CREATE TABLE t COPY|CREATE SNAPSHOT TABLE t CLONE}} KeyValue
+FOR SYSTEM_TIME AS OF (
+  SELECT CURRENT_TIMESTAMP() FROM 'users.csv', TestTable LIMIT 1
+)
+--
+ALTERNATION GROUP: CREATE TABLE t CLONE
+--
+Extracted table names:
+KeyValue
+TestTable
+'users.csv'
+
+CreateTableStmt
++-name_path=t
++-clone_from=
+  +-TableScan
+    +-table=KeyValue
+    +-for_system_time_expr=
+      +-SubqueryExpr
+        +-type=TIMESTAMP
+        +-subquery_type=SCALAR
+        +-subquery=
+          +-LimitOffsetScan
+            +-column_list=[$expr_subquery.$col1#8]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[$expr_subquery.$col1#8]
+            |   +-expr_list=
+            |   | +-$col1#8 := FunctionCall(GoogleSQL:current_timestamp() -> TIMESTAMP)
+            |   +-input_scan=
+            |     +-JoinScan
+            |       +-left_scan=
+            |       | +-TableScan(table=users, name_string="users.csv")
+            |       +-right_scan=
+            |         +-TableScan(table=TestTable)
+            +-limit=
+              +-Literal(type=INT64, value=1)
+--
+ALTERNATION GROUP: CREATE TABLE t COPY
+--
+Extracted table names:
+KeyValue
+TestTable
+'users.csv'
+
+CreateTableStmt
++-name_path=t
++-copy_from=
+  +-TableScan
+    +-table=KeyValue
+    +-for_system_time_expr=
+      +-SubqueryExpr
+        +-type=TIMESTAMP
+        +-subquery_type=SCALAR
+        +-subquery=
+          +-LimitOffsetScan
+            +-column_list=[$expr_subquery.$col1#8]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[$expr_subquery.$col1#8]
+            |   +-expr_list=
+            |   | +-$col1#8 := FunctionCall(GoogleSQL:current_timestamp() -> TIMESTAMP)
+            |   +-input_scan=
+            |     +-JoinScan
+            |       +-left_scan=
+            |       | +-TableScan(table=users, name_string="users.csv")
+            |       +-right_scan=
+            |         +-TableScan(table=TestTable)
+            +-limit=
+              +-Literal(type=INT64, value=1)
+--
+ALTERNATION GROUP: CREATE SNAPSHOT TABLE t CLONE
+--
+Extracted table names:
+KeyValue
+TestTable
+'users.csv'
+
+CreateSnapshotTableStmt
++-name_path=t
++-clone_from=
+  +-TableScan
+    +-table=KeyValue
+    +-for_system_time_expr=
+      +-SubqueryExpr
+        +-type=TIMESTAMP
+        +-subquery_type=SCALAR
+        +-subquery=
+          +-LimitOffsetScan
+            +-column_list=[$expr_subquery.$col1#8]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[$expr_subquery.$col1#8]
+            |   +-expr_list=
+            |   | +-$col1#8 := FunctionCall(GoogleSQL:current_timestamp() -> TIMESTAMP)
+            |   +-input_scan=
+            |     +-JoinScan
+            |       +-left_scan=
+            |       | +-TableScan(table=users, name_string="users.csv")
+            |       +-right_scan=
+            |         +-TableScan(table=TestTable)
+            +-limit=
+              +-Literal(type=INT64, value=1)
+==
+
+# Tables and literals in a FOR SYSTEM_TIME AS OF subquery of a CLONE DATA
+# source are extracted too.
+[show_extracted_table_names]
+[language_features=MAXIMUM,+STRING_LITERAL_TABLE_REFERENCES,+CLONE_DATA]
+CLONE DATA INTO AnotherKeyValue FROM KeyValue
+FOR SYSTEM_TIME AS OF (
+  SELECT CURRENT_TIMESTAMP() FROM 'users.csv', TestTable LIMIT 1
+)
+--
+Extracted table names:
+AnotherKeyValue
+KeyValue
+TestTable
+'users.csv'
+
+CloneDataStmt
++-target_table=
+| +-TableScan(table=AnotherKeyValue)
++-clone_from=
+  +-TableScan
+    +-column_list=KeyValue.[Key#3, Value#4]
+    +-table=KeyValue
+    +-for_system_time_expr=
+    | +-SubqueryExpr
+    |   +-type=TIMESTAMP
+    |   +-subquery_type=SCALAR
+    |   +-subquery=
+    |     +-LimitOffsetScan
+    |       +-column_list=[$expr_subquery.$col1#10]
+    |       +-input_scan=
+    |       | +-ProjectScan
+    |       |   +-column_list=[$expr_subquery.$col1#10]
+    |       |   +-expr_list=
+    |       |   | +-$col1#10 := FunctionCall(GoogleSQL:current_timestamp() -> TIMESTAMP)
+    |       |   +-input_scan=
+    |       |     +-JoinScan
+    |       |       +-left_scan=
+    |       |       | +-TableScan(table=users, name_string="users.csv")
+    |       |       +-right_scan=
+    |       |         +-TableScan(table=TestTable)
+    |       +-limit=
+    |         +-Literal(type=INT64, value=1)
+    +-column_index_list=[0, 1]
+==
+
+# Tables and literals in a FOR SYSTEM_TIME AS OF subquery of UNDROP are
+# extracted too.
+[show_extracted_table_names]
+UNDROP SCHEMA s
+FOR SYSTEM_TIME AS OF (
+  SELECT CURRENT_TIMESTAMP() FROM 'users.csv', TestTable LIMIT 1
+)
+--
+Extracted table names:
+TestTable
+'users.csv'
+
+UndropStmt
++-schema_object_kind="SCHEMA"
++-name_path=s
++-for_system_time_expr=
+  +-SubqueryExpr
+    +-type=TIMESTAMP
+    +-subquery_type=SCALAR
+    +-subquery=
+      +-LimitOffsetScan
+        +-column_list=[$expr_subquery.$col1#6]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[$expr_subquery.$col1#6]
+        |   +-expr_list=
+        |   | +-$col1#6 := FunctionCall(GoogleSQL:current_timestamp() -> TIMESTAMP)
+        |   +-input_scan=
+        |     +-JoinScan
+        |       +-left_scan=
+        |       | +-TableScan(table=users, name_string="users.csv")
+        |       +-right_scan=
+        |         +-TableScan(table=TestTable)
+        +-limit=
+          +-Literal(type=INT64, value=1)
+==
+
+# Tables and literals in a WHERE subquery of a CLONE, COPY or SNAPSHOT source
+# are extracted too. The source's implicit alias is visible there, so
+# `ArrayTypes.Int32Array` is a correlated reference, not a table name.
+[show_extracted_table_names]
+[language_features=MAXIMUM,+STRING_LITERAL_TABLE_REFERENCES,+CREATE_TABLE_CLONE,+CREATE_TABLE_COPY,+CREATE_SNAPSHOT_TABLE]
+{{CREATE TABLE t CLONE|CREATE TABLE t COPY|CREATE SNAPSHOT TABLE t CLONE}} ArrayTypes
+WHERE EXISTS(SELECT 1 FROM 'users.csv', TestTable, ArrayTypes.Int32Array)
+--
+ALTERNATION GROUP: CREATE TABLE t CLONE
+--
+Extracted table names:
+ArrayTypes
+TestTable
+'users.csv'
+
+CreateTableStmt
++-name_path=t
++-clone_from=
+  +-FilterScan
+    +-column_list=[ArrayTypes.Int32Array#1]
+    +-input_scan=
+    | +-TableScan(column_list=[ArrayTypes.Int32Array#1], table=ArrayTypes, column_index_list=[0])
+    +-filter_expr=
+      +-SubqueryExpr
+        +-type=BOOL
+        +-subquery_type=EXISTS
+        +-parameter_list=
+        | +-ColumnRef(type=ARRAY<INT32>, column=ArrayTypes.Int32Array#1)
+        +-subquery=
+          +-ProjectScan
+            +-column_list=[$expr_subquery.$col1#27]
+            +-expr_list=
+            | +-$col1#27 := Literal(type=INT64, value=1)
+            +-input_scan=
+              +-ArrayScan
+                +-input_scan=
+                | +-JoinScan
+                |   +-left_scan=
+                |   | +-TableScan(table=users, name_string="users.csv")
+                |   +-right_scan=
+                |     +-TableScan(table=TestTable)
+                +-array_expr_list=
+                | +-ColumnRef(type=ARRAY<INT32>, column=ArrayTypes.Int32Array#1, is_correlated=TRUE)
+                +-element_column_list=[$array.Int32Array#26]
+--
+ALTERNATION GROUP: CREATE TABLE t COPY
+--
+Extracted table names:
+ArrayTypes
+TestTable
+'users.csv'
+
+CreateTableStmt
++-name_path=t
++-copy_from=
+  +-FilterScan
+    +-column_list=[ArrayTypes.Int32Array#1]
+    +-input_scan=
+    | +-TableScan(column_list=[ArrayTypes.Int32Array#1], table=ArrayTypes, column_index_list=[0])
+    +-filter_expr=
+      +-SubqueryExpr
+        +-type=BOOL
+        +-subquery_type=EXISTS
+        +-parameter_list=
+        | +-ColumnRef(type=ARRAY<INT32>, column=ArrayTypes.Int32Array#1)
+        +-subquery=
+          +-ProjectScan
+            +-column_list=[$expr_subquery.$col1#27]
+            +-expr_list=
+            | +-$col1#27 := Literal(type=INT64, value=1)
+            +-input_scan=
+              +-ArrayScan
+                +-input_scan=
+                | +-JoinScan
+                |   +-left_scan=
+                |   | +-TableScan(table=users, name_string="users.csv")
+                |   +-right_scan=
+                |     +-TableScan(table=TestTable)
+                +-array_expr_list=
+                | +-ColumnRef(type=ARRAY<INT32>, column=ArrayTypes.Int32Array#1, is_correlated=TRUE)
+                +-element_column_list=[$array.Int32Array#26]
+--
+ALTERNATION GROUP: CREATE SNAPSHOT TABLE t CLONE
+--
+Extracted table names:
+ArrayTypes
+TestTable
+'users.csv'
+
+CreateSnapshotTableStmt
++-name_path=t
++-clone_from=
+  +-FilterScan
+    +-column_list=[ArrayTypes.Int32Array#1]
+    +-input_scan=
+    | +-TableScan(column_list=[ArrayTypes.Int32Array#1], table=ArrayTypes, column_index_list=[0])
+    +-filter_expr=
+      +-SubqueryExpr
+        +-type=BOOL
+        +-subquery_type=EXISTS
+        +-parameter_list=
+        | +-ColumnRef(type=ARRAY<INT32>, column=ArrayTypes.Int32Array#1)
+        +-subquery=
+          +-ProjectScan
+            +-column_list=[$expr_subquery.$col1#27]
+            +-expr_list=
+            | +-$col1#27 := Literal(type=INT64, value=1)
+            +-input_scan=
+              +-ArrayScan
+                +-input_scan=
+                | +-JoinScan
+                |   +-left_scan=
+                |   | +-TableScan(table=users, name_string="users.csv")
+                |   +-right_scan=
+                |     +-TableScan(table=TestTable)
+                +-array_expr_list=
+                | +-ColumnRef(type=ARRAY<INT32>, column=ArrayTypes.Int32Array#1, is_correlated=TRUE)
+                +-element_column_list=[$array.Int32Array#26]
+==
+
+# Tables and literals in a WHERE subquery of a CLONE DATA source are extracted
+# too.
+[show_extracted_table_names]
+[language_features=MAXIMUM,+STRING_LITERAL_TABLE_REFERENCES,+CLONE_DATA]
+CLONE DATA INTO AnotherKeyValue FROM KeyValue
+WHERE EXISTS(SELECT 1 FROM 'users.csv', TestTable)
+--
+Extracted table names:
+AnotherKeyValue
+KeyValue
+TestTable
+'users.csv'
+
+CloneDataStmt
++-target_table=
+| +-TableScan(table=AnotherKeyValue)
++-clone_from=
+  +-FilterScan
+    +-column_list=KeyValue.[Key#3, Value#4]
+    +-input_scan=
+    | +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1])
+    +-filter_expr=
+      +-SubqueryExpr
+        +-type=BOOL
+        +-subquery_type=EXISTS
+        +-subquery=
+          +-ProjectScan
+            +-column_list=[$expr_subquery.$col1#10]
+            +-expr_list=
+            | +-$col1#10 := Literal(type=INT64, value=1)
+            +-input_scan=
+              +-JoinScan
+                +-left_scan=
+                | +-TableScan(table=users, name_string="users.csv")
+                +-right_scan=
+                  +-TableScan(table=TestTable)
+==
+
+# ExtractTableResolutionTime* has no STRING literal output, so a literal in a
+# FOR SYSTEM_TIME AS OF subquery is an error there too.
+[show_table_resolution_time]
+SELECT 1 FROM KeyValue FOR SYSTEM_TIME AS OF
+  (SELECT CURRENT_TIMESTAMP() FROM 'users.csv' LIMIT 1)
+--
+Table resolution time:
+ERROR: Extracting table names is not supported for string literal table references [at 2:36]
+  (SELECT CURRENT_TIMESTAMP() FROM 'users.csv' LIMIT 1)
+                                   ^
+QueryStmt
++-output_column_list=
+| +-$query.$col1#6 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#6]
+    +-expr_list=
+    | +-$col1#6 := Literal(type=INT64, value=1)
+    +-input_scan=
+      +-TableScan
+        +-table=KeyValue
+        +-for_system_time_expr=
+          +-SubqueryExpr
+            +-type=TIMESTAMP
+            +-subquery_type=SCALAR
+            +-subquery=
+              +-LimitOffsetScan
+                +-column_list=[$expr_subquery.$col1#5]
+                +-input_scan=
+                | +-ProjectScan
+                |   +-column_list=[$expr_subquery.$col1#5]
+                |   +-expr_list=
+                |   | +-$col1#5 := FunctionCall(GoogleSQL:current_timestamp() -> TIMESTAMP)
+                |   +-input_scan=
+                |     +-TableScan(table=users, name_string="users.csv")
+                +-limit=
+                  +-Literal(type=INT64, value=1)
+==
+
+# The literal's alias is a range variable inside a subquery too, so a path that
+# starts with it is a correlated reference, not a table name.
+[show_extracted_table_names]
+SELECT * FROM 'arrays.tfrecords' AS a WHERE EXISTS (SELECT 1 FROM a.int_array)
+--
+Extracted table names:
+'arrays.tfrecords'
+
+QueryStmt
++-output_column_list=
+| +-arrays.key#1 AS key [INT64]
+| +-arrays.int_array#2 AS int_array [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=arrays.[key#1, int_array#2]
+    +-input_scan=
+      +-FilterScan
+        +-column_list=arrays.[key#1, int_array#2]
+        +-input_scan=
+        | +-TableScan(column_list=arrays.[key#1, int_array#2], table=arrays, column_index_list=[0, 1], alias="a", name_string="arrays.tfrecords")
+        +-filter_expr=
+          +-SubqueryExpr
+            +-type=BOOL
+            +-subquery_type=EXISTS
+            +-parameter_list=
+            | +-ColumnRef(type=ARRAY<INT64>, column=arrays.int_array#2)
+            +-subquery=
+              +-ProjectScan
+                +-column_list=[$expr_subquery.$col1#4]
+                +-expr_list=
+                | +-$col1#4 := Literal(type=INT64, value=1)
+                +-input_scan=
+                  +-ArrayScan
+                    +-array_expr_list=
+                    | +-ColumnRef(type=ARRAY<INT64>, column=arrays.int_array#2, is_correlated=TRUE)
+                    +-element_column_list=[$array.int_array#3]
+==
+
+# Postfix operators see the literal's own explicit or implicit alias, so a path
+# in a PIVOT subquery that starts with it is a correlated reference.
+[show_extracted_table_names]
+SELECT * FROM {{'arrays.tfrecords' PIVOT(COUNTIF(EXISTS (SELECT 1 FROM arrays.int_array)) FOR key IN (1))|'arrays.tfrecords' AS a PIVOT(COUNTIF(EXISTS (SELECT 1 FROM a.int_array)) FOR key IN (1))}}
+--
+ALTERNATION GROUP: 'arrays.tfrecords' PIVOT(COUNTIF(EXISTS (SELECT 1 FROM arrays.int_array)) FOR key IN (1))
+--
+Extracted table names:
+'arrays.tfrecords'
+
+QueryStmt
++-output_column_list=
+| +-$pivot._1#6 AS _1 [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$pivot._1#6]
+    +-input_scan=
+      +-PivotScan
+        +-column_list=[$pivot._1#6]
+        +-input_scan=
+        | +-TableScan(column_list=arrays.[key#1, int_array#2], table=arrays, column_index_list=[0, 1], name_string="arrays.tfrecords")
+        +-pivot_expr_list=
+        | +-AggregateFunctionCall(GoogleSQL:countif(BOOL) -> INT64)
+        |   +-parse_location=39-87
+        |   +-SubqueryExpr
+        |     +-type=BOOL
+        |     +-subquery_type=EXISTS
+        |     +-parameter_list=
+        |     | +-ColumnRef(type=ARRAY<INT64>, column=arrays.int_array#2)
+        |     +-subquery=
+        |       +-ProjectScan
+        |         +-column_list=[$expr_subquery.$col1#4]
+        |         +-expr_list=
+        |         | +-$col1#4 := Literal(type=INT64, value=1)
+        |         +-input_scan=
+        |           +-ArrayScan
+        |             +-array_expr_list=
+        |             | +-ColumnRef(type=ARRAY<INT64>, column=arrays.int_array#2, is_correlated=TRUE)
+        |             +-element_column_list=[$array.int_array#3]
+        +-for_expr=
+        | +-ColumnRef(parse_location=92-95, type=INT64, column=arrays.key#1)
+        +-pivot_value_list=
+        | +-Literal(type=INT64, value=1, preserve_in_literal_remover=TRUE)
+        +-pivot_column_list=
+          +-PivotColumn(column=$pivot._1#6, pivot_expr_index=0, pivot_value_index=0)
+--
+ALTERNATION GROUP: 'arrays.tfrecords' AS a PIVOT(COUNTIF(EXISTS (SELECT 1 FROM a.int_array)) FOR key IN (1))
+--
+Extracted table names:
+'arrays.tfrecords'
+
+QueryStmt
++-output_column_list=
+| +-$pivot._1#6 AS _1 [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$pivot._1#6]
+    +-input_scan=
+      +-PivotScan
+        +-column_list=[$pivot._1#6]
+        +-input_scan=
+        | +-TableScan(column_list=arrays.[key#1, int_array#2], table=arrays, column_index_list=[0, 1], alias="a", name_string="arrays.tfrecords")
+        +-pivot_expr_list=
+        | +-AggregateFunctionCall(GoogleSQL:countif(BOOL) -> INT64)
+        |   +-parse_location=44-87
+        |   +-SubqueryExpr
+        |     +-type=BOOL
+        |     +-subquery_type=EXISTS
+        |     +-parameter_list=
+        |     | +-ColumnRef(type=ARRAY<INT64>, column=arrays.int_array#2)
+        |     +-subquery=
+        |       +-ProjectScan
+        |         +-column_list=[$expr_subquery.$col1#4]
+        |         +-expr_list=
+        |         | +-$col1#4 := Literal(type=INT64, value=1)
+        |         +-input_scan=
+        |           +-ArrayScan
+        |             +-array_expr_list=
+        |             | +-ColumnRef(type=ARRAY<INT64>, column=arrays.int_array#2, is_correlated=TRUE)
+        |             +-element_column_list=[$array.int_array#3]
+        +-for_expr=
+        | +-ColumnRef(parse_location=92-95, type=INT64, column=arrays.key#1)
+        +-pivot_value_list=
+        | +-Literal(type=INT64, value=1, preserve_in_literal_remover=TRUE)
+        +-pivot_column_list=
+          +-PivotColumn(column=$pivot._1#6, pivot_expr_index=0, pivot_value_index=0)
+==
+
+# TABLE 'path' is like SELECT * FROM 'path', resolved only through
+# Catalog::FindTableFromString. It never has a range variable, even if the
+# literal has an implicit alias, so only unqualified columns work.
+[language_features=MAXIMUM,+STRING_LITERAL_TABLE_REFERENCES{{,-TOP_LEVEL_TABLE_STATEMENTS|}}]
+TABLE 'users.csv'
+--
+ALTERNATION GROUP: ,-TOP_LEVEL_TABLE_STATEMENTS
+--
+ERROR: TABLE statements are not supported [at 1:1]
+TABLE 'users.csv'
+^
+--
+ALTERNATION GROUP: <empty>
+--
+QueryStmt
++-output_column_list=
+| +-users.user_id#1 AS user_id [INT64]
+| +-users.name#2 AS name [STRING]
++-query=
+  +-TableScan(column_list=users.[user_id#1, name#2], node_source="table_clause", table=users, column_index_list=[0, 1], name_string="users.csv")
+==
+
+TABLE 'users.csv'
+|> WHERE {{user_id > 1|users.user_id > 1}}
+--
+ALTERNATION GROUP: user_id > 1
+--
+QueryStmt
++-output_column_list=
+| +-users.user_id#1 AS user_id [INT64]
+| +-users.name#2 AS name [STRING]
++-query=
+  +-FilterScan
+    +-column_list=users.[user_id#1, name#2]
+    +-input_scan=
+    | +-TableScan(column_list=users.[user_id#1, name#2], node_source="table_clause", table=users, column_index_list=[0, 1], name_string="users.csv")
+    +-filter_expr=
+      +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+        +-ColumnRef(type=INT64, column=users.user_id#1)
+        +-Literal(type=INT64, value=1)
+--
+ALTERNATION GROUP: users.user_id > 1
+--
+ERROR: Unrecognized name: users; Did you mean user_id? [at 2:10]
+|> WHERE users.user_id > 1
+         ^
+==
+
+[show_extracted_table_names]
+[language_features=MAXIMUM,+TOP_LEVEL_TABLE_STATEMENTS,-STRING_LITERAL_TABLE_REFERENCES]
+TABLE 'users.csv'
+--
+Extracted table names:
+ERROR: String literal table references are not supported [at 1:7]
+TABLE 'users.csv'
+      ^
+ERROR: String literal table references are not supported [at 1:7]
+TABLE 'users.csv'
+      ^
+==
+
+[show_extracted_table_names]
+[language_features=MAXIMUM,+TOP_LEVEL_TABLE_STATEMENTS,-STRING_LITERAL_TABLE_REFERENCES]
+SELECT *
+FROM tvf_one_relation_arg_output_schema_is_input_schema(TABLE 'users.csv')
+--
+Extracted table names:
+ERROR: String literal table references are not supported [at 2:63]
+FROM tvf_one_relation_arg_output_schema_is_input_schema(TABLE 'users.csv')
+                                                              ^
+ERROR: String literal table references are not supported [at 2:63]
+FROM tvf_one_relation_arg_output_schema_is_input_schema(TABLE 'users.csv')
+                                                              ^
+==
+
+TABLE {{'no_such_file.csv'|''}}
+--
+ALTERNATION GROUP: 'no_such_file.csv'
+--
+ERROR: Cannot resolve string literal 'no_such_file.csv' as a table [at 1:7]
+TABLE 'no_such_file.csv'
+      ^
+--
+ALTERNATION GROUP: ''
+--
+ERROR: String literal table reference cannot be empty [at 1:7]
+TABLE ''
+      ^
+==
+
+# A value table.
+TABLE 'extra.tfrecords'
+--
+QueryStmt
++-output_column_list=
+| +-extra.value#1 AS `$subquery1` [PROTO<googlesql_test.TestExtraPB>]
++-is_value_table=TRUE
++-query=
+  +-TableScan(column_list=[extra.value#1], node_source="table_clause", table=extra, column_index_list=[0], name_string="extra.tfrecords")
+==
+
+# TABLE 'path' is anonymous, so its pseudo-columns can be referenced only
+# unqualified. SQLBuilder prints it like FROM 'path' with a generated alias,
+# not as the subquery (TABLE 'path' ), which would drop the pseudo-column of
+# the value table '/*.tfrecords' on re-analysis.
+[show_sqlbuilder_output]
+TABLE {{'sales.csv,returns.csv'|'/*.tfrecords'}}
+|> SELECT _FILE_NAME
+--
+ALTERNATION GROUP: 'sales.csv,returns.csv'
+--
+QueryStmt
++-output_column_list=
+| +-sales_and_returns._FILE_NAME#3 AS _FILE_NAME [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[sales_and_returns._FILE_NAME#3]
+    +-input_scan=
+      +-TableScan(column_list=[sales_and_returns._FILE_NAME#3], node_source="table_clause", table=sales_and_returns, column_index_list=[2], name_string="sales.csv,returns.csv")
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  a_1._FILE_NAME AS _FILE_NAME
+FROM
+  "sales.csv,returns.csv" AS a_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+FROM
+  "sales.csv,returns.csv" AS a_1
+|> SELECT
+     a_1._FILE_NAME AS _FILE_NAME;
+--
+ALTERNATION GROUP: '/*.tfrecords'
+--
+QueryStmt
++-output_column_list=
+| +-all_extra._FILE_NAME#2 AS _FILE_NAME [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[all_extra._FILE_NAME#2]
+    +-input_scan=
+      +-TableScan(column_list=[all_extra._FILE_NAME#2], node_source="table_clause", table=all_extra, column_index_list=[1], name_string="/*.tfrecords")
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  a_1._FILE_NAME AS _FILE_NAME
+FROM
+  "/*.tfrecords" AS a_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+FROM
+  "/*.tfrecords" AS a_1
+|> SELECT
+     a_1._FILE_NAME AS _FILE_NAME;
+==
+
+# A passthrough TVF on TABLE 'path' with a pseudo-column, without
+# TVF_PSEUDO_COLUMNS. Like FROM 'path' above, this pins current behavior,
+# which fails validation.
+[language_features=MAXIMUM,+STRING_LITERAL_TABLE_REFERENCES,-TVF_PSEUDO_COLUMNS]
+[allow_internal_error_todo_bug=b/584541414 - Pseudo-columns of anonymous scans in passthrough TVFs]
+TABLE '/*.tfrecords'
+|> CALL PassthroughTVF()
+|> SELECT _FILE_NAME
+--
+ERROR: generic::internal: Resolved AST validation failed: Column visibility check failed: ProjectScan.column_list references column all_extra._FILE_NAME#2 which is not in its column_list_scope []. See ColumnVisibilityChecker::CheckRoot.
+QueryStmt
++-output_column_list=
+| +-all_extra._FILE_NAME#2 AS _FILE_NAME [STRING]
++-query=
+  +-ProjectScan (validation failed here)
+    +-column_list=[all_extra._FILE_NAME#2]
+    +-input_scan=
+      +-TVFScan
+        +-tvf=PassthroughTVF
+        +-signature=(TABLE<PROTO<googlesql_test.TestExtraPB>>) -> TABLE<PROTO<googlesql_test.TestExtraPB>>
+        +-argument_list=
+        | +-FunctionArgument
+        |   +-scan=
+        |   | +-TableScan(column_list=all_extra.[value#1, _FILE_NAME#2], node_source="table_clause", table=all_extra, column_index_list=[0, 1], name_string="/*.tfrecords")
+        |   +-argument_column_list=[all_extra.value#1]
+        +-function_call_signature=(ANY TABLE) -> ANY TABLE
+==
+
+# With TVF_PSEUDO_COLUMNS, the passthrough TVF passes the pseudo-column of
+# TABLE 'path' through. SQLBuilder doesn't support pseudo-columns on TVF table
+# arguments (b/469804970).
+[language_features=MAXIMUM,+STRING_LITERAL_TABLE_REFERENCES,+TVF_PSEUDO_COLUMNS]
+[no_run_sqlbuilder]
+TABLE '/*.tfrecords'
+|> CALL PassthroughTVF()
+|> SELECT _FILE_NAME
+--
+QueryStmt
++-output_column_list=
+| +-PassthroughTVF._FILE_NAME#4 AS _FILE_NAME [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[PassthroughTVF._FILE_NAME#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[PassthroughTVF._FILE_NAME#4]
+        +-tvf=PassthroughTVF
+        +-signature=(TABLE<PROTO<googlesql_test.TestExtraPB>, _FILE_NAME STRING>) -> TABLE<PROTO<googlesql_test.TestExtraPB>, _FILE_NAME STRING>
+        +-argument_list=
+        | +-FunctionArgument
+        |   +-scan=
+        |   | +-TableScan(column_list=all_extra.[value#1, _FILE_NAME#2], node_source="table_clause", table=all_extra, column_index_list=[0, 1], name_string="/*.tfrecords")
+        |   +-argument_column_list=all_extra.[value#1, _FILE_NAME#2]
+        +-column_index_list=[1]
+        +-function_call_signature=(ANY TABLE) -> ANY TABLE
+==
+
+# `|> AS` on TABLE 'path', like on an anonymous FROM 'path' above. For the
+# value table '/*.tfrecords', the pseudo-column is lost. Since TABLE 'path' is
+# always anonymous, this applies to every value table read with TABLE 'path',
+# even one whose literal has an implicit alias.
+# TODO: b/584541414 - UpdateNameListForTableAlias rebuilds an anonymous value
+# table from its value column only, dropping its pseudo-columns.
+TABLE {{'sales.csv,returns.csv'|'/*.tfrecords'}}
+|> AS t
+|> SELECT {{_FILE_NAME|t._FILE_NAME}}
+--
+ALTERNATION GROUPS:
+    'sales.csv,returns.csv',_FILE_NAME
+    'sales.csv,returns.csv',t._FILE_NAME
+--
+QueryStmt
++-output_column_list=
+| +-sales_and_returns._FILE_NAME#3 AS _FILE_NAME [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[sales_and_returns._FILE_NAME#3]
+    +-input_scan=
+      +-TableScan(column_list=[sales_and_returns._FILE_NAME#3], node_source="table_clause", table=sales_and_returns, column_index_list=[2], name_string="sales.csv,returns.csv")
+--
+ALTERNATION GROUP: '/*.tfrecords',_FILE_NAME
+--
+ERROR: Unrecognized name: _FILE_NAME [at 3:11]
+|> SELECT _FILE_NAME
+          ^
+--
+ALTERNATION GROUP: '/*.tfrecords',t._FILE_NAME
+--
+ERROR: Protocol buffer googlesql_test.TestExtraPB does not have a field called _FILE_NAME [at 3:13]
+|> SELECT t._FILE_NAME
+            ^
+==
+
+# A value table as a TVF argument and in set operations.
+[show_sqlbuilder_output]
+SELECT *
+FROM tvf_one_relation_arg_output_schema_is_input_schema(
+  TABLE 'extra.tfrecords')
+--
+QueryStmt
++-output_column_list=
+| +-$query.int32_val1#3 AS int32_val1 [INT32]
+| +-$query.int32_val2#4 AS int32_val2 [INT32]
+| +-$query.str_value#5 AS str_value [ARRAY<STRING>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[int32_val1#3, int32_val2#4, str_value#5]
+    +-expr_list=
+    | +-int32_val1#3 :=
+    | | +-GetProtoField
+    | |   +-type=INT32
+    | |   +-expr=
+    | |   | +-ColumnRef(type=PROTO<googlesql_test.TestExtraPB>, column=tvf_one_relation_arg_output_schema_is_input_schema.$col0#2)
+    | |   +-field_descriptor=int32_val1
+    | |   +-default_value=0
+    | +-int32_val2#4 :=
+    | | +-GetProtoField
+    | |   +-type=INT32
+    | |   +-expr=
+    | |   | +-ColumnRef(type=PROTO<googlesql_test.TestExtraPB>, column=tvf_one_relation_arg_output_schema_is_input_schema.$col0#2)
+    | |   +-field_descriptor=int32_val2
+    | |   +-default_value=0
+    | +-str_value#5 :=
+    |   +-GetProtoField
+    |     +-type=ARRAY<STRING>
+    |     +-expr=
+    |     | +-ColumnRef(type=PROTO<googlesql_test.TestExtraPB>, column=tvf_one_relation_arg_output_schema_is_input_schema.$col0#2)
+    |     +-field_descriptor=str_value
+    |     +-default_value=[]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_one_relation_arg_output_schema_is_input_schema.$col0#2]
+        +-tvf=tvf_one_relation_arg_output_schema_is_input_schema
+        +-signature=(TABLE<PROTO<googlesql_test.TestExtraPB>>) -> TABLE<PROTO<googlesql_test.TestExtraPB>>
+        +-argument_list=
+        | +-FunctionArgument
+        |   +-scan=
+        |   | +-TableScan(column_list=[extra.value#1], node_source="table_clause", table=extra, column_index_list=[0], name_string="extra.tfrecords")
+        |   +-argument_column_list=[extra.value#1]
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE) -> ANY TABLE
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  tvfscan_4.int32_val1 AS int32_val1,
+  tvfscan_4.int32_val2 AS int32_val2,
+  tvfscan_4.str_value AS str_value
+FROM
+  TVF_ONE_RELATION_ARG_OUTPUT_SCHEMA_IS_INPUT_SCHEMA((
+    SELECT AS VALUE
+      a_2 AS a_2
+    FROM
+      (
+        SELECT
+          a_1 AS a_2
+        FROM
+          "extra.tfrecords" AS a_1
+      ) AS tablescan_3
+  )) AS tvfscan_4;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+FROM
+  "extra.tfrecords" AS a_1
+|> SELECT
+     a_1 AS a_2
+|> AS tablescan_3
+|> SELECT AS VALUE
+     a_2 AS a_2
+|> CALL TVF_ONE_RELATION_ARG_OUTPUT_SCHEMA_IS_INPUT_SCHEMA() AS tvfscan_4
+|> SELECT
+     tvfscan_4.int32_val1 AS int32_val1,
+     tvfscan_4.int32_val2 AS int32_val2,
+     tvfscan_4.str_value AS str_value;
+==
+
+[show_sqlbuilder_output]
+TABLE 'extra.tfrecords' UNION ALL TABLE 'extra.tfrecords'
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.$subquery1#3 AS `$subquery1` [PROTO<googlesql_test.TestExtraPB>]
++-is_value_table=TRUE
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.$subquery1#3]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-TableScan(column_list=[extra.value#1], node_source="table_clause", table=extra, column_index_list=[0], name_string="extra.tfrecords")
+      | +-output_column_list=[extra.value#1]
+      +-SetOperationItem
+        +-scan=
+        | +-TableScan(column_list=[extra.value#2], node_source="table_clause", table=extra, column_index_list=[0], name_string="extra.tfrecords")
+        +-output_column_list=[extra.value#2]
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+(
+SELECT AS VALUE
+  a_1 AS a_2
+FROM
+  "extra.tfrecords" AS a_1
+) UNION ALL(
+SELECT AS VALUE
+  a_1 AS a_3
+FROM
+  "extra.tfrecords" AS a_1
+);
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+(
+FROM
+  "extra.tfrecords" AS a_1
+|> SELECT AS VALUE
+     a_1 AS a_2
+) UNION ALL(
+FROM
+  "extra.tfrecords" AS a_1
+|> SELECT AS VALUE
+     a_1 AS a_3
+);
+==
+
+[show_sqlbuilder_output]
+TABLE 'extra.tfrecords'
+|> UNION ALL TABLE 'extra.tfrecords'
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.$subquery1#3 AS `$subquery1` [PROTO<googlesql_test.TestExtraPB>]
++-is_value_table=TRUE
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.$subquery1#3]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-TableScan(column_list=[extra.value#1], node_source="table_clause", table=extra, column_index_list=[0], name_string="extra.tfrecords")
+      | +-output_column_list=[extra.value#1]
+      +-SetOperationItem
+        +-scan=
+        | +-TableScan(column_list=[extra.value#2], node_source="table_clause", table=extra, column_index_list=[0], name_string="extra.tfrecords")
+        +-output_column_list=[extra.value#2]
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+(
+SELECT AS VALUE
+  a_1 AS a_2
+FROM
+  "extra.tfrecords" AS a_1
+) UNION ALL(
+SELECT AS VALUE
+  a_1 AS a_3
+FROM
+  "extra.tfrecords" AS a_1
+);
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+(
+FROM
+  "extra.tfrecords" AS a_1
+|> SELECT AS VALUE
+     a_1 AS a_2
+) UNION ALL(
+FROM
+  "extra.tfrecords" AS a_1
+|> SELECT AS VALUE
+     a_1 AS a_3
+);
+==
+
+# A TABLE clause as the INSERT source.
+[show_extracted_table_names]
+INSERT INTO KeyValue TABLE 'users.csv'
+--
+Extracted table names:
+KeyValue
+'users.csv'
+
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
++-insert_column_list=KeyValue.[Key#1, Value#2]
++-query=
+| +-TableScan(column_list=users.[user_id#3, name#4], node_source="table_clause", table=users, column_index_list=[0, 1], name_string="users.csv")
++-query_output_column_list=users.[user_id#3, name#4]
++-column_access_list=WRITE,WRITE
+==
+
+# In INSERT ... VALUES, a doubly parenthesized TABLE 'path' is a scalar
+# subquery.
+INSERT INTO KeyValue (Key) VALUES ((TABLE 'KeyValue.csv'))
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
++-insert_column_list=[KeyValue.Key#1]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|       +-value=
+|         +-SubqueryExpr
+|           +-type=INT64
+|           +-subquery_type=SCALAR
+|           +-subquery=
+|             +-TableScan(column_list=[KeyValue.file_key#3], node_source="table_clause", table=KeyValue, column_index_list=[0], name_string="KeyValue.csv")
++-column_access_list=WRITE
+==
+
+# A parenthesized TABLE 'path' is a table subquery.
+SELECT t.user_id FROM (TABLE 'users.csv') AS t
+--
+QueryStmt
++-output_column_list=
+| +-users.user_id#1 AS user_id [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[users.user_id#1]
+    +-input_scan=
+      +-TableScan(column_list=[users.user_id#1], node_source="table_clause", table=users, column_index_list=[0], name_string="users.csv")
+==
+
+# A parenthesized TABLE 'path' is an expression subquery.
+SELECT EXISTS(TABLE 'users.csv')
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [BOOL]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#3]
+    +-expr_list=
+    | +-$col1#3 :=
+    |   +-SubqueryExpr
+    |     +-type=BOOL
+    |     +-subquery_type=EXISTS
+    |     +-subquery=
+    |       +-TableScan(node_source="table_clause", table=users, name_string="users.csv")
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# TABLE 'path' is a set operation input.
+TABLE 'users.csv' UNION ALL TABLE 'users.csv'
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.user_id#5 AS user_id [INT64]
+| +-$union_all.name#6 AS name [STRING]
++-query=
+  +-SetOperationScan
+    +-column_list=$union_all.[user_id#5, name#6]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-TableScan(column_list=users.[user_id#1, name#2], node_source="table_clause", table=users, column_index_list=[0, 1], name_string="users.csv")
+      | +-output_column_list=users.[user_id#1, name#2]
+      +-SetOperationItem
+        +-scan=
+        | +-TableScan(column_list=users.[user_id#3, name#4], node_source="table_clause", table=users, column_index_list=[0, 1], name_string="users.csv")
+        +-output_column_list=users.[user_id#3, name#4]
+==
+
+# A WITH entry named like the literal's value doesn't shadow TABLE 'path'.
+[show_extracted_table_names]
+WITH `users.csv` AS (SELECT 1 AS x)
+TABLE 'users.csv'
+--
+Extracted table names:
+'users.csv'
+
+QueryStmt
++-output_column_list=
+| +-users.user_id#2 AS user_id [INT64]
+| +-users.name#3 AS name [STRING]
++-query=
+  +-WithScan
+    +-column_list=users.[user_id#2, name#3]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="users.csv"
+    |   +-with_subquery=
+    |     +-ProjectScan
+    |       +-column_list=[users.csv.x#1]
+    |       +-expr_list=
+    |       | +-x#1 := Literal(type=INT64, value=1)
+    |       +-input_scan=
+    |         +-SingleRowScan
+    +-query=
+      +-TableScan(column_list=users.[user_id#2, name#3], node_source="table_clause", table=users, column_index_list=[0, 1], name_string="users.csv")
+==
+
+# TABLE 'path' never resolves to a TVF table argument, even when no catalog
+# table matches.
+[show_extracted_table_names]
+CREATE TEMP TABLE FUNCTION f(t TABLE<x INT64>) AS TABLE 't'
+--
+Extracted table names:
+'t'
+
+ERROR: Cannot resolve string literal 't' as a table [at 1:57]
+CREATE TEMP TABLE FUNCTION f(t TABLE<x INT64>) AS TABLE 't'
+                                                        ^
+==
+
+# A TVF table argument named like the literal's value doesn't shadow
+# TABLE 'path'.
+[show_extracted_table_names]
+CREATE TEMP TABLE FUNCTION f(`users.csv` TABLE<x INT64>) AS TABLE 'users.csv'
+--
+Extracted table names:
+'users.csv'
+
+CreateTableFunctionStmt
++-name_path=f
++-create_scope=CREATE_TEMP
++-argument_name_list=[`users.csv`]
++-signature=(TABLE<x INT64> users.csv) -> TABLE<user_id INT64, name STRING>
++-language="SQL"
++-code="TABLE 'users.csv'"
++-query=
+| +-TableScan(column_list=users.[user_id#1, name#2], node_source="table_clause", table=users, column_index_list=[0, 1], name_string="users.csv")
++-output_column_list=
+  +-users.user_id#1 AS user_id [INT64]
+  +-users.name#2 AS name [STRING]
+==
+
+# A top-level TABLE statement takes no PARTITION BY.
+[language_features=MAXIMUM,+STRING_LITERAL_TABLE_REFERENCES,+TABLE_ARGUMENT_PARTITION_AND_ORDER]
+TABLE ('users.csv' PARTITION BY user_id)
+--
+ERROR: Parenthesized TABLE clauses are only supported as TVF arguments [at 1:1]
+TABLE ('users.csv' PARTITION BY user_id)
+^
+==
+
+# TVF relation arguments, positional and named.
+SELECT *
+FROM tvf_one_relation_arg_output_schema_is_input_schema(TABLE 'users.csv')
+--
+QueryStmt
++-output_column_list=
+| +-tvf_one_relation_arg_output_schema_is_input_schema.user_id#3 AS user_id [INT64]
+| +-tvf_one_relation_arg_output_schema_is_input_schema.name#4 AS name [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_one_relation_arg_output_schema_is_input_schema.[user_id#3, name#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_one_relation_arg_output_schema_is_input_schema.[user_id#3, name#4]
+        +-tvf=tvf_one_relation_arg_output_schema_is_input_schema
+        +-signature=(TABLE<user_id INT64, name STRING>) -> TABLE<user_id INT64, name STRING>
+        +-argument_list=
+        | +-FunctionArgument
+        |   +-scan=
+        |   | +-TableScan(column_list=users.[user_id#1, name#2], node_source="table_clause", table=users, column_index_list=[0, 1], name_string="users.csv")
+        |   +-argument_column_list=users.[user_id#1, name#2]
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE) -> ANY TABLE
+==
+
+# Without TABLE_ARGUMENT_PARTITION_AND_ORDER or TOP_LEVEL_TABLE_STATEMENTS, a
+# named argument TABLE 'path' is still resolved as a TABLE clause.
+[language_features=MAXIMUM,+STRING_LITERAL_TABLE_REFERENCES,+NAMED_ARGUMENTS{{,-TOP_LEVEL_TABLE_STATEMENTS|}},-TABLE_ARGUMENT_PARTITION_AND_ORDER]
+SELECT *
+FROM tvf_named_optional_any_relation_arg(any_relation_arg => TABLE 'users.csv')
+--
+QueryStmt
++-output_column_list=
+| +-tvf_named_optional_any_relation_arg.column_bool#3 AS column_bool [BOOL]
+| +-tvf_named_optional_any_relation_arg.column_bytes#4 AS column_bytes [BYTES]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_named_optional_any_relation_arg.[column_bool#3, column_bytes#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_named_optional_any_relation_arg.[column_bool#3, column_bytes#4]
+        +-tvf=tvf_named_optional_any_relation_arg
+        +-signature=(TABLE<user_id INT64, name STRING>) -> TABLE<column_bool BOOL, column_bytes BYTES>
+        +-argument_list=
+        | +-FunctionArgument
+        |   +-scan=
+        |   | +-TableScan(column_list=users.[user_id#1, name#2], node_source="table_clause", table=users, column_index_list=[0, 1], name_string="users.csv")
+        |   +-argument_column_list=users.[user_id#1, name#2]
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(optional(1) ANY TABLE any_relation_arg) -> TABLE<column_bool BOOL, column_bytes BYTES>
+==
+
+# A parenthesized TABLE clause argument with PARTITION BY and ORDER BY.
+SELECT *
+FROM tvf_one_relation_arg_order_by(
+  TABLE ('users.csv' PARTITION BY user_id ORDER BY name))
+--
+ERROR: Parenthesized TABLE clause is not supported [at 3:3]
+  TABLE ('users.csv' PARTITION BY user_id ORDER BY name))
+  ^
+==
+
+[show_sqlbuilder_output]
+[language_features=MAXIMUM,+STRING_LITERAL_TABLE_REFERENCES,+TABLE_ARGUMENT_PARTITION_AND_ORDER]
+SELECT *
+FROM tvf_one_relation_arg_order_by(
+  {{|foobar => }}TABLE ('users.csv' PARTITION BY user_id ORDER BY name))
+--
+QueryStmt
++-output_column_list=
+| +-tvf_one_relation_arg_order_by.user_id#3 AS user_id [INT64]
+| +-tvf_one_relation_arg_order_by.name#4 AS name [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_one_relation_arg_order_by.[user_id#3, name#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_one_relation_arg_order_by.[user_id#3, name#4]
+        +-tvf=tvf_one_relation_arg_order_by
+        +-signature=(TABLE<user_id INT64, name STRING>) -> TABLE<user_id INT64, name STRING>
+        +-argument_list=
+        | +-FunctionArgument
+        |   +-scan=
+        |   | +-TableScan(column_list=users.[user_id#1, name#2], node_source="table_clause", table=users, column_index_list=[0, 1], name_string="users.csv")
+        |   +-argument_column_list=users.[user_id#1, name#2]
+        |   +-partition_by_list=
+        |   | +-ColumnRef(type=INT64, column=users.user_id#1)
+        |   +-order_by_list=
+        |     +-OrderByItem
+        |       +-column_ref=
+        |         +-ColumnRef(type=STRING, column=users.name#2)
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE foobar) -> ANY TABLE
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  tvfscan_5.user_id AS user_id,
+  tvfscan_5.name AS name
+FROM
+  TVF_ONE_RELATION_ARG_ORDER_BY (TABLE((
+  SELECT
+    a_2 AS user_id,
+    a_3 AS name
+  FROM
+    (
+      SELECT
+        a_1.user_id AS a_2,
+        a_1.name AS a_3
+      FROM
+        "users.csv" AS a_1
+    ) AS tablescan_4
+  ) PARTITION BY user_id
+  ORDER BY name)) AS tvfscan_5;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+FROM
+  "users.csv" AS a_1
+|> SELECT
+     a_1.user_id AS a_2,
+     a_1.name AS a_3
+|> AS tablescan_4
+|> SELECT
+     a_2 AS user_id,
+     a_3 AS name
+|> CALL TVF_ONE_RELATION_ARG_ORDER_BY () AS tvfscan_5 PARTITION BY user_id
+   ORDER BY name
+|> SELECT
+     tvfscan_5.user_id AS user_id,
+     tvfscan_5.name AS name;
+==
+
+# PARTITION BY and ORDER BY on a value table argument. SQLBuilder doesn't
+# support PARTITION BY and ORDER BY on value table arguments yet, as for catalog
+# value tables.
+[no_run_sqlbuilder]
+[language_features=MAXIMUM,+STRING_LITERAL_TABLE_REFERENCES,+TABLE_ARGUMENT_PARTITION_AND_ORDER]
+SELECT *
+FROM tvf_one_relation_arg_order_by(
+  TABLE ('extra.tfrecords' PARTITION BY int32_val1 ORDER BY int32_val2))
+--
+QueryStmt
++-output_column_list=
+| +-$query.int32_val1#5 AS int32_val1 [INT32]
+| +-$query.int32_val2#6 AS int32_val2 [INT32]
+| +-$query.str_value#7 AS str_value [ARRAY<STRING>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[int32_val1#5, int32_val2#6, str_value#7]
+    +-expr_list=
+    | +-int32_val1#5 :=
+    | | +-GetProtoField
+    | |   +-type=INT32
+    | |   +-expr=
+    | |   | +-ColumnRef(type=PROTO<googlesql_test.TestExtraPB>, column=tvf_one_relation_arg_order_by.$col0#4)
+    | |   +-field_descriptor=int32_val1
+    | |   +-default_value=0
+    | +-int32_val2#6 :=
+    | | +-GetProtoField
+    | |   +-type=INT32
+    | |   +-expr=
+    | |   | +-ColumnRef(type=PROTO<googlesql_test.TestExtraPB>, column=tvf_one_relation_arg_order_by.$col0#4)
+    | |   +-field_descriptor=int32_val2
+    | |   +-default_value=0
+    | +-str_value#7 :=
+    |   +-GetProtoField
+    |     +-type=ARRAY<STRING>
+    |     +-expr=
+    |     | +-ColumnRef(type=PROTO<googlesql_test.TestExtraPB>, column=tvf_one_relation_arg_order_by.$col0#4)
+    |     +-field_descriptor=str_value
+    |     +-default_value=[]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_one_relation_arg_order_by.$col0#4]
+        +-tvf=tvf_one_relation_arg_order_by
+        +-signature=(TABLE<PROTO<googlesql_test.TestExtraPB>>) -> TABLE<PROTO<googlesql_test.TestExtraPB>>
+        +-argument_list=
+        | +-FunctionArgument
+        |   +-scan=
+        |   | +-ProjectScan
+        |   |   +-column_list=[extra.value#1, $partitionby.$partitionbycol1#2, $orderby.$orderbycol1#3]
+        |   |   +-expr_list=
+        |   |   | +-$partitionbycol1#2 :=
+        |   |   | | +-GetProtoField
+        |   |   | |   +-type=INT32
+        |   |   | |   +-expr=
+        |   |   | |   | +-ColumnRef(type=PROTO<googlesql_test.TestExtraPB>, column=extra.value#1)
+        |   |   | |   +-field_descriptor=int32_val1
+        |   |   | |   +-default_value=0
+        |   |   | +-$orderbycol1#3 :=
+        |   |   |   +-GetProtoField
+        |   |   |     +-type=INT32
+        |   |   |     +-expr=
+        |   |   |     | +-ColumnRef(type=PROTO<googlesql_test.TestExtraPB>, column=extra.value#1)
+        |   |   |     +-field_descriptor=int32_val2
+        |   |   |     +-default_value=0
+        |   |   +-input_scan=
+        |   |     +-TableScan(column_list=[extra.value#1], node_source="table_clause", table=extra, column_index_list=[0], name_string="extra.tfrecords")
+        |   +-argument_column_list=[extra.value#1]
+        |   +-partition_by_list=
+        |   | +-ColumnRef(type=INT32, column=$partitionby.$partitionbycol1#2)
+        |   +-order_by_list=
+        |     +-OrderByItem
+        |       +-column_ref=
+        |         +-ColumnRef(type=INT32, column=$orderby.$orderbycol1#3)
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE foobar) -> ANY TABLE
+==
+
+# Without a range variable, PARTITION BY can't qualify columns with the
+# literal's implicit alias.
+[language_features=MAXIMUM,+STRING_LITERAL_TABLE_REFERENCES,+TABLE_ARGUMENT_PARTITION_AND_ORDER]
+SELECT *
+FROM tvf_one_relation_arg_output_schema_is_input_schema(
+  TABLE ('users.csv' PARTITION BY users.user_id))
+--
+ERROR: Unrecognized name: users; Did you mean user_id? [at 3:35]
+  TABLE ('users.csv' PARTITION BY users.user_id))
+                                  ^
+==
+
+# A pipe set operation, and ExtractTableNames for TABLE clauses.
+[show_extracted_table_names]
+FROM KeyValue
+|> UNION ALL TABLE 'users.csv'
+--
+Extracted table names:
+KeyValue
+'users.csv'
+
+QueryStmt
++-output_column_list=
+| +-$union_all.Key#5 AS Key [INT64]
+| +-$union_all.Value#6 AS Value [STRING]
++-query=
+  +-SetOperationScan
+    +-column_list=$union_all.[Key#5, Value#6]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+      | +-output_column_list=KeyValue.[Key#1, Value#2]
+      +-SetOperationItem
+        +-scan=
+        | +-TableScan(column_list=users.[user_id#3, name#4], node_source="table_clause", table=users, column_index_list=[0, 1], name_string="users.csv")
+        +-output_column_list=users.[user_id#3, name#4]
+==
+
+[show_extracted_table_names]
+TABLE 'users.csv'
+|> UNION ALL (
+     SELECT user_id, service
+     FROM tvf_one_relation_arg_output_schema_is_input_schema(
+       TABLE '/cns/cell/logs/events@100.tfrecords'))
+--
+Extracted table names:
+'/cns/cell/logs/events@100.tfrecords'
+'users.csv'
+
+QueryStmt
++-output_column_list=
+| +-$union_all.user_id#9 AS user_id [INT64]
+| +-$union_all.name#10 AS name [STRING]
++-query=
+  +-SetOperationScan
+    +-column_list=$union_all.[user_id#9, name#10]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-TableScan(column_list=users.[user_id#1, name#2], node_source="table_clause", table=users, column_index_list=[0, 1], name_string="users.csv")
+      | +-output_column_list=users.[user_id#1, name#2]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=tvf_one_relation_arg_output_schema_is_input_schema.[user_id#6, service#7]
+        |   +-input_scan=
+        |     +-TVFScan
+        |       +-column_list=tvf_one_relation_arg_output_schema_is_input_schema.[user_id#6, service#7]
+        |       +-tvf=tvf_one_relation_arg_output_schema_is_input_schema
+        |       +-signature=(TABLE<user_id INT64, service STRING, latency_ms INT64>) -> TABLE<user_id INT64, service STRING, latency_ms INT64>
+        |       +-argument_list=
+        |       | +-FunctionArgument
+        |       |   +-scan=
+        |       |   | +-TableScan(column_list=events.[user_id#3, service#4, latency_ms#5], node_source="table_clause", table=events, column_index_list=[0, 1, 2], name_string="/cns/cell/logs/events@100.tfrecords")
+        |       |   +-argument_column_list=events.[user_id#3, service#4, latency_ms#5]
+        |       +-column_index_list=[0, 1]
+        |       +-function_call_signature=(ANY TABLE) -> ANY TABLE
+        +-output_column_list=tvf_one_relation_arg_output_schema_is_input_schema.[user_id#6, service#7]

@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -25,6 +26,7 @@
 
 #include "googlesql/common/options_utils.h"
 #include "googlesql/public/options.pb.h"
+#include "googlesql/public/prepared_expression_constant_evaluator.h"
 #include "googlesql/resolved_ast/sql_builder.h"
 #include "googlesql/tools/execute_query/execute_query_tool.h"
 #include "googlesql/tools/execute_query/execute_query_web_writer.h"
@@ -303,6 +305,9 @@ absl::Status ExecuteQueryWebHandler::ExecuteQueryImpl(
         ->SetEnabledLanguageFeatures({language_features->options.begin(),
                                       language_features->options.end()});
 
+    config.set_constant_evaluator(
+        std::make_unique<PreparedExpressionConstantEvaluator>(
+            config.evaluator_options(), config.analyzer_options().language()));
     config.SetBuiltinsCatalogFromLanguageOptions(
         config.analyzer_options().language());
   }

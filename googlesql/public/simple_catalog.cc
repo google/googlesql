@@ -17,6 +17,7 @@
 #include "googlesql/public/simple_catalog.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -1065,7 +1066,7 @@ absl::StatusOr<SimpleCatalog*> SimpleCatalog::GetOrCreateCatalogForBuiltin(
   }
   GOOGLESQL_RET_CHECK_EQ(path.size(), 2);
 
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
 
   // For a function like AI.IF(...), `space` is "AI".
   const std::string& space = path.front();
@@ -2121,6 +2122,10 @@ SimpleTable::SimpleTable(absl::string_view name, const int64_t id)
 
 absl::Status SimpleTable::SetAnonymizationInfo(
     const std::string& userid_column_name) {
+  // TODO: Support once AnonymizationInfo::Create works with Tables
+  // that have non-default ColumnListMode.
+  GOOGLESQL_RET_CHECK(HasColumnList()) << "SimpleTable with non-default ColumnListMode "
+                                "doesn't support SetAnonymizationInfo";
   GOOGLESQL_ASSIGN_OR_RETURN(
       anonymization_info_,
       AnonymizationInfo::Create(this, absl::MakeSpan(&userid_column_name, 1)));
@@ -2129,6 +2134,10 @@ absl::Status SimpleTable::SetAnonymizationInfo(
 
 absl::Status SimpleTable::SetAnonymizationInfo(
     absl::Span<const std::string> userid_column_name_path) {
+  // TODO: Support once AnonymizationInfo::Create works with Tables
+  // that have non-default ColumnListMode.
+  GOOGLESQL_RET_CHECK(HasColumnList()) << "SimpleTable with non-default ColumnListMode "
+                                "doesn't support SetAnonymizationInfo";
   GOOGLESQL_ASSIGN_OR_RETURN(anonymization_info_,
                    AnonymizationInfo::Create(this, userid_column_name_path));
   return absl::OkStatus();
@@ -2136,16 +2145,60 @@ absl::Status SimpleTable::SetAnonymizationInfo(
 
 absl::Status SimpleTable::SetAnonymizationInfo(
     std::unique_ptr<AnonymizationInfo> anonymization_info) {
+  // TODO: Support once AnonymizationInfo::Create works with Tables
+  // that have non-default ColumnListMode. This signature could be unblocked
+  // since it doesn't call `AnonymizationInfo::Create` itself, but blocking for
+  // consistency.
+  GOOGLESQL_RET_CHECK(HasColumnList()) << "SimpleTable with non-default ColumnListMode "
+                                "doesn't support SetAnonymizationInfo";
   anonymization_info_.reset();
   anonymization_info_ = std::move(anonymization_info);
   return absl::OkStatus();
 }
 
 const Column* SimpleTable::FindColumnByName(const std::string& name) const {
+  if (!HasColumnList()) {
+    return nullptr;
+  }
+  return FindColumnByNameInternal(name);
+}
+
+const Column* SimpleTable::FindColumnByNameInternal(
+    absl::string_view name) const {
   if (name.empty()) {
     return nullptr;
   }
   return googlesql_base::FindPtrOrNull(columns_map_, absl::AsciiStrToLower(name));
+}
+
+absl::StatusOr<std::vector<const Column*>> SimpleTable::ListLazyColumns(
+    LazyColumnsTableScanContext* context,
+    const Catalog::FindOptions& options) const {
+  if (HasColumnList()) {
+    // Use the default implementation from the base class.
+    return Table::ListLazyColumns(context, options);
+  }
+  if (!SupportsListLazyColumns()) {
+    // Return the default error from the superclass.
+    return Table::ListLazyColumns(context, options);
+  }
+  return columns_;
+}
+
+absl::StatusOr<Table::FindLazyColumnsResult> SimpleTable::FindLazyColumns(
+    const absl::Span<const std::string>& column_names,
+    LazyColumnsTableScanContext* context,
+    const Catalog::FindOptions& options) const {
+  if (HasColumnList()) {
+    // Use the default implementation from the base class.
+    return Table::FindLazyColumns(column_names, context, options);
+  }
+  Table::FindLazyColumnsResult result;
+  result.reserve(column_names.size());
+  for (const std::string& column_name : column_names) {
+    result.push_back(FindColumnByNameInternal(column_name));
+  }
+  return result;
 }
 
 absl::Status SimpleTable::AddColumn(const Column* column, bool is_owned) {
@@ -2167,7 +2220,7 @@ absl::Status SimpleTable::AddColumn(std::unique_ptr<const Column> column) {
 
 absl::Status SimpleTable::SetPrimaryKey(std::vector<int> primary_key) {
   for (int column_index : primary_key) {
-    if (column_index < 0 || column_index >= NumColumns()) {
+    if (column_index < 0 || column_index >= columns_.size()) {
       return ::googlesql_base::InvalidArgumentErrorBuilder()
              << "Invalid column index " << column_index << "in primary key";
     }
@@ -2182,7 +2235,7 @@ absl::Status SimpleTable::SetRowIdentityColumns(std::vector<int> row_identity) {
            << "Row identity must not be empty";
   }
   for (int column_index : row_identity) {
-    if (column_index < 0 || column_index >= NumColumns()) {
+    if (column_index < 0 || column_index >= columns_.size()) {
       return ::googlesql_base::InvalidArgumentErrorBuilder()
              << "Invalid column index " << column_index << "in row identity";
     }
@@ -2219,11 +2272,11 @@ absl::Status SimpleTable::InsertColumnToColumnMap(const Column* column) {
 
 void SimpleTable::SetContents(absl::Span<const std::vector<Value>> rows) {
   column_major_contents_.clear();
-  column_major_contents_.resize(NumColumns());
-  for (int i = 0; i < NumColumns(); ++i) {
+  column_major_contents_.resize(columns_.size());
+  for (size_t i = 0; i < columns_.size(); ++i) {
     auto column_values = std::make_shared<std::vector<Value>>();
     column_values->reserve(rows.size());
-    for (int j = 0; j < rows.size(); ++j) {
+    for (size_t j = 0; j < rows.size(); ++j) {
       column_values->push_back(rows[j][i]);
     }
     column_major_contents_[i] = column_values;
@@ -2233,11 +2286,13 @@ void SimpleTable::SetContents(absl::Span<const std::vector<Value>> rows) {
   auto factory = [this](absl::Span<const int> column_idxs)
       -> absl::StatusOr<std::unique_ptr<EvaluatorTableIterator>> {
     std::vector<const Column*> columns;
+    columns.reserve(column_idxs.size());
     std::vector<std::shared_ptr<const std::vector<Value>>> column_values;
     column_values.reserve(column_idxs.size());
     for (const int column_idx : column_idxs) {
-      GOOGLESQL_RET_CHECK_LT(column_idx, NumColumns());
-      columns.push_back(GetColumn(column_idx));
+      GOOGLESQL_RET_CHECK_GE(column_idx, 0);
+      GOOGLESQL_RET_CHECK_LT(column_idx, columns_.size());
+      columns.push_back(columns_[column_idx]);
       GOOGLESQL_RET_CHECK_LT(column_idx, column_major_contents_.size());
       column_values.push_back(column_major_contents_[column_idx]);
     }
@@ -2255,11 +2310,51 @@ void SimpleTable::SetContents(absl::Span<const std::vector<Value>> rows) {
 absl::StatusOr<std::unique_ptr<EvaluatorTableIterator>>
 SimpleTable::CreateEvaluatorTableIterator(
     absl::Span<const int> column_idxs) const {
+  GOOGLESQL_RET_CHECK(HasColumnList())
+      << "SimpleTable with non-default ColumnListMode does not support "
+         "CreateEvaluatorTableIterator";
   if (evaluator_table_iterator_factory_ == nullptr) {
     // Returns an error.
     return Table::CreateEvaluatorTableIterator(column_idxs);
   }
   return (*evaluator_table_iterator_factory_)(column_idxs);
+}
+
+absl::StatusOr<std::unique_ptr<EvaluatorTableIterator>>
+SimpleTable::CreateEvaluatorTableIteratorFromColumns(
+    absl::Span<const Column* const> column_list) const {
+  if (HasColumnList()) {
+    // Use the default implementation from the base class.
+    return Table::CreateEvaluatorTableIteratorFromColumns(column_list);
+  }
+  if (evaluator_table_iterator_factory_ == nullptr) {
+    // Return the error from the base class.
+    return Table::CreateEvaluatorTableIterator({});
+  }
+
+  // SimpleTable implementation for non-default ColumnListMode still has a full
+  // list of columns, so just behave the same as the default implementation of
+  // `Table::CreateEvaluatorTableIteratorFromColumns`, but using SimpleTable's
+  // implementation details instead of public Table APIs.
+
+  // Build a map from Column to its idx.
+  absl::flat_hash_map<const Column*, int> column_to_idx_map;
+  column_to_idx_map.reserve(columns_.size());
+  for (size_t idx = 0; idx < columns_.size(); ++idx) {
+    column_to_idx_map[columns_[idx]] = static_cast<int>(idx);
+  }
+
+  // Build the list of indexes for the requested Columns.
+  std::vector<int> column_idx_list;
+  column_idx_list.reserve(column_list.size());
+  for (const Column* column : column_list) {
+    GOOGLESQL_RET_CHECK_NE(column, nullptr);
+    const int* idx = googlesql_base::FindOrNull(column_to_idx_map, column);
+    GOOGLESQL_RET_CHECK(idx != nullptr) << "Column " << column->FullName()
+                              << " not found in table " << FullName();
+    column_idx_list.push_back(*idx);
+  }
+  return (*evaluator_table_iterator_factory_)(column_idx_list);
 }
 
 absl::Status SimpleTable::Serialize(
@@ -2303,6 +2398,20 @@ absl::Status SimpleTable::Serialize(
   }
   if (!full_name_.empty()) {
     proto->set_full_name(full_name_);
+  }
+  switch (column_list_mode_) {
+    case ColumnListMode::DEFAULT:
+      // Don't explicitly set the field in the proto, as some tests depend on
+      // exact textproto representation. Can be populated unconditionally if a
+      // future cleanup fixes those tests.
+      break;
+    case ColumnListMode::LAZY:
+      proto->set_column_list_mode(SimpleTableProto::COLUMN_LIST_MODE_LAZY);
+      break;
+    case ColumnListMode::FIND_ONLY:
+      proto->set_column_list_mode(SimpleTableProto::COLUMN_LIST_MODE_FIND_ONLY);
+      break;
+      // No default, so that compile fails when new values are added.
   }
   return absl::OkStatus();
 }
@@ -2348,6 +2457,25 @@ absl::StatusOr<std::unique_ptr<SimpleTable>> SimpleTable::Deserialize(
         proto.anonymization_info().userid_column_name().begin(),
         proto.anonymization_info().userid_column_name().end()};
     GOOGLESQL_RETURN_IF_ERROR(table->SetAnonymizationInfo(userid_column_name_path));
+  }
+
+  if (proto.has_column_list_mode()) {
+    switch (proto.column_list_mode()) {
+      case SimpleTableProto::COLUMN_LIST_MODE_UNSPECIFIED:
+      case SimpleTableProto::COLUMN_LIST_MODE_DEFAULT:
+        // Treated as DEFAULT, which is the default on SimpleTable.
+        // TODO: Once all code constructing a SimpleTableProto sets
+        // a value, UNSPECIFIED can be treated as an error/invalid proto.
+        // Reference the comments on SimpleTableProto::ColumnListMode.
+        break;
+      case SimpleTableProto::COLUMN_LIST_MODE_LAZY:
+        table->set_column_list_mode(Table::ColumnListMode::LAZY);
+        break;
+      case SimpleTableProto::COLUMN_LIST_MODE_FIND_ONLY:
+        table->set_column_list_mode(Table::ColumnListMode::FIND_ONLY);
+        break;
+        // No default, so that compile fails when new values are added.
+    }
   }
 
   return table;

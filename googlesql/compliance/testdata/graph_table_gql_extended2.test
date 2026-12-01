@@ -1781,3 +1781,58 @@ ARRAY<STRUCT<
         count INT64
       >>
 [known order:{1020, 1030, 2}, {1030, 1010, 1}]
+==
+
+# IS [NOT] DISTINCT FROM between graph elements of different types, where one
+# side is NULL. The arguments are implicitly cast to a common supertype; the
+# cast must preserve NULL-ness (b/573600844).
+[required_features=IS_DISTINCT,SQL_GRAPH,SQL_GRAPH_ADVANCED_QUERY,SQL_GRAPH_EXPOSE_GRAPH_ELEMENT]
+[name=node_is_distinct_from_null_node_of_different_type]
+select *
+FROM graph_table(aml
+  match (a:Account)
+  where a.account_id = 1010
+  optional match (n:Human) where false
+  optional match (m:Account) where false
+  return a is not distinct from n as a_is_not_distinct_from_n,
+         n is not distinct from a as n_is_not_distinct_from_a,
+         a is distinct from n as a_is_distinct_from_n,
+         n is distinct from a as n_is_distinct_from_a,
+         n is not distinct from m as n_is_not_distinct_from_m,
+         m is distinct from n as m_is_distinct_from_n
+) gt
+--
+ARRAY<STRUCT<
+        a_is_not_distinct_from_n BOOL,
+        n_is_not_distinct_from_a BOOL,
+        a_is_distinct_from_n BOOL,
+        n_is_distinct_from_a BOOL,
+        n_is_not_distinct_from_m BOOL,
+        m_is_distinct_from_n BOOL
+      >>[{false, false, true, true, true, false}]
+==
+
+[required_features=IS_DISTINCT,SQL_GRAPH,SQL_GRAPH_ADVANCED_QUERY,SQL_GRAPH_EXPOSE_GRAPH_ELEMENT]
+[name=edge_is_distinct_from_null_edge_of_different_type]
+select *
+FROM graph_table(aml
+  match -[e:Transfer]->
+  where e.amount = 100
+  optional match -[k:Knows]-> where false
+  optional match -[l:Login]-> where false
+  return e is not distinct from k as e_is_not_distinct_from_k,
+         k is not distinct from e as k_is_not_distinct_from_e,
+         e is distinct from k as e_is_distinct_from_k,
+         k is distinct from e as k_is_distinct_from_e,
+         k is not distinct from l as k_is_not_distinct_from_l,
+         l is distinct from k as l_is_distinct_from_k
+) gt
+--
+ARRAY<STRUCT<
+        e_is_not_distinct_from_k BOOL,
+        k_is_not_distinct_from_e BOOL,
+        e_is_distinct_from_k BOOL,
+        k_is_distinct_from_e BOOL,
+        k_is_not_distinct_from_l BOOL,
+        l_is_distinct_from_k BOOL
+      >>[{false, false, true, true, true, false}]

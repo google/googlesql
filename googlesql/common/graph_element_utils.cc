@@ -35,6 +35,7 @@
 #include "googlesql/public/value.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "googlesql/resolved_ast/resolved_node.h"
+#include "absl/algorithm/container.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
@@ -636,6 +637,42 @@ absl::StatusOr<bool> PeriodContainsPoint(const Value& period,
   bool lt_end = period.end().is_null() || point.LessThan(period.end());
 
   return ge_start && lt_end;
+}
+
+absl::StatusOr<std::vector<const GraphEdgeTable*>> GetConnectedEdgeTables(
+    const absl::flat_hash_set<const GraphEdgeTable*>& edge_tables,
+    absl::Span<const GraphElementTable* const> element_tables) {
+  std::vector<const GraphEdgeTable*> connected_edge_tables;
+  if (element_tables.empty() || edge_tables.empty()) {
+    return connected_edge_tables;
+  }
+  const absl::flat_hash_set<const GraphElementTable*> element_table_set(
+      element_tables.begin(), element_tables.end());
+
+  for (const GraphEdgeTable* edge_table : edge_tables) {
+    GOOGLESQL_RET_CHECK_NE(edge_table, nullptr);
+    const GraphNodeTableReference* source_node_ref =
+        edge_table->GetSourceNodeTable();
+    const GraphNodeTableReference* dest_node_ref =
+        edge_table->GetDestNodeTable();
+    GOOGLESQL_RET_CHECK_NE(source_node_ref, nullptr);
+    GOOGLESQL_RET_CHECK_NE(dest_node_ref, nullptr);
+    const GraphNodeTable* source_node_table =
+        source_node_ref->GetReferencedNodeTable();
+    const GraphNodeTable* dest_node_table =
+        dest_node_ref->GetReferencedNodeTable();
+    GOOGLESQL_RET_CHECK_NE(source_node_table, nullptr);
+    GOOGLESQL_RET_CHECK_NE(dest_node_table, nullptr);
+    if (element_table_set.contains(source_node_table) ||
+        element_table_set.contains(dest_node_table)) {
+      connected_edge_tables.push_back(edge_table);
+    }
+  }
+
+  // Sort the edge tables in alphabetical order to ensure deterministic output
+  // because `edge_tables` is a flat_hash_set.
+  absl::c_sort(connected_edge_tables, CompareByName<GraphEdgeTable>());
+  return connected_edge_tables;
 }
 
 }  // namespace googlesql

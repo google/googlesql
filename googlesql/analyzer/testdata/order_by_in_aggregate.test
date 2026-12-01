@@ -2130,3 +2130,87 @@ QueryStmt
                   +-column_ref=
                   | +-ColumnRef(type=INT32, column=TestTable.key#1)
                   +-null_order=NULLS_LAST
+==
+
+# Regression tests for b/581871880: non-aggregate arguments (like the delimiter
+# in STRING_AGG) must not be rewritten to ResolvedColumnRefs or matched as
+# DISTINCT arguments when resolving ORDER BY modifiers.
+[no_enable_literal_replacement]
+SELECT STRING_AGG('a', '' ORDER BY CAST('' AS STRING)) FROM (SELECT 1)
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#3 AS `$col1` [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#3]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#3]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[$subquery1.$col1#1, $orderby.$orderbycol1#2]
+        |   +-expr_list=
+        |   | +-$orderbycol1#2 := Literal(type=STRING, value="", has_explicit_type=TRUE)
+        |   +-input_scan=
+        |     +-ProjectScan
+        |       +-column_list=[$subquery1.$col1#1]
+        |       +-expr_list=
+        |       | +-$col1#1 := Literal(type=INT64, value=1)
+        |       +-input_scan=
+        |         +-SingleRowScan
+        +-aggregate_list=
+          +-$agg1#3 :=
+            +-AggregateFunctionCall(GoogleSQL:string_agg(STRING, STRING) -> STRING)
+              +-Literal(type=STRING, value="a")
+              +-Literal(type=STRING, value="")
+              +-order_by_item_list=
+                +-OrderByItem
+                  +-column_ref=
+                    +-ColumnRef(type=STRING, column=$orderby.$orderbycol1#2)
+==
+
+[no_enable_literal_replacement]
+SELECT STRING_AGG(DISTINCT 'a', ',' ORDER BY CAST(',' AS STRING))
+FROM (SELECT 1)
+--
+ERROR: An aggregate function that has both DISTINCT and ORDER BY arguments can only ORDER BY expressions that are arguments to the function [at 1:46]
+SELECT STRING_AGG(DISTINCT 'a', ',' ORDER BY CAST(',' AS STRING))
+                                             ^
+==
+
+[no_enable_literal_replacement]
+SELECT STRING_AGG(DISTINCT 'a', ',' ORDER BY CAST('a' AS STRING))
+FROM (SELECT 1)
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#3 AS `$col1` [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#3]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#3]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[$subquery1.$col1#1, $orderby.$orderbycol1#2]
+        |   +-expr_list=
+        |   | +-$orderbycol1#2 := Literal(type=STRING, value="a", has_explicit_type=TRUE)
+        |   +-input_scan=
+        |     +-ProjectScan
+        |       +-column_list=[$subquery1.$col1#1]
+        |       +-expr_list=
+        |       | +-$col1#1 := Literal(type=INT64, value=1)
+        |       +-input_scan=
+        |         +-SingleRowScan
+        +-aggregate_list=
+          +-$agg1#3 :=
+            +-AggregateFunctionCall(GoogleSQL:string_agg(STRING, STRING) -> STRING)
+              +-ColumnRef(type=STRING, column=$orderby.$orderbycol1#2)
+              +-Literal(type=STRING, value=",")
+              +-distinct=TRUE
+              +-order_by_item_list=
+                +-OrderByItem
+                  +-column_ref=
+                    +-ColumnRef(type=STRING, column=$orderby.$orderbycol1#2)

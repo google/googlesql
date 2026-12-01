@@ -1437,3 +1437,480 @@ KeyValue
 ERROR: FOR SYSTEM_TIME AS OF is not supported [at 2:1]
 FOR SYSTEM_TIME AS OF CURRENT_TIMESTAMP()
 ^
+==
+
+# Subquery in QUALIFY clause is extracted.
+[language_features=MAXIMUM,+QUALIFY,+ANALYTIC_FUNCTIONS]
+SELECT key
+FROM KeyValue
+QUALIFY ROW_NUMBER() OVER () = (SELECT COUNT(*) FROM TestTable)
+--
+Table resolution time:
+KeyValue => {
+DEFAULT;
+}
+TestTable => {
+DEFAULT;
+}
+
+Extracted table names:
+KeyValue
+TestTable
+==
+
+# Correlated array path in QUALIFY subquery is not extracted as a table name.
+[language_features=MAXIMUM,+QUALIFY,+ANALYTIC_FUNCTIONS]
+SELECT 1
+FROM ArrayTypes AS a
+QUALIFY ROW_NUMBER() OVER () = (SELECT COUNT(*) FROM a.Int32Array)
+--
+Table resolution time:
+ArrayTypes => {
+DEFAULT;
+}
+
+Extracted table names:
+ArrayTypes
+==
+
+# Subquery in named WINDOW clause is extracted, and correlated aliases are
+# respected.
+[language_features=MAXIMUM,+ANALYTIC_FUNCTIONS]
+SELECT COUNT(*) OVER w
+FROM ArrayTypes AS a
+WINDOW w AS (
+  PARTITION BY (SELECT COUNT(*) FROM a.Int32Array),
+               (SELECT COUNT(*) FROM KeyValue)
+)
+--
+Table resolution time:
+ArrayTypes => {
+DEFAULT;
+}
+KeyValue => {
+DEFAULT;
+}
+
+Extracted table names:
+ArrayTypes
+KeyValue
+==
+
+# Tables read in a FOR SYSTEM_TIME AS OF subquery are extracted, with default
+# resolution time unless they have their own FOR SYSTEM_TIME AS OF.
+SELECT 1
+FROM KeyValue FOR SYSTEM_TIME AS OF
+  (SELECT CURRENT_TIMESTAMP() FROM TestTable LIMIT 1)
+--
+Table resolution time:
+KeyValue => {
+SubqueryExpr
++-type=TIMESTAMP
++-subquery_type=SCALAR
++-subquery=
+  +-LimitOffsetScan
+    +-column_list=[$expr_subquery.$col1#4]
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$expr_subquery.$col1#4]
+    |   +-expr_list=
+    |   | +-$col1#4 := FunctionCall(GoogleSQL:current_timestamp() -> TIMESTAMP)
+    |   +-input_scan=
+    |     +-TableScan(table=TestTable)
+    +-limit=
+      +-Literal(type=INT64, value=1);
+}
+TestTable => {
+DEFAULT;
+}
+
+Extracted table names:
+KeyValue
+TestTable
+==
+
+# Nested FOR SYSTEM_TIME AS OF subqueries extract each table with its own
+# resolution time.
+SELECT 1
+FROM KeyValue FOR SYSTEM_TIME AS OF (
+  SELECT CURRENT_TIMESTAMP()
+  FROM TestTable FOR SYSTEM_TIME AS OF (
+    SELECT CURRENT_TIMESTAMP() FROM KeyValue2 LIMIT 1
+  )
+  LIMIT 1
+)
+--
+Table resolution time:
+KeyValue => {
+SubqueryExpr
++-type=TIMESTAMP
++-subquery_type=SCALAR
++-subquery=
+  +-LimitOffsetScan
+    +-column_list=[$expr_subquery.$col1#7]
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$expr_subquery.$col1#7]
+    |   +-expr_list=
+    |   | +-$col1#7 := FunctionCall(GoogleSQL:current_timestamp() -> TIMESTAMP)
+    |   +-input_scan=
+    |     +-TableScan
+    |       +-table=TestTable
+    |       +-for_system_time_expr=
+    |         +-SubqueryExpr
+    |           +-type=TIMESTAMP
+    |           +-subquery_type=SCALAR
+    |           +-subquery=
+    |             +-LimitOffsetScan
+    |               +-column_list=[$expr_subquery.$col1#6]
+    |               +-input_scan=
+    |               | +-ProjectScan
+    |               |   +-column_list=[$expr_subquery.$col1#6]
+    |               |   +-expr_list=
+    |               |   | +-$col1#6 := FunctionCall(GoogleSQL:current_timestamp() -> TIMESTAMP)
+    |               |   +-input_scan=
+    |               |     +-TableScan(table=KeyValue2)
+    |               +-limit=
+    |                 +-Literal(type=INT64, value=1)
+    +-limit=
+      +-Literal(type=INT64, value=1);
+}
+KeyValue2 => {
+DEFAULT;
+}
+TestTable => {
+SubqueryExpr
++-type=TIMESTAMP
++-subquery_type=SCALAR
++-subquery=
+  +-LimitOffsetScan
+    +-column_list=[$expr_subquery.$col1#3]
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$expr_subquery.$col1#3]
+    |   +-expr_list=
+    |   | +-$col1#3 := FunctionCall(GoogleSQL:current_timestamp() -> TIMESTAMP)
+    |   +-input_scan=
+    |     +-TableScan(table=KeyValue2)
+    +-limit=
+      +-Literal(type=INT64, value=1);
+}
+
+Extracted table names:
+KeyValue
+KeyValue2
+TestTable
+==
+
+# Table alias is not visible inside its own FOR SYSTEM_TIME AS OF subquery.
+SELECT 1
+FROM ArrayTypes AS a FOR SYSTEM_TIME AS OF
+  (SELECT CURRENT_TIMESTAMP() FROM a.Int32Array LIMIT 1)
+--
+Table resolution time:
+ERROR: Table not found: a.Int32Array [at 3:36]
+  (SELECT CURRENT_TIMESTAMP() FROM a.Int32Array LIMIT 1)
+                                   ^
+Extracted table names:
+ArrayTypes
+a.Int32Array
+
+ERROR: Table not found: a.Int32Array [at 3:36]
+  (SELECT CURRENT_TIMESTAMP() FROM a.Int32Array LIMIT 1)
+                                   ^
+==
+
+# Subqueries in FOR SYSTEM_TIME AS OF of CLONE, COPY, and SNAPSHOT sources.
+[language_features=MAXIMUM,+FOR_SYSTEM_TIME_AS_OF,+CREATE_TABLE_CLONE,+CREATE_TABLE_COPY,+CREATE_SNAPSHOT_TABLE]
+{{CREATE TABLE t CLONE|CREATE TABLE t COPY|CREATE SNAPSHOT TABLE t CLONE}}
+  KeyValue
+FOR SYSTEM_TIME AS OF (SELECT CURRENT_TIMESTAMP() FROM TestTable LIMIT 1)
+--
+Table resolution time:
+KeyValue => {
+SubqueryExpr
++-type=TIMESTAMP
++-subquery_type=SCALAR
++-subquery=
+  +-LimitOffsetScan
+    +-column_list=[$expr_subquery.$col1#4]
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$expr_subquery.$col1#4]
+    |   +-expr_list=
+    |   | +-$col1#4 := FunctionCall(GoogleSQL:current_timestamp() -> TIMESTAMP)
+    |   +-input_scan=
+    |     +-TableScan(table=TestTable)
+    +-limit=
+      +-Literal(type=INT64, value=1);
+}
+TestTable => {
+DEFAULT;
+}
+
+Extracted table names:
+KeyValue
+TestTable
+==
+
+# Subquery in FOR SYSTEM_TIME AS OF of CLONE DATA source.
+[language_features=MAXIMUM,+FOR_SYSTEM_TIME_AS_OF,+CLONE_DATA]
+CLONE DATA INTO AnotherKeyValue
+FROM KeyValue
+FOR SYSTEM_TIME AS OF (SELECT CURRENT_TIMESTAMP() FROM TestTable LIMIT 1)
+--
+Table resolution time:
+AnotherKeyValue => {
+DEFAULT;
+}
+KeyValue => {
+SubqueryExpr
++-type=TIMESTAMP
++-subquery_type=SCALAR
++-subquery=
+  +-LimitOffsetScan
+    +-column_list=[$expr_subquery.$col1#4]
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$expr_subquery.$col1#4]
+    |   +-expr_list=
+    |   | +-$col1#4 := FunctionCall(GoogleSQL:current_timestamp() -> TIMESTAMP)
+    |   +-input_scan=
+    |     +-TableScan(table=TestTable)
+    +-limit=
+      +-Literal(type=INT64, value=1);
+}
+TestTable => {
+DEFAULT;
+}
+
+Extracted table names:
+AnotherKeyValue
+KeyValue
+TestTable
+==
+
+# Subquery in FOR SYSTEM_TIME AS OF of UNDROP statement.
+[language_features=MAXIMUM,+FOR_SYSTEM_TIME_AS_OF]
+UNDROP SCHEMA s
+FOR SYSTEM_TIME AS OF (SELECT CURRENT_TIMESTAMP() FROM TestTable LIMIT 1)
+--
+Table resolution time:
+TestTable => {
+DEFAULT;
+}
+
+Extracted table names:
+TestTable
+==
+
+# Subquery in WHERE clause of CLONE, COPY, and SNAPSHOT sources, with the
+# source table's implicit alias visible.
+[language_features=MAXIMUM,+CREATE_TABLE_CLONE,+CREATE_TABLE_COPY,+CREATE_SNAPSHOT_TABLE]
+{{CREATE TABLE t CLONE|CREATE TABLE t COPY|CREATE SNAPSHOT TABLE t CLONE}}
+  ArrayTypes
+WHERE EXISTS(SELECT 1 FROM ArrayTypes.Int32Array)
+  AND EXISTS(SELECT 1 FROM TestTable)
+--
+Table resolution time:
+ArrayTypes => {
+DEFAULT;
+}
+TestTable => {
+DEFAULT;
+}
+
+Extracted table names:
+ArrayTypes
+TestTable
+==
+
+# Subquery in WHERE clause of CLONE DATA source.
+[language_features=MAXIMUM,+CLONE_DATA]
+CLONE DATA INTO AnotherKeyValue
+FROM KeyValue
+WHERE EXISTS(SELECT 1 FROM TestTable)
+--
+Table resolution time:
+AnotherKeyValue => {
+DEFAULT;
+}
+KeyValue => {
+DEFAULT;
+}
+TestTable => {
+DEFAULT;
+}
+
+Extracted table names:
+AnotherKeyValue
+KeyValue
+TestTable
+==
+
+# Subqueries in DML THEN RETURN clauses are extracted, and target aliases are
+# respected.
+[language_features=MAXIMUM,+DML_RETURNING]
+DELETE FROM ArrayTypes AS a
+WHERE true
+THEN RETURN (SELECT COUNT(*) FROM a.Int32Array),
+            (SELECT COUNT(*) FROM TestTable)
+--
+Table resolution time:
+ArrayTypes => {
+DEFAULT;
+}
+TestTable => {
+DEFAULT;
+}
+
+Extracted table names:
+ArrayTypes
+TestTable
+==
+
+[language_features=MAXIMUM,+DML_RETURNING]
+INSERT INTO KeyValue (key, value)
+VALUES (1, 'a')
+THEN RETURN (SELECT COUNT(*) FROM TestTable)
+--
+Table resolution time:
+KeyValue => {
+DEFAULT;
+}
+TestTable => {
+DEFAULT;
+}
+
+Extracted table names:
+KeyValue
+TestTable
+==
+
+[language_features=MAXIMUM,+DML_RETURNING]
+UPDATE ArrayTypes AS a
+SET Int32Array = []
+WHERE true
+THEN RETURN (SELECT COUNT(*) FROM a.Int32Array),
+            (SELECT COUNT(*) FROM TestTable)
+--
+Table resolution time:
+ArrayTypes => {
+DEFAULT;
+}
+TestTable => {
+DEFAULT;
+}
+
+Extracted table names:
+ArrayTypes
+TestTable
+==
+
+# Explicit alias on MERGE target is respected in correlated subqueries.
+MERGE ArrayTypes AS a
+USING KeyValue AS k
+ON false
+WHEN MATCHED AND EXISTS(SELECT 1 FROM a.Int32Array) THEN DELETE
+--
+Table resolution time:
+ArrayTypes => {
+DEFAULT;
+}
+KeyValue => {
+DEFAULT;
+}
+
+Extracted table names:
+ArrayTypes
+KeyValue
+==
+
+# Case-insensitive range variable from ASTAliasedQueryExpression.
+[language_features=MAXIMUM,+PIPES]
+(FROM ArrayTypes) AS MyAlias
+|> WHERE EXISTS(SELECT 1 FROM myalias.Int32Array)
+--
+Table resolution time:
+ArrayTypes => {
+DEFAULT;
+}
+
+Extracted table names:
+ArrayTypes
+==
+
+# Subquery in ALTER ROW ACCESS POLICY FILTER USING is extracted.
+[language_features=MAXIMUM]
+ALTER ROW ACCESS POLICY p1 ON KeyValue
+FILTER USING (key IN (SELECT key FROM KeyValue2))
+--
+Table resolution time:
+KeyValue => {
+DEFAULT;
+}
+KeyValue2 => {
+DEFAULT;
+}
+
+Extracted table names:
+KeyValue
+KeyValue2
+==
+
+# Subquery in query hint is extracted.
+SELECT @{ key1 = (SELECT COUNT(*) FROM TestTable) } 1
+--
+Table resolution time:
+TestTable => {
+DEFAULT;
+}
+
+Extracted table names:
+TestTable
+==
+
+# Table parameter of CREATE TABLE FUNCTION is not in scope in OPTIONS.
+[language_features=MAXIMUM,+CREATE_TABLE_FUNCTION]
+CREATE TABLE FUNCTION f(KeyValue TABLE<key INT64>)
+OPTIONS (opt = (SELECT COUNT(*) FROM KeyValue))
+AS SELECT * FROM KeyValue
+--
+Table resolution time:
+KeyValue => {
+DEFAULT;
+}
+
+Extracted table names:
+KeyValue
+==
+
+# Recursive view name is not in scope in OPTIONS.
+[language_features=MAXIMUM,+WITH_RECURSIVE]
+CREATE RECURSIVE VIEW KeyValue
+OPTIONS (opt = (SELECT COUNT(*) FROM KeyValue))
+AS (SELECT 1 AS k UNION ALL SELECT k + 1 FROM KeyValue WHERE k < 3)
+--
+Table resolution time:
+KeyValue => {
+DEFAULT;
+}
+
+Extracted table names:
+KeyValue
+==
+
+# Pipe IF propagates branch aliases to subsequent pipe operators.
+[language_features=MAXIMUM,+PIPES,+PIPE_IF]
+[no_enable_literal_replacement]
+FROM ArrayTypes
+|> IF true THEN (|> AS a)
+|> WHERE EXISTS(SELECT 1 FROM a.Int32Array)
+--
+Table resolution time:
+ArrayTypes => {
+DEFAULT;
+}
+
+Extracted table names:
+ArrayTypes

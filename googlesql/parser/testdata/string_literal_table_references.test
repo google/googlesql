@@ -1160,57 +1160,577 @@ select * from t JOIN @p
                      ^
 ==
 
-# A STRING literal is not a TABLE clause target yet.
-# TODO: b/568351814 - Support STRING literals in the TABLE clause.
-select * from {{TABLE "a"|TABLE ("a" PARTITION BY x ORDER BY y)|tvf(TABLE r'a' "b")|tvf(TABLE (r'a' "b" PARTITION BY x ORDER BY y))|tvf(TABLE ("a" PARTITION BY x))|tvf(TABLE ("a" ORDER BY y))}}
+# STRING literals as TABLE clause targets: a top-level TABLE statement here,
+# TVF arguments in the next cases, and (below) pipe set operations. Literal
+# concatenation works as elsewhere.
+{{TABLE 'a.csv'|TABLE r'a' "b"|TABLE ('a.csv')}}
 --
-ALTERNATION GROUP: TABLE "a"
+ALTERNATION GROUP: TABLE 'a.csv'
+--
+QueryStatement [0-13] [TABLE 'a.csv']
+  Query [0-13] [TABLE 'a.csv']
+    TableClause [0-13] [TABLE 'a.csv']
+      StringLiteral [6-13] ['a.csv']
+        StringLiteralComponent('a.csv') [6-13] ['a.csv']
+--
+TABLE 'a.csv'
+--
+ALTERNATION GROUP: TABLE r'a' "b"
+--
+QueryStatement [0-14] [TABLE r'a' "b"]
+  Query [0-14] [TABLE r'a' "b"]
+    TableClause [0-14] [TABLE r'a' "b"]
+      StringLiteral [6-14] [r'a' "b"]
+        StringLiteralComponent(r'a') [6-10] [r'a']
+        StringLiteralComponent("b") [11-14] ["b"]
+--
+TABLE r'a' "b"
+--
+ALTERNATION GROUP: TABLE ('a.csv')
+--
+QueryStatement [0-15] [TABLE ('a.csv')]
+  Query [0-15] [TABLE ('a.csv')]
+    TableClause [0-15] [TABLE ('a.csv')]
+      StringLiteral [7-14] ['a.csv']
+        StringLiteralComponent('a.csv') [7-14] ['a.csv']
+--
+TABLE 'a.csv'
+==
+
+# Positional and named TVF arguments.
+{{select * from tvf(TABLE 'a.csv')|select * from tvf(arg => TABLE 'a.csv')}}
+--
+ALTERNATION GROUP: select * from tvf(TABLE 'a.csv')
+--
+QueryStatement [0-32] [select * from...TABLE 'a.csv')]
+  Query [0-32] [select * from...TABLE 'a.csv')]
+    Select [0-32] [select * from...TABLE 'a.csv')]
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-32] [from tvf(TABLE 'a.csv')]
+        TVF [14-32] [tvf(TABLE 'a.csv')]
+          PathExpression [14-17] [tvf]
+            Identifier(tvf) [14-17] [tvf]
+          TVFArgument [18-31] [TABLE 'a.csv']
+            TableClause [18-31] [TABLE 'a.csv']
+              StringLiteral [24-31] ['a.csv']
+                StringLiteralComponent('a.csv') [24-31] ['a.csv']
+--
+SELECT
+  *
+FROM
+  tvf(TABLE 'a.csv')
+--
+ALTERNATION GROUP: select * from tvf(arg => TABLE 'a.csv')
+--
+QueryStatement [0-39] [select * from...TABLE 'a.csv')]
+  Query [0-39] [select * from...TABLE 'a.csv')]
+    Select [0-39] [select * from...TABLE 'a.csv')]
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-39] [from tvf(arg => TABLE 'a.csv')]
+        TVF [14-39] [tvf(arg => TABLE 'a.csv')]
+          PathExpression [14-17] [tvf]
+            Identifier(tvf) [14-17] [tvf]
+          TVFArgument [18-38] [arg => TABLE 'a.csv']
+            NamedArgument [18-38] [arg => TABLE 'a.csv']
+              Identifier(arg) [18-21] [arg]
+              ExpressionSubquery [25-38] [TABLE 'a.csv']
+                Query [25-38] [TABLE 'a.csv']
+                  TableClause [25-38] [TABLE 'a.csv']
+                    StringLiteral [31-38] ['a.csv']
+                      StringLiteralComponent('a.csv') [31-38] ['a.csv']
+--
+SELECT
+  *
+FROM
+  tvf(arg  => (TABLE 'a.csv'))
+==
+
+# A parenthesized TVF argument with PARTITION BY and ORDER BY.
+select * from tvf(TABLE (r'a' "b" PARTITION BY x ORDER BY y))
+--
+QueryStatement [0-61] [select * from...ORDER BY y))]
+  Query [0-61] [select * from...ORDER BY y))]
+    Select [0-61] [select * from...ORDER BY y))]
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-61] [from tvf(TABLE...ORDER BY y))]
+        TVF [14-61] [tvf(TABLE...ORDER BY y))]
+          PathExpression [14-17] [tvf]
+            Identifier(tvf) [14-17] [tvf]
+          TVFArgument [18-60] [TABLE (r'a...ORDER BY y)]
+            TableClause [18-60] [TABLE (r'a...ORDER BY y)]
+              StringLiteral [25-33] [r'a' "b"]
+                StringLiteralComponent(r'a') [25-29] [r'a']
+                StringLiteralComponent("b") [30-33] ["b"]
+              PartitionBy [34-48] [PARTITION BY x]
+                PathExpression [47-48] [x]
+                  Identifier(x) [47-48] [x]
+              OrderBy [49-59] [ORDER BY y]
+                OrderingExpression(ASC) [58-59] [y]
+                  PathExpression [58-59] [y]
+                    Identifier(y) [58-59] [y]
+--
+SELECT
+  *
+FROM
+  tvf(TABLE(r'a' "b" PARTITION BY x
+  ORDER BY y))
+==
+
+# A parenthesized TVF argument with only PARTITION BY or ORDER BY.
+select * from tvf(TABLE ("a" {{PARTITION BY x|ORDER BY y}}))
+--
+ALTERNATION GROUP: PARTITION BY x
+--
+QueryStatement [0-45] [select * from...RTITION BY x))]
+  Query [0-45] [select * from...RTITION BY x))]
+    Select [0-45] [select * from...RTITION BY x))]
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-45] [from tvf(TABLE...TITION BY x))]
+        TVF [14-45] [tvf(TABLE...PARTITION BY x))]
+          PathExpression [14-17] [tvf]
+            Identifier(tvf) [14-17] [tvf]
+          TVFArgument [18-44] [TABLE ("a" PARTITION BY x)]
+            TableClause [18-44] [TABLE ("a" PARTITION BY x)]
+              StringLiteral [25-28] ["a"]
+                StringLiteralComponent("a") [25-28] ["a"]
+              PartitionBy [29-43] [PARTITION BY x]
+                PathExpression [42-43] [x]
+                  Identifier(x) [42-43] [x]
+--
+SELECT
+  *
+FROM
+  tvf(TABLE("a" PARTITION BY x))
+--
+ALTERNATION GROUP: ORDER BY y
+--
+QueryStatement [0-41] [select * from...ORDER BY y))]
+  Query [0-41] [select * from...ORDER BY y))]
+    Select [0-41] [select * from...ORDER BY y))]
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-41] [from tvf(TABLE...ORDER BY y))]
+        TVF [14-41] [tvf(TABLE ("a" ORDER BY y))]
+          PathExpression [14-17] [tvf]
+            Identifier(tvf) [14-17] [tvf]
+          TVFArgument [18-40] [TABLE ("a" ORDER BY y)]
+            TableClause [18-40] [TABLE ("a" ORDER BY y)]
+              StringLiteral [25-28] ["a"]
+                StringLiteralComponent("a") [25-28] ["a"]
+              OrderBy [29-39] [ORDER BY y]
+                OrderingExpression(ASC) [38-39] [y]
+                  PathExpression [38-39] [y]
+                    Identifier(y) [38-39] [y]
+--
+SELECT
+  *
+FROM
+  tvf(TABLE("a"
+  ORDER BY y))
+==
+
+# A parenthesized TABLE clause on a STRING literal is a table subquery.
+{{select * from (TABLE 'a.csv') AS t|select * from (TABLE 'a.csv')}}
+--
+ALTERNATION GROUP: select * from (TABLE 'a.csv') AS t
+--
+QueryStatement [0-34] [select * from...csv') AS t]
+  Query [0-34] [select * from...csv') AS t]
+    Select [0-34] [select * from...csv') AS t]
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-34] [from (TABLE 'a.csv') AS t]
+        TableSubquery [14-34] [(TABLE 'a.csv') AS t]
+          Query [15-28] [TABLE 'a.csv']
+            TableClause [15-28] [TABLE 'a.csv']
+              StringLiteral [21-28] ['a.csv']
+                StringLiteralComponent('a.csv') [21-28] ['a.csv']
+          Alias [30-34] [AS t]
+            Identifier(t) [33-34] [t]
+--
+SELECT
+  *
+FROM
+  (TABLE 'a.csv'
+  ) AS t
+--
+ALTERNATION GROUP: select * from (TABLE 'a.csv')
+--
+QueryStatement [0-29] [select * from (TABLE 'a.csv')]
+  Query [0-29] [select * from (TABLE 'a.csv')]
+    Select [0-29] [select * from (TABLE 'a.csv')]
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-29] [from (TABLE 'a.csv')]
+        TableSubquery [14-29] [(TABLE 'a.csv')]
+          Query [15-28] [TABLE 'a.csv']
+            TableClause [15-28] [TABLE 'a.csv']
+              StringLiteral [21-28] ['a.csv']
+                StringLiteralComponent('a.csv') [21-28] ['a.csv']
+--
+SELECT
+  *
+FROM
+  (TABLE 'a.csv'
+  )
+==
+
+# A parenthesized TABLE clause on a STRING literal is an expression subquery.
+select (TABLE 'a.csv')
+--
+QueryStatement [0-22] [select (TABLE 'a.csv')]
+  Query [0-22] [select (TABLE 'a.csv')]
+    Select [0-22] [select (TABLE 'a.csv')]
+      SelectList [7-22] [(TABLE 'a.csv')]
+        SelectColumn [7-22] [(TABLE 'a.csv')]
+          ExpressionSubquery [7-22] [(TABLE 'a.csv')]
+            Query [8-21] [TABLE 'a.csv']
+              TableClause [8-21] [TABLE 'a.csv']
+                StringLiteral [14-21] ['a.csv']
+                  StringLiteralComponent('a.csv') [14-21] ['a.csv']
+--
+SELECT
+  (TABLE 'a.csv')
+==
+
+FROM t
+|> UNION ALL TABLE 'a.csv'
+--
+QueryStatement [0-33] [FROM t |>...TABLE 'a.csv']
+  Query [0-33] [FROM t |>...TABLE 'a.csv']
+    FromQuery [0-6] [FROM t]
+      FromClause [0-6] [FROM t]
+        TablePathExpression [5-6] [t]
+          PathExpression [5-6] [t]
+            Identifier(t) [5-6] [t]
+    PipeSetOperation [7-33] [|> UNION ALL TABLE 'a.csv']
+      SetOperationMetadata [10-19] [UNION ALL]
+        SetOperationType [10-15] [UNION]
+        SetOperationAllOrDistinct [16-19] [ALL]
+      TableClause [20-33] [TABLE 'a.csv']
+        StringLiteral [26-33] ['a.csv']
+          StringLiteralComponent('a.csv') [26-33] ['a.csv']
+--
+FROM
+  t
+|> UNION ALL
+   TABLE 'a.csv'
+==
+
+# Other contexts of a TABLE clause on a STRING literal: expression subqueries
+# and set operation inputs.
+SELECT EXISTS(TABLE 'a.csv'), ARRAY(TABLE 'a.csv')
+--
+QueryStatement [0-50] [SELECT EXISTS...TABLE 'a.csv')]
+  Query [0-50] [SELECT EXISTS...TABLE 'a.csv')]
+    Select [0-50] [SELECT EXISTS...TABLE 'a.csv')]
+      SelectList [7-50] [EXISTS(TABLE...TABLE 'a.csv')]
+        SelectColumn [7-28] [EXISTS(TABLE 'a.csv')]
+          ExpressionSubquery(modifier=EXISTS) [7-28] [EXISTS(TABLE 'a.csv')]
+            Query [14-27] [TABLE 'a.csv']
+              TableClause [14-27] [TABLE 'a.csv']
+                StringLiteral [20-27] ['a.csv']
+                  StringLiteralComponent('a.csv') [20-27] ['a.csv']
+        SelectColumn [30-50] [ARRAY(TABLE 'a.csv')]
+          ExpressionSubquery(modifier=ARRAY) [30-50] [ARRAY(TABLE 'a.csv')]
+            Query [36-49] [TABLE 'a.csv']
+              TableClause [36-49] [TABLE 'a.csv']
+                StringLiteral [42-49] ['a.csv']
+                  StringLiteralComponent('a.csv') [42-49] ['a.csv']
+--
+SELECT
+  EXISTS(TABLE 'a.csv'),
+  ARRAY(TABLE 'a.csv')
+==
+
+TABLE 'a.csv' UNION ALL TABLE 'b.csv'
+--
+QueryStatement [0-37] [TABLE 'a.csv...TABLE 'b.csv']
+  Query [0-37] [TABLE 'a.csv...TABLE 'b.csv']
+    SetOperation(UNION ALL) [0-37] [TABLE 'a.csv...TABLE 'b.csv']
+      SetOperationMetadataList [14-23] [UNION ALL]
+        SetOperationMetadata [14-23] [UNION ALL]
+          SetOperationType [14-19] [UNION]
+          SetOperationAllOrDistinct [20-23] [ALL]
+      Query [0-13] [TABLE 'a.csv']
+        TableClause [0-13] [TABLE 'a.csv']
+          StringLiteral [6-13] ['a.csv']
+            StringLiteralComponent('a.csv') [6-13] ['a.csv']
+      Query [24-37] [TABLE 'b.csv']
+        TableClause [24-37] [TABLE 'b.csv']
+          StringLiteral [30-37] ['b.csv']
+            StringLiteralComponent('b.csv') [30-37] ['b.csv']
+--
+TABLE 'a.csv' UNION ALL TABLE 'b.csv'
+==
+
+FROM t
+|> EXTEND (TABLE 'a.csv') AS x
+|> UNION ALL TABLE 'a.csv', TABLE 'b.csv'
+--
+QueryStatement [0-79] [FROM t |>...TABLE 'b.csv']
+  Query [0-79] [FROM t |>...TABLE 'b.csv']
+    FromQuery [0-6] [FROM t]
+      FromClause [0-6] [FROM t]
+        TablePathExpression [5-6] [t]
+          PathExpression [5-6] [t]
+            Identifier(t) [5-6] [t]
+    PipeExtend [7-37] [|> EXTEND (TABLE 'a.csv') AS x]
+      Select [10-37] [EXTEND (TABLE 'a.csv') AS x]
+        SelectList [17-37] [(TABLE 'a.csv') AS x]
+          SelectColumn [17-37] [(TABLE 'a.csv') AS x]
+            ExpressionSubquery [17-32] [(TABLE 'a.csv')]
+              Query [18-31] [TABLE 'a.csv']
+                TableClause [18-31] [TABLE 'a.csv']
+                  StringLiteral [24-31] ['a.csv']
+                    StringLiteralComponent('a.csv') [24-31] ['a.csv']
+            Alias [33-37] [AS x]
+              Identifier(x) [36-37] [x]
+    PipeSetOperation [38-79] [|> UNION ALL...TABLE 'b.csv']
+      SetOperationMetadata [41-50] [UNION ALL]
+        SetOperationType [41-46] [UNION]
+        SetOperationAllOrDistinct [47-50] [ALL]
+      TableClause [51-64] [TABLE 'a.csv']
+        StringLiteral [57-64] ['a.csv']
+          StringLiteralComponent('a.csv') [57-64] ['a.csv']
+      TableClause [66-79] [TABLE 'b.csv']
+        StringLiteral [72-79] ['b.csv']
+          StringLiteralComponent('b.csv') [72-79] ['b.csv']
+--
+FROM
+  t
+|> EXTEND
+     (TABLE 'a.csv') AS x
+|> UNION ALL
+   TABLE 'a.csv',
+   TABLE 'b.csv'
+==
+
+# As for 1 IN (TABLE t), IN (TABLE 'a.csv') is not a TABLE clause.
+SELECT 1 IN (TABLE 'a.csv')
+--
+ERROR: Syntax error: Expected "," but got string literal 'a.csv' [at 1:20]
+SELECT 1 IN (TABLE 'a.csv')
+                   ^
+==
+
+# As for FOR x IN (TABLE t), FOR x IN (TABLE 'a.csv') is not a TABLE clause.
+[mode=script]
+FOR x IN (TABLE 'a.csv') DO SELECT 1; END FOR
+--
+ERROR: Syntax error: Unexpected keyword TABLE [at 1:11]
+FOR x IN (TABLE 'a.csv') DO SELECT 1; END FOR
+          ^
+==
+
+# In UNPIVOT, a STRING literal after the column `table` is its label.
+SELECT * FROM t UNPIVOT (val FOR col IN (table 'label'))
+--
+QueryStatement [0-56] [SELECT * FROM...'label'))]
+  Query [0-56] [SELECT * FROM...'label'))]
+    Select [0-56] [SELECT * FROM...'label'))]
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-56] [FROM t UNPIVOT...'label'))]
+        TablePathExpression [14-56] [t UNPIVOT...'label'))]
+          PathExpression [14-15] [t]
+            Identifier(t) [14-15] [t]
+          UnpivotClause [16-56] [UNPIVOT (val...'label'))]
+            ExpressionList [25-28] [val]
+              PathExpression [25-28] [val]
+                Identifier(val) [25-28] [val]
+            PathExpression [33-36] [col]
+              Identifier(col) [33-36] [col]
+            UnpivotInItemList [40-55] [(table 'label')]
+              UnpivotInItem [41-54] [table 'label']
+                ExpressionList [41-46] [table]
+                  PathExpression [41-46] [table]
+                    Identifier(table) [41-46] [table]
+                UnpivotInItemLabel [47-54] ['label']
+                  StringLiteral [47-54] ['label']
+                    StringLiteralComponent('label') [47-54] ['label']
+--
+SELECT
+  *
+FROM
+  t UNPIVOT(val FOR col IN ((table) AS 'label'))
+==
+
+# Unlike (TABLE name ...), (TABLE 'path' ...) is a TABLE clause after any
+# token other than IN, such as a non-reserved keyword or a name.
+SELECT * FROM t LIMIT 1 OFFSET (TABLE 'a.csv')
+--
+QueryStatement [0-46] [SELECT * FROM...TABLE 'a.csv')]
+  Query [0-46] [SELECT * FROM...TABLE 'a.csv')]
+    Select [0-15] [SELECT * FROM t]
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-15] [FROM t]
+        TablePathExpression [14-15] [t]
+          PathExpression [14-15] [t]
+            Identifier(t) [14-15] [t]
+    LimitOffset [16-46] [LIMIT 1 OFFSET (TABLE 'a.csv')]
+      Limit [16-23] [LIMIT 1]
+        IntLiteral(1) [22-23] [1]
+      ExpressionSubquery [31-46] [(TABLE 'a.csv')]
+        Query [32-45] [TABLE 'a.csv']
+          TableClause [32-45] [TABLE 'a.csv']
+            StringLiteral [38-45] ['a.csv']
+              StringLiteralComponent('a.csv') [38-45] ['a.csv']
+--
+SELECT
+  *
+FROM
+  t
+LIMIT 1 OFFSET(TABLE 'a.csv')
+==
+
+DELETE t WHERE true THEN RETURN (TABLE 'a.csv')
+--
+DeleteStatement [0-47] [DELETE t WHERE...ABLE 'a.csv')]
+  PathExpression [7-8] [t]
+    Identifier(t) [7-8] [t]
+  BooleanLiteral(true) [15-19] [true]
+  ReturningClause [20-47] [THEN RETURN (TABLE 'a.csv')]
+    SelectList [32-47] [(TABLE 'a.csv')]
+      SelectColumn [32-47] [(TABLE 'a.csv')]
+        ExpressionSubquery [32-47] [(TABLE 'a.csv')]
+          Query [33-46] [TABLE 'a.csv']
+            TableClause [33-46] [TABLE 'a.csv']
+              StringLiteral [39-46] ['a.csv']
+                StringLiteralComponent('a.csv') [39-46] ['a.csv']
+--
+DELETE t
+WHERE
+  true
+THEN RETURN
+  (TABLE 'a.csv')
+==
+
+INSERT INTO t (TABLE 'a.csv')
+--
+InsertStatement [0-29] [INSERT INTO t (TABLE 'a.csv')]
+  PathExpression [12-13] [t]
+    Identifier(t) [12-13] [t]
+  Query [15-28] [TABLE 'a.csv']
+    TableClause [15-28] [TABLE 'a.csv']
+      StringLiteral [21-28] ['a.csv']
+        StringLiteralComponent('a.csv') [21-28] ['a.csv']
+--
+INSERT INTO t
+(TABLE 'a.csv')
+==
+
+CALL proc(TABLE 'a.csv')
+--
+CallStatement [0-24] [CALL proc(TABLE 'a.csv')]
+  PathExpression [5-9] [proc]
+    Identifier(proc) [5-9] [proc]
+  TVFArgument [10-23] [TABLE 'a.csv']
+    TableClause [10-23] [TABLE 'a.csv']
+      StringLiteral [16-23] ['a.csv']
+        StringLiteralComponent('a.csv') [16-23] ['a.csv']
+--
+CALL proc(TABLE 'a.csv')
+==
+
+# A TABLE clause as the INSERT source.
+INSERT INTO t TABLE 'a.csv'
+--
+InsertStatement [0-27] [INSERT INTO t TABLE 'a.csv']
+  PathExpression [12-13] [t]
+    Identifier(t) [12-13] [t]
+  Query [14-27] [TABLE 'a.csv']
+    TableClause [14-27] [TABLE 'a.csv']
+      StringLiteral [20-27] ['a.csv']
+        StringLiteralComponent('a.csv') [20-27] ['a.csv']
+--
+INSERT INTO t
+TABLE 'a.csv'
+==
+
+# In INSERT ... VALUES, the parenthesis starts a row of expressions, so a TABLE
+# clause needs its own parentheses there (next case).
+INSERT INTO t VALUES (TABLE 'a.csv')
+--
+ERROR: Syntax error: Unexpected keyword TABLE [at 1:23]
+INSERT INTO t VALUES (TABLE 'a.csv')
+                      ^
+==
+
+INSERT INTO t VALUES ((TABLE 'a.csv'))
+--
+InsertStatement [0-38] [INSERT INTO...'a.csv'))]
+  PathExpression [12-13] [t]
+    Identifier(t) [12-13] [t]
+  InsertValuesRowList [14-38] [VALUES ((TABLE 'a.csv'))]
+    InsertValuesRow [21-38] [((TABLE 'a.csv'))]
+      ExpressionSubquery [22-37] [(TABLE 'a.csv')]
+        Query [23-36] [TABLE 'a.csv']
+          TableClause [23-36] [TABLE 'a.csv']
+            StringLiteral [29-36] ['a.csv']
+              StringLiteralComponent('a.csv') [29-36] ['a.csv']
+--
+INSERT INTO t
+VALUES
+  ((TABLE 'a.csv'))
+==
+
+# A STRING literal TABLE clause target takes no alias, AT version clause or
+# field path.
+{{TABLE 'a.csv' AS t|TABLE 'a.csv' AT SYSTEM_TIME 1|TABLE 'a.csv'.x}}
+--
+ALTERNATION GROUP: TABLE 'a.csv' AS t
+--
+ERROR: Syntax error: Expected end of input but got keyword AS [at 1:15]
+TABLE 'a.csv' AS t
+              ^
+--
+ALTERNATION GROUP: TABLE 'a.csv' AT SYSTEM_TIME 1
+--
+ERROR: Syntax error: Expected end of input but got keyword AT [at 1:15]
+TABLE 'a.csv' AT SYSTEM_TIME 1
+              ^
+--
+ALTERNATION GROUP: TABLE 'a.csv'.x
+--
+ERROR: Syntax error: Expected end of input but got "." [at 1:14]
+TABLE 'a.csv'.x
+             ^
+==
+
+# A TABLE clause target must be a STRING literal, not BYTES. A TABLE clause
+# is not a FROM item.
+{{TABLE b'a.csv'|select * from TABLE "a"}}
+--
+ALTERNATION GROUP: TABLE b'a.csv'
+--
+ERROR: Syntax error: Unexpected bytes literal b'a.csv' [at 1:7]
+TABLE b'a.csv'
+      ^
+--
+ALTERNATION GROUP: select * from TABLE "a"
 --
 ERROR: Syntax error: Expected end of input but got string literal "a" [at 1:21]
 select * from TABLE "a"
                     ^
---
-ALTERNATION GROUP: TABLE ("a" PARTITION BY x ORDER BY y)
---
-ERROR: Syntax error: Expected ")" but got keyword PARTITION [at 1:26]
-select * from TABLE ("a" PARTITION BY x ORDER BY y)
-                         ^
---
-ALTERNATION GROUP: tvf(TABLE r'a' "b")
---
-ERROR: Syntax error: Expected ")" but got string literal r'a' [at 1:25]
-select * from tvf(TABLE r'a' "b")
-                        ^
---
-ALTERNATION GROUP: tvf(TABLE (r'a' "b" PARTITION BY x ORDER BY y))
---
-ERROR: Syntax error: Unexpected string literal r'a' [at 1:26]
-select * from tvf(TABLE (r'a' "b" PARTITION BY x ORDER BY y))
-                         ^
---
-ALTERNATION GROUP: tvf(TABLE ("a" PARTITION BY x))
---
-ERROR: Syntax error: Unexpected string literal "a" [at 1:26]
-select * from tvf(TABLE ("a" PARTITION BY x))
-                         ^
---
-ALTERNATION GROUP: tvf(TABLE ("a" ORDER BY y))
---
-ERROR: Syntax error: Unexpected string literal "a" [at 1:26]
-select * from tvf(TABLE ("a" ORDER BY y))
-                         ^
 ==
 
-# Not supported yet in TABLE and DESCRIBE.
-{{TABLE 'a.csv'|DESCRIBE 'a.csv'}}
---
-ALTERNATION GROUP: TABLE 'a.csv'
---
-ERROR: Syntax error: Unexpected string literal 'a.csv' [at 1:7]
-TABLE 'a.csv'
-      ^
---
-ALTERNATION GROUP: DESCRIBE 'a.csv'
+# Not supported yet in DESCRIBE.
+DESCRIBE 'a.csv'
 --
 ERROR: Syntax error: Unexpected string literal 'a.csv' [at 1:10]
 DESCRIBE 'a.csv'

@@ -17,17 +17,21 @@
 #include "googlesql/public/types/enum_type.h"
 
 #include <string>
+#include <vector>
 
 #include "googlesql/public/functions/rounding_mode.pb.h"
 #include "googlesql/public/language_options.h"
+#include "googlesql/public/type.pb.h"
 #include "googlesql/public/types/array_type.h"
 #include "googlesql/public/types/type.h"
+#include "googlesql/public/types/type_deserializer.h"
 #include "googlesql/public/types/type_factory.h"
 #include "googlesql/testdata/bad_test_schema.pb.h"
 #include "googlesql/testdata/recursive_schema.pb.h"
 #include "googlesql/testdata/test_schema.pb.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "google/protobuf/descriptor.h"
 
@@ -37,6 +41,7 @@ using google::protobuf::EnumDescriptor;
 using testing::ElementsAre;
 using testing::IsEmpty;
 using testing::NotNull;
+using absl_testing::IsOkAndHolds;
 
 bool TestEquals(const Type* type1, const Type* type2) {
   // Test that Equivalent also returns the same thing as Equals for this
@@ -440,6 +445,182 @@ TEST(EnumTypeTest, EnumTypeIsSupported) {
   EXPECT_TRUE(rank_type_enum_type.value()->IsSupportedType(product_external));
   EXPECT_TRUE(rank_type_enum_type.value()->IsSupportedType(product_internal));
   EXPECT_TRUE(rank_type_enum_type.value()->IsSupportedType(proto_base_enabled));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const EnumType* sort_order_enum_type,
+                       types::SortOrderEnumType());
+  EXPECT_FALSE(sort_order_enum_type->IsSupportedType(product_external));
+  EXPECT_FALSE(sort_order_enum_type->IsSupportedType(product_internal));
+  EXPECT_FALSE(sort_order_enum_type->IsSupportedType(proto_base_enabled));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const EnumType* null_order_enum_type,
+                       types::NullOrderEnumType());
+  EXPECT_FALSE(null_order_enum_type->IsSupportedType(product_external));
+  EXPECT_FALSE(null_order_enum_type->IsSupportedType(product_internal));
+  EXPECT_FALSE(null_order_enum_type->IsSupportedType(proto_base_enabled));
+
+  LanguageOptions array_sort_enabled;
+  array_sort_enabled.EnableLanguageFeature(FEATURE_ARRAY_SORT);
+  EXPECT_TRUE(sort_order_enum_type->IsSupportedType(array_sort_enabled));
+  EXPECT_TRUE(null_order_enum_type->IsSupportedType(array_sort_enabled));
+
+  LanguageOptions product_external_array_sort_enabled = product_external;
+  product_external_array_sort_enabled.EnableLanguageFeature(FEATURE_ARRAY_SORT);
+  EXPECT_TRUE(sort_order_enum_type->IsSupportedType(
+      product_external_array_sort_enabled));
+  EXPECT_TRUE(null_order_enum_type->IsSupportedType(
+      product_external_array_sort_enabled));
+
+  TypeFactory factory;
+  const EnumType* non_opaque_sort_order = nullptr;
+  GOOGLESQL_ASSERT_OK(factory.MakeEnumType(sort_order_enum_type->enum_descriptor(),
+                                 &non_opaque_sort_order));
+  EXPECT_FALSE(non_opaque_sort_order->IsSupportedType(
+      product_external_array_sort_enabled));
+
+  const EnumType* non_opaque_null_order = nullptr;
+  GOOGLESQL_ASSERT_OK(factory.MakeEnumType(null_order_enum_type->enum_descriptor(),
+                                 &non_opaque_null_order));
+  EXPECT_FALSE(non_opaque_null_order->IsSupportedType(
+      product_external_array_sort_enabled));
+}
+
+TEST(EnumTypeTest, ArraySortEnumsOpaquePropertiesSortOrder) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const EnumType* sort_order, types::SortOrderEnumType());
+  ASSERT_THAT(sort_order, NotNull());
+  EXPECT_TRUE(sort_order->IsOpaque());
+  EXPECT_EQ(sort_order->ShortTypeName(), "SORT_ORDER");
+  EXPECT_EQ(sort_order->TypeName(), "SORT_ORDER");
+  const google::protobuf::EnumDescriptor* sort_desc = sort_order->enum_descriptor();
+  ASSERT_THAT(sort_desc, NotNull());
+
+  EXPECT_FALSE(sort_order->IsValidEnumValue(
+      sort_desc->FindValueByName("SORT_ORDER_INVALID")));
+
+  EXPECT_TRUE(sort_order->IsValidEnumValue(sort_desc->FindValueByName("ASC")));
+  EXPECT_TRUE(sort_order->IsValidEnumValue(sort_desc->FindValueByName("DESC")));
+}
+
+TEST(EnumTypeTest, ArraySortEnumsOpaquePropertiesNullOrder) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const EnumType* null_order, types::NullOrderEnumType());
+  ASSERT_THAT(null_order, NotNull());
+  EXPECT_TRUE(null_order->IsOpaque());
+  EXPECT_EQ(null_order->ShortTypeName(), "NULL_ORDER");
+  EXPECT_EQ(null_order->TypeName(), "NULL_ORDER");
+
+  const google::protobuf::EnumDescriptor* null_desc = null_order->enum_descriptor();
+  ASSERT_THAT(null_desc, NotNull());
+  EXPECT_FALSE(null_order->IsValidEnumValue(
+      null_desc->FindValueByName("NULL_ORDER_INVALID")));
+  EXPECT_TRUE(
+      null_order->IsValidEnumValue(null_desc->FindValueByName("NULLS_FIRST")));
+  EXPECT_TRUE(
+      null_order->IsValidEnumValue(null_desc->FindValueByName("NULLS_LAST")));
+}
+
+TEST(EnumTypeTest, SortOrderEnumTypeFindNameAndNumber) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const EnumType* sort_order, types::SortOrderEnumType());
+  ASSERT_THAT(sort_order, NotNull());
+
+  absl::string_view name;
+  EXPECT_FALSE(sort_order->FindName(0, &name));
+  EXPECT_TRUE(sort_order->FindName(1, &name));
+  EXPECT_EQ(name, "ASC");
+  EXPECT_TRUE(sort_order->FindName(2, &name));
+  EXPECT_EQ(name, "DESC");
+
+  int number = -1;
+  EXPECT_FALSE(sort_order->FindNumber("SORT_ORDER_INVALID", &number));
+  EXPECT_TRUE(sort_order->FindNumber("ASC", &number));
+  EXPECT_EQ(number, 1);
+  EXPECT_TRUE(sort_order->FindNumber("DESC", &number));
+  EXPECT_EQ(number, 2);
+}
+
+TEST(EnumTypeTest, NullOrderEnumTypeFindNameAndNumber) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const EnumType* null_order, types::NullOrderEnumType());
+  ASSERT_THAT(null_order, NotNull());
+
+  absl::string_view name;
+  EXPECT_FALSE(null_order->FindName(0, &name));
+  EXPECT_TRUE(null_order->FindName(1, &name));
+  EXPECT_EQ(name, "NULLS_FIRST");
+  EXPECT_TRUE(null_order->FindName(2, &name));
+  EXPECT_EQ(name, "NULLS_LAST");
+
+  int number = -1;
+  EXPECT_FALSE(null_order->FindNumber("NULL_ORDER_INVALID", &number));
+  EXPECT_TRUE(null_order->FindNumber("NULLS_FIRST", &number));
+  EXPECT_EQ(number, 1);
+  EXPECT_TRUE(null_order->FindNumber("NULLS_LAST", &number));
+  EXPECT_EQ(number, 2);
+}
+
+TEST(EnumTypeTest, GetOpaqueEnumTypeFromSqlNameArraySortEnumsSortOrder) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const EnumType* sort_order,
+                       types::GetOpaqueEnumTypeFromSqlName("SORT_ORDER"));
+
+  ASSERT_THAT(sort_order, NotNull());
+  EXPECT_THAT(types::SortOrderEnumType(), IsOkAndHolds(sort_order));
+}
+
+TEST(EnumTypeTest,
+     GetOpaqueEnumTypeFromSqlNameArraySortEnumsSortOrderLowercase) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const EnumType* sort_order_lower,
+                       types::GetOpaqueEnumTypeFromSqlName("sort_order"));
+
+  ASSERT_THAT(sort_order_lower, NotNull());
+  EXPECT_THAT(types::SortOrderEnumType(), IsOkAndHolds(sort_order_lower));
+}
+
+TEST(EnumTypeTest, GetOpaqueEnumTypeFromSqlNameArraySortEnumsNullOrder) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const EnumType* null_order,
+                       types::GetOpaqueEnumTypeFromSqlName("NULL_ORDER"));
+
+  ASSERT_THAT(null_order, NotNull());
+  EXPECT_THAT(types::NullOrderEnumType(), IsOkAndHolds(null_order));
+}
+
+TEST(EnumTypeTest,
+     GetOpaqueEnumTypeFromSqlNameArraySortEnumsNullOrderLowercase) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const EnumType* null_order_lower,
+                       types::GetOpaqueEnumTypeFromSqlName("null_order"));
+
+  ASSERT_THAT(null_order_lower, NotNull());
+  EXPECT_THAT(types::NullOrderEnumType(), IsOkAndHolds(null_order_lower));
+}
+
+TEST(EnumTypeTest, SortOrderEnumTypeDeserializerRoundTrip) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const EnumType* sort_order, types::SortOrderEnumType());
+  ASSERT_THAT(sort_order, NotNull());
+
+  TypeProto type_proto;
+  GOOGLESQL_ASSERT_OK(sort_order->SerializeToSelfContainedProto(&type_proto));
+
+  google::protobuf::DescriptorPool pool;
+  GOOGLESQL_ASSERT_OK(TypeDeserializer::DeserializeDescriptorPoolsFromSelfContainedProto(
+      type_proto, {&pool}));
+
+  TypeFactory factory;
+  const std::vector<const google::protobuf::DescriptorPool*> pools = {&pool};
+  EXPECT_THAT(TypeDeserializer(&factory, pools).Deserialize(type_proto),
+              IsOkAndHolds(sort_order));
+}
+
+TEST(EnumTypeTest, NullOrderEnumTypeDeserializerRoundTrip) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const EnumType* null_order, types::NullOrderEnumType());
+  ASSERT_THAT(null_order, NotNull());
+
+  TypeProto type_proto;
+  GOOGLESQL_ASSERT_OK(null_order->SerializeToSelfContainedProto(&type_proto));
+
+  google::protobuf::DescriptorPool pool;
+  GOOGLESQL_ASSERT_OK(TypeDeserializer::DeserializeDescriptorPoolsFromSelfContainedProto(
+      type_proto, {&pool}));
+
+  TypeFactory factory;
+  const std::vector<const google::protobuf::DescriptorPool*> pools = {&pool};
+  EXPECT_THAT(TypeDeserializer(&factory, pools).Deserialize(type_proto),
+              IsOkAndHolds(null_order));
 }
 
 }  // namespace googlesql

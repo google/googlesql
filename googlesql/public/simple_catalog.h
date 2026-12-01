@@ -212,10 +212,10 @@ class SimpleCatalog : public EnumerableCatalog {
   void AddOwnedTable(const Table* table) ABSL_LOCKS_EXCLUDED(mutex_);
 
   // Adds `table` so that FindTableFromString resolves it from the exact STRING
-  // literal `table_literal`, such as FROM '/path/to/file.csv'
-  // (FEATURE_STRING_LITERAL_TABLE_REFERENCES).  Identifier lookups such as
-  // FindTable never return these tables.  Crashes if `table_literal` was
-  // already added.
+  // literal `table_literal`, such as FROM '/path/to/file.csv' or
+  // TABLE '/path/to/file.csv' (FEATURE_STRING_LITERAL_TABLE_REFERENCES).
+  // Identifier lookups such as FindTable never return these tables.  Crashes
+  // if `table_literal` was already added.
   void AddTableForStringLiteral(absl::string_view table_literal,
                                 const Table* table) ABSL_LOCKS_EXCLUDED(mutex_);
   void AddOwnedTableForStringLiteral(absl::string_view table_literal,
@@ -781,9 +781,6 @@ class SimpleCatalog : public EnumerableCatalog {
   absl::StatusOr<SimpleCatalog*> GetOrCreateCatalogForBuiltin(
       absl::Span<const std::string> path, TypeFactory* type_factory)
       ABSL_LOCKS_EXCLUDED(mutex_);
-  absl::StatusOr<SimpleCatalog*> GetOrCreateCatalogForBuiltinLocked(
-      absl::Span<const std::string> path, TypeFactory* type_factory)
-      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
   absl::Status AddBuiltinFunctionsAndTypesImpl(
       const BuiltinFunctionOptions& options, bool add_types);
@@ -914,25 +911,56 @@ class SimpleTable : public Table {
     return full_name_.empty() ? name_ : full_name_;
   }
 
-  int NumColumns() const override { return columns_.size(); }
+  int NumColumns() const override {
+    return HasColumnList() ? static_cast<int>(columns_.size()) : 0;
+  }
   const Column* GetColumn(int i) const override {
     // Note: The column interface does not define what should happen
     // when `i` is out of range.
-    if (i < 0 || i >= columns_.size()) {
+    if (!HasColumnList() || i < 0 || i >= columns_.size()) {
       return nullptr;
     }
     return columns_[i];
   }
   const Column* FindColumnByName(const std::string& name) const override;
   std::optional<std::vector<int>> PrimaryKey() const override {
-    return primary_key_;
-  };
+    return HasColumnList() ? primary_key_ : std::nullopt;
+  }
   std::optional<std::vector<int>> RowIdentityColumns() const override {
+    if (!HasColumnList()) {
+      return std::nullopt;
+    }
     if (!row_identity_.has_value()) {
       return PrimaryKey();
     }
     return row_identity_;
-  };
+  }
+
+  ColumnListMode GetColumnListMode() const override {
+    return column_list_mode_;
+  }
+
+  // Sets the ColumnListMode for this table. In non-default modes,
+  // googlesql::Table interface functions which assume a list of known columns,
+  // or which work based on column index, return empty/null results. Instead,
+  // columns must be resolved via ListLazyColumns or FindLazyColumns. Reference
+  // googlesql::Table for more details.
+  //
+  // Note: The SimpleTable implementation still uses the same backing data
+  // structures, and can be freely switched between default and non-default
+  // column list modes to change the behavior. APIs which are part of
+  // SimpleTable (not part of the googlesql::Table interface) also allow working
+  // with columns by index.
+  void set_column_list_mode(ColumnListMode value) { column_list_mode_ = value; }
+
+  absl::StatusOr<std::vector<const Column*>> ListLazyColumns(
+      LazyColumnsTableScanContext* context,
+      const Catalog::FindOptions& options) const override;
+
+  absl::StatusOr<FindLazyColumnsResult> FindLazyColumns(
+      const absl::Span<const std::string>& column_names,
+      LazyColumnsTableScanContext* context,
+      const Catalog::FindOptions& options) const override;
 
   bool IsValueTable() const override { return is_value_table_; }
 
@@ -994,7 +1022,8 @@ class SimpleTable : public Table {
       std::function<absl::StatusOr<std::unique_ptr<EvaluatorTableIterator>>(
           absl::Span<const int>)>;
 
-  // Sets a factory to be returned by CreateEvaluatorTableIterator().
+  // Sets a factory which will be used to construct the iterator returned by
+  // CreateEvaluatorTableIterator[FromColumns]().
   // CAVEAT: This is not preserved by serialization/deserialization. It is only
   // relevant to users of the evaluator API defined in public/evaluator.h.
   void SetEvaluatorTableIteratorFactory(
@@ -1006,7 +1035,7 @@ class SimpleTable : public Table {
   // Convenience method that calls SetEvaluatorTableIteratorFactory to
   // correspond to a list of rows. More specifically, sets the table contents
   // to a copy of 'rows' and sets up a callback to return those values when
-  // CreateEvaluatorTableIterator() is called.
+  // CreateEvaluatorTableIterator[FromColumns]() is called.
   // CAVEAT: This is not preserved by serialization/deserialization.  It is only
   // relevant to users of the evaluator API defined in public/evaluator.h.
   void SetContents(absl::Span<const std::vector<Value>> rows);
@@ -1017,6 +1046,10 @@ class SimpleTable : public Table {
   absl::StatusOr<std::unique_ptr<EvaluatorTableIterator>>
   CreateEvaluatorTableIterator(
       absl::Span<const int> column_idxs) const override;
+
+  absl::StatusOr<std::unique_ptr<EvaluatorTableIterator>>
+  CreateEvaluatorTableIteratorFromColumns(
+      absl::Span<const Column* const> column_list) const override;
 
   // Sets the `anonymization_info_` with the specified `userid_column_name`
   // (overwriting any previous anonymization info).  An error is returned if
@@ -1075,6 +1108,10 @@ class SimpleTable : public Table {
   int64_t num_rows() const { return num_rows_; }
 
  private:
+  friend class SimpleCatalogTestFriend;
+
+  const Column* FindColumnByNameInternal(absl::string_view name) const;
+
   // Insert a column to columns_map_. Return error when
   // allow_anonymous_column_name_ or allow_duplicate_column_names_ are violated.
   // Furthermore, if the column's name is duplicated, it's recorded in
@@ -1097,6 +1134,7 @@ class SimpleTable : public Table {
   bool allow_anonymous_column_name_ = false;
   bool anonymous_column_seen_ = false;
   bool allow_duplicate_column_names_ = false;
+  ColumnListMode column_list_mode_ = ColumnListMode::DEFAULT;
 
   // We use shared_ptrs to handle calls to SetContets() while there are
   // iterators outstanding.

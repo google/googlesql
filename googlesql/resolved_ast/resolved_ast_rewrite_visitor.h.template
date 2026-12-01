@@ -32,7 +32,9 @@
 #include "googlesql/resolved_ast/resolved_ast_builder.h"
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "absl/status/status.h"
+#include "googlesql/base/status_macros.h"
 #include "absl/status/statusor.h"
+#include "absl/types/span.h"
 #include "googlesql/base/ret_check.h"
 
 namespace googlesql {
@@ -120,6 +122,38 @@ class ResolvedASTRewriteVisitor {
 
 # endfor
 
+  // Called when entering and exiting a correlation-scope boundary (e.g.,
+  // ResolvedSubqueryExpr::subquery, ResolvedInlineLambda::body, lateral
+  // ResolvedJoinScan::right_scan, or ResolvedGraphCallScan::subquery).
+  //
+  // Both hooks receive the boundary node's `parameter_list`:
+  // - EnterCorrelationScope() receives a read-only view of `parameter_list`
+  //   before the inner correlation-scope child is visited.
+  // - ExitCorrelationScope() receives a mutable reference to `parameter_list`
+  //   after the inner child is visited and may mutate it in place (e.g.,
+  //   adding, expanding, or pruning entries) before it is reassigned onto the
+  //   node's builder.
+  //
+  // Visitation order contract: DefaultVisit() guarantees that `parameter_list`
+  // is visited in the enclosing scope *after* the correlation-scope child and
+  // ExitCorrelationScope(), regardless of field declaration order. Enclosing
+  // scopes therefore observe the post-ExitCorrelationScope `parameter_list`
+  // (pruned entries are not visited in the enclosing scope, whereas newly added
+  // or rewritten entries are). Other sibling fields outside the correlation
+  // boundary (e.g., in_expr, hint_list, left_scan, join_expr, non-lateral
+  // right_scan, and input_scan) are visited in the enclosing scope without
+  // triggering these hooks. ExitCorrelationScope() is not called if
+  // EnterCorrelationScope() or visiting the inner child returns non-OK.
+  virtual absl::Status EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>>
+          parameter_list) {
+    return absl::OkStatus();
+  }
+  virtual absl::Status ExitCorrelationScope(
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list) {
+    return absl::OkStatus();
+  }
+
  private:
   template <typename ExpectedReturnT>
   static absl::StatusOr<std::unique_ptr<const ExpectedReturnT>> VerifyType(
@@ -151,6 +185,24 @@ class ResolvedASTRewriteVisitor {
       node = *std::move(result);
     }
     return nodes;
+  }
+
+  // Helper function to visit a child that may enter a correlation scope.
+  template <typename ChildT, typename BuilderT>
+  absl::StatusOr<std::unique_ptr<const ChildT>> VisitCorrelationChild(
+      bool enters_scope, std::unique_ptr<const ChildT> child,
+      BuilderT& builder) {
+    if (!enters_scope) {
+      return Dispatch<ChildT>(std::move(child));
+    }
+    GOOGLESQL_RETURN_IF_ERROR(EnterCorrelationScope(builder.parameter_list()));
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ChildT> result,
+                     Dispatch<ChildT>(std::move(child)));
+    std::vector<std::unique_ptr<const ResolvedColumnRef>> params =
+        builder.release_parameter_list();
+    GOOGLESQL_RETURN_IF_ERROR(ExitCorrelationScope(params));
+    builder.set_parameter_list(std::move(params));
+    return result;
   }
 
 # for node in nodes if not node.is_abstract

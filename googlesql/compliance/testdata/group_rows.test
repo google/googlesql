@@ -1311,3 +1311,52 @@ GROUP BY team
 ORDER BY team
 --
 ARRAY<STRUCT<team STRING, INT64>>[known order:{"A", 10}, {"B", 5}]
+==
+
+# Full aggregation (no GROUP BY) with WITH GROUP ROWS over empty input.
+[name=group_rows_full_aggregation_empty_input]
+SELECT
+  (
+    WITH gr() AS GROUP ROWS
+    SELECT COUNT(*) + 1
+    FROM gr()
+  ) AS cnt_plus_one,
+  "anya" IN (
+    WITH gr() AS GROUP ROWS
+    SELECT name
+    FROM gr()
+  ) AS has_anya
+FROM TestTable
+WHERE false
+--
+ARRAY<STRUCT<cnt_plus_one INT64, has_anya BOOL>>[{1, false}]
+==
+
+# Group rows subquery alongside an aggregate function with ORDER BY and LIMIT.
+[name=group_rows_with_order_by_and_limit_in_aggregate]
+[required_features=WITH_ON_SUBQUERY,WITH_GROUP_ROWS,ORDER_BY_IN_AGGREGATE,LIMIT_IN_AGGREGATE]
+SELECT
+  team,
+  ARRAY_AGG(name ORDER BY id DESC LIMIT 1) AS top_name,
+  ARRAY(
+    WITH gr() AS GROUP ROWS
+    SELECT id
+    FROM gr()
+    ORDER BY id
+  ) AS ids
+FROM TestTable
+GROUP BY team
+ORDER BY team
+--
+ARRAY<STRUCT<team STRING, top_name ARRAY<>, ids ARRAY<>>>[known order:
+  {
+    "A",
+    ARRAY<STRING>["boren"],
+    ARRAY<INT64>[unknown order:1, 2]
+  },
+  {
+    "B",
+    ARRAY<STRING>["carot"],
+    ARRAY<INT64>[3]
+  }
+]

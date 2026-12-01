@@ -60,6 +60,7 @@
 #include "googlesql/scripting/serialization_helpers.h"
 #include "googlesql/scripting/stack_frame.h"
 #include "googlesql/scripting/type_aliases.h"
+#include "absl/cleanup/cleanup.h"
 #include "absl/container/flat_hash_set.h"
 #include "googlesql/base/check.h"
 #include "absl/log/log.h"
@@ -116,6 +117,20 @@ ParsedScript::QueryParameters GetQueryParameters(
   } else {
     return static_cast<int64_t>(std::get<ParameterValueList>(*params).size());
   }
+}
+
+// Returns the name under which the size of the EXECUTE IMMEDIATE USING
+// positional parameter at 0-based <index> is tracked. Each positional parameter
+// needs its own name so that all of them count towards the memory limit.
+IdString PositionalParameterName(IdStringPool* id_string_pool, size_t index) {
+  return id_string_pool->Make(absl::StrCat("positional parameter ", index + 1));
+}
+
+const ParsedScriptOptions& GetRoutineParsedScriptOptions(
+    const ScriptExecutorOptions& options) {
+  return options.routine_parsed_script_options().has_value()
+             ? *options.routine_parsed_script_options()
+             : options.parsed_script_options();
 }
 }  // namespace
 
@@ -1501,7 +1516,7 @@ absl::Status ScriptExecutorImpl::ExecuteCallStatement() {
                    ParsedScript::CreateForRoutine(
                        procedure_definition->body(), GetParserOptions(),
                        options_.error_message_options(), arguments_map,
-                       options_.parsed_script_options()));
+                       GetRoutineParsedScriptOptions(options_)));
   const ControlFlowNode* start_node =
       parsed_script->control_flow_graph().start_node();
   // For empty procedure, we don't have to create a stack frame, only assign
@@ -1572,7 +1587,7 @@ absl::Status ScriptExecutorImpl::UpdateAnalyzerOptionParameters(
 absl::StatusOr<
     std::optional<std::variant<ParameterValueList, ParameterValueMap>>>
 ScriptExecutorImpl::EvaluateDynamicParams(
-    const ASTExecuteUsingClause* using_clause,
+    const ASTExecuteUsingClause* using_clause, IdStringPool* id_string_pool,
     VariableSizesMap* variable_sizes_map) {
   // TODO: Refactor this into parsed_script.cc
   const ASTNode* curr_ast_node = callstack_.back().current_node()->ast_node();
@@ -1595,17 +1610,17 @@ ScriptExecutorImpl::EvaluateDynamicParams(
     GOOGLESQL_ASSIGN_OR_RETURN(Value param_value, evaluator_->EvaluateScalarExpression(
                                             *this, param_statement_segment,
                                             /*target_type=*/nullptr));
+    // USING parameters are not script variables, so the evaluator is not
+    // notified about them. Their sizes still count towards the memory limit.
     if (std::holds_alternative<ParameterValueMap>(*stack_params)) {
       if (using_arg->alias() == nullptr) {
         return MakeScriptExceptionAt(curr_ast_node)
                << "EXECUTE IMMEDIATE USING parameters must be all positional "
                   "or all named.";
       }
-      VariableChange var = {using_arg->alias()->GetAsIdString(), param_value,
-                            TypeParameters()};
-      GOOGLESQL_RETURN_IF_ERROR(OnVariablesValueChangedWithSizeCheck(
-          /*notify_evaluator=*/true, callstack_.back(), using_arg->expression(),
-          {var}, variable_sizes_map));
+      GOOGLESQL_RETURN_IF_ERROR(UpdateAndCheckVariableSize(
+          using_arg->expression(), using_arg->alias()->GetAsIdString(),
+          param_value.physical_byte_size(), variable_sizes_map));
       std::string param_name =
           absl::AsciiStrToLower(using_arg->alias()->GetAsString());
       // Params must be all unique (map::insert will return true in its second
@@ -1624,18 +1639,42 @@ ScriptExecutorImpl::EvaluateDynamicParams(
                << "EXECUTE IMMEDIATE USING parameters must be all positional "
                   "or all named.";
       }
-      // TODO: Use better name when reporting positional parameter
-      // size error
-      VariableChange var = {IdString::MakeGlobal("positional parameter"),
-                            param_value, TypeParameters()};
-      GOOGLESQL_RETURN_IF_ERROR(OnVariablesValueChangedWithSizeCheck(
-          /*notify_evaluator=*/true, callstack_.back(), using_arg->expression(),
-          {var}, variable_sizes_map));
-      std::get<ParameterValueList>(*stack_params).push_back(param_value);
+      ParameterValueList& positional_params =
+          std::get<ParameterValueList>(*stack_params);
+      GOOGLESQL_RETURN_IF_ERROR(UpdateAndCheckVariableSize(
+          using_arg->expression(),
+          PositionalParameterName(id_string_pool, positional_params.size()),
+          param_value.physical_byte_size(), variable_sizes_map));
+      positional_params.push_back(std::move(param_value));
     }
   }
 
   return stack_params;
+}
+
+absl::Status ScriptExecutorImpl::AddParameterSizes(
+    const ASTNode* node,
+    const std::optional<std::variant<ParameterValueList, ParameterValueMap>>&
+        parameters,
+    IdStringPool* id_string_pool, VariableSizesMap* variable_sizes) {
+  if (!parameters.has_value()) {
+    return absl::OkStatus();
+  }
+  if (std::holds_alternative<ParameterValueMap>(*parameters)) {
+    for (const auto& [name, value] : std::get<ParameterValueMap>(*parameters)) {
+      GOOGLESQL_RETURN_IF_ERROR(UpdateAndCheckVariableSize(
+          node, id_string_pool->Make(name), value.physical_byte_size(),
+          variable_sizes));
+    }
+    return absl::OkStatus();
+  }
+  const ParameterValueList& values = std::get<ParameterValueList>(*parameters);
+  for (size_t i = 0; i < values.size(); ++i) {
+    GOOGLESQL_RETURN_IF_ERROR(UpdateAndCheckVariableSize(
+        node, PositionalParameterName(id_string_pool, i),
+        values[i].physical_byte_size(), variable_sizes));
+  }
+  return absl::OkStatus();
 }
 
 absl::Status ScriptExecutorImpl::ExecuteDynamicIntoStatement(
@@ -1779,10 +1818,17 @@ absl::Status ScriptExecutorImpl::ExecuteDynamicStatement() {
   auto id_string_pool = std::make_unique<IdStringPool>();
   VariableSizesMap variable_sizes;
 
+  // The USING parameters are charged to the script's memory usage as they are
+  // evaluated, and the charge is released when the dynamic SQL stack frame that
+  // owns them exits. If that stack frame is never pushed, release it here.
+  absl::Cleanup release_parameter_memory =
+      [this, memory_usage_without_parameters = total_memory_usage_] {
+        total_memory_usage_ = memory_usage_without_parameters;
+      };
   GOOGLESQL_ASSIGN_OR_RETURN(
       auto stack_params,
       EvaluateDynamicParams(execute_immediate_statement->using_clause(),
-                            &variable_sizes));
+                            id_string_pool.get(), &variable_sizes));
   if (execute_immediate_statement->into_clause() != nullptr) {
     auto into_ids = execute_immediate_statement->into_clause()
                         ->identifiers()
@@ -1859,6 +1905,8 @@ absl::Status ScriptExecutorImpl::ExecuteDynamicStatement() {
   }
 
   if (options_.dry_run()) {
+    // No dynamic SQL stack frame is pushed in dry runs.
+    std::move(release_parameter_memory).Invoke();
     GOOGLESQL_RETURN_IF_ERROR(AdvancePastCurrentStatement(absl::OkStatus()));
   } else {
     // Variable_sizes must be included to update the stack frame memory with
@@ -1869,6 +1917,7 @@ absl::Status ScriptExecutorImpl::ExecuteDynamicStatement() {
         std::move(parsed_script), start_node, {}, std::move(variable_sizes), {},
         std::move(procedure_definition), std::move(id_string_pool),
         stack_params, /*for_loop_stack=*/{}));
+    std::move(release_parameter_memory).Cancel();
 
     if (execute_immediate_statement->into_clause() != nullptr) {
       auto into_ids = execute_immediate_statement->into_clause()
@@ -2124,7 +2173,7 @@ absl::Status ScriptExecutorImpl::SetStateInternal(
                        ParsedScript::CreateForRoutine(
                            procedure_definition->body(), GetParserOptions(),
                            options_.error_message_options(), arguments_map,
-                           options_.parsed_script_options()));
+                           GetRoutineParsedScriptOptions(options_)));
     } else {
       GOOGLESQL_RET_CHECK_EQ(new_callstack.size(), 0)
           << "Procedure definition is missing";
@@ -2182,6 +2231,11 @@ absl::Status ScriptExecutorImpl::SetStateInternal(
     GOOGLESQL_RETURN_IF_ERROR(DeserializeParametersProto(
         stack_frame_state.parameters(), &new_parameters, &descriptor_pool_,
         id_string_pool.get(), type_factory_));
+    if (next_node != nullptr) {
+      GOOGLESQL_RETURN_IF_ERROR(AddParameterSizes(next_node, new_parameters,
+                                        id_string_pool.get(),
+                                        &new_variable_sizes));
+    }
     new_callstack.emplace_back(StackFrameImpl(
         std::move(parsed_script), next_cfg_node, std::move(new_variables),
         std::move(new_variable_sizes), std::move(new_variable_type_params),
@@ -2485,6 +2539,7 @@ absl::Status ScriptExecutorImpl::DestroyVariables(
 absl::Status ScriptExecutorImpl::AssignOutArguments(
     const ProcedureDefinition& procedure_definition,
     const VariableMap& argument_map, StackFrameImpl* frame_return_to) {
+  GOOGLESQL_RET_CHECK_NE(frame_return_to, nullptr);
   if (procedure_definition.is_dynamic_sql()) {
     return absl::OkStatus();
   }
@@ -2511,13 +2566,9 @@ absl::Status ScriptExecutorImpl::AssignOutArguments(
         Value to_value,
         CastValueToType(from_value_iter->second, to_value_iter->second.type()));
 
-    // Use the previous stack frame since the variables for OUT arguments need
-    // to be defined at least one level up or at the root level.
-    int64_t var_declaration_stack =
-        callstack_.size() >= 2 ? callstack_.size() - 2 : 0;
     VariableChange var = {passed_in_variable, to_value, TypeParameters()};
     GOOGLESQL_RETURN_IF_ERROR(OnVariablesValueChangedWithSizeCheck(
-        /*notify_evaluator=*/true, callstack_[var_declaration_stack],
+        /*notify_evaluator=*/true, *frame_return_to,
         frame_return_to->current_node()->ast_node(), {var},
         frame_return_to->mutable_variable_sizes()));
     to_value_iter->second = to_value;

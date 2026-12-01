@@ -417,11 +417,52 @@ SELECT * FROM hop(TABLE TableWithTimestampColumn, "ts_col", INTERVAL 1 DAY, - IN
 ERROR: generic::out_of_range: Step size cannot be negative.
 ==
 [required_features=INTERVAL_TYPE,TABLE_VALUED_FUNCTIONS,TUMBLE_HOP_TVFS]
-[name=window_generation_underflow]
+[name=min_timestamp_no_underflow]
 WITH CteWithMinTimestamp AS (
   SELECT TIMESTAMP '0001-01-01 00:00:00+00' AS ts_col
 )
 SELECT * FROM hop(TABLE CteWithMinTimestamp, "ts_col", INTERVAL 1 DAY, INTERVAL 1 DAY);
+--
+ARRAY<STRUCT<
+        ts_col TIMESTAMP,
+        WINDOW_START TIMESTAMP,
+        WINDOW_END TIMESTAMP
+      >>
+[{
+   0001-01-01 00:00:00+00,
+   0001-01-01 00:00:00+00,
+   0001-01-02 00:00:00+00
+ }]
+==
+[required_features=INTERVAL_TYPE,TABLE_VALUED_FUNCTIONS,TUMBLE_HOP_TVFS]
+[name=min_timestamp_multi_window_no_underflow]
+WITH CteNearMinTimestamp AS (
+  SELECT TIMESTAMP '0001-01-02 00:00:00+00' AS ts_col
+)
+SELECT * FROM hop(TABLE CteNearMinTimestamp, "ts_col", INTERVAL 2 DAY, INTERVAL 1 DAY);
+--
+ARRAY<STRUCT<
+        ts_col TIMESTAMP,
+        WINDOW_START TIMESTAMP,
+        WINDOW_END TIMESTAMP
+      >>
+[unknown order:{
+                 0001-01-02 00:00:00+00,
+                 0001-01-01 00:00:00+00,
+                 0001-01-03 00:00:00+00
+               },
+               {
+                 0001-01-02 00:00:00+00,
+                 0001-01-02 00:00:00+00,
+                 0001-01-04 00:00:00+00
+               }]
+==
+[required_features=INTERVAL_TYPE,TABLE_VALUED_FUNCTIONS,TUMBLE_HOP_TVFS]
+[name=window_generation_underflow]
+WITH CteWithMinTimestamp AS (
+  SELECT TIMESTAMP '0001-01-01 00:00:00+00' AS ts_col
+)
+SELECT * FROM hop(TABLE CteWithMinTimestamp, "ts_col", INTERVAL 2 DAY, INTERVAL 1 DAY);
 --
 ERROR: generic::out_of_range: Bucket for 0001-01-01 00:00:00+00 is outside of timestamp range
 ==

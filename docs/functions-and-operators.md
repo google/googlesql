@@ -523,6 +523,12 @@ ambiguity. For example:
 </tr>
 
 <tr>
+  <td><a href="#element_definition_name_is_predicate"><code>ELEMENT_DEFINITION_NAME_IS</code> predicate</a>
+</td>
+  <td>In a graph, checks if an element corresponds to a specified element table definition.</td>
+</tr>
+
+<tr>
   <td><a href="#is_destination_predicate"><code>IS DESTINATION</code> predicate</a>
 </td>
   <td>In a graph, checks to see if a node is or isn't the destination of an edge.</td>
@@ -2247,6 +2253,7 @@ GoogleSQL supports the following logical operators in
 GoogleSQL supports the following graph-specific predicates in
 graph expressions. A predicate can produce `TRUE`, `FALSE`, or `NULL`.
 
++ [`ELEMENT_DEFINITION_NAME_IS` predicate][element-definition-name-is-predicate]
 + [`PROPERTY_EXISTS` predicate][property-exists-predicate]
 +   [`IS SOURCE` predicate][is-source-predicate]
 +   [`IS DESTINATION` predicate][is-destination-predicate]
@@ -2254,6 +2261,8 @@ graph expressions. A predicate can produce `TRUE`, `FALSE`, or `NULL`.
 +   [`SAME` predicate][same-predicate]
 
 [all-different-predicate]: #all_different_predicate
+
+[element-definition-name-is-predicate]: #element_definition_name_is_predicate
 
 [property-exists-predicate]: #property_exists_predicate
 
@@ -2264,6 +2273,44 @@ graph expressions. A predicate can produce `TRUE`, `FALSE`, or `NULL`.
 [is-labeled-predicate]: #is_labeled_predicate
 
 [same-predicate]: #same_predicate
+
+### `ELEMENT_DEFINITION_NAME_IS` predicate 
+<a id="element_definition_name_is_predicate"></a>
+
+```googlesql
+ELEMENT_DEFINITION_NAME_IS(element, element_table_name)
+```
+
+**Description**
+
+In a graph, checks if an element corresponds to a specified element table
+definition. Can produce `TRUE`, `FALSE`, or `NULL`. Returns `NULL` if `element`
+is `NULL`.
+
+Arguments:
+
++ `element`: The graph pattern variable or `GRAPH_ELEMENT` expression for a
+  node or edge element.
++ `element_table_name`: An identifier that specifies an element table
+  definition in the graph. If `element_table_name` doesn't exist in the graph,
+  or if its kind (node or edge) doesn't match `element`, an error is produced.
+  `element_table_name` is resolved in a case-insensitive manner.
+
+**Example**
+
+```googlesql
+GRAPH FinGraph
+MATCH (n:Person|Account WHERE ELEMENT_DEFINITION_NAME_IS(n, Person))
+RETURN n.name
+
+/*------+
+ | name |
+ +------+
+ | Alex |
+ | Dana |
+ | Lee  |
+ +------*/
+```
 
 ### `IS DESTINATION` predicate 
 <a id="is_destination_predicate"></a>
@@ -7528,7 +7575,7 @@ This function supports specifying [collation][collation].
 
 **Supported Argument Types**
 
-Any [orderable data type][agg-data-type-properties] except for `ARRAY`.
+Any [orderable data type][agg-data-type-properties].
 
 **Return Data Types**
 
@@ -7621,7 +7668,7 @@ This function supports specifying [collation][collation].
 
 **Supported Argument Types**
 
-Any [orderable data type][agg-data-type-properties] except for `ARRAY`.
+Any [orderable data type][agg-data-type-properties].
 
 **Return Data Types**
 
@@ -19179,6 +19226,16 @@ GoogleSQL supports the following GQL functions:
 <tr>
   <td>
     
+    <a href="#element_definition_name_is"><code>ELEMENT_DEFINITION_NAME_IS</code></a>
+
+    
+  </td>
+  <td>Checks if a graph element corresponds to a specified element table definition.</td>
+</tr>
+
+<tr>
+  <td>
+    
     <a href="#element_id"><code>ELEMENT_ID</code></a>
 
     
@@ -19441,6 +19498,59 @@ RETURN
 ```
 
  
+
+### `ELEMENT_DEFINITION_NAME_IS`
+
+```googlesql
+ELEMENT_DEFINITION_NAME_IS(element, element_table_name)
+```
+
+**Description**
+
+Checks if a graph element corresponds to a specified element table definition in
+the property graph. Returns `TRUE` if `element` corresponds to
+`element_table_name`, otherwise returns `FALSE`.
+
+**Definitions**
+
++   `element`: A `GRAPH_ELEMENT` value that represents a node or edge element.
++   `element_table_name`: An identifier that specifies an element table
+    definition in the property graph of `element`. `element_table_name` is
+    resolved in a case-insensitive manner.
+
+**Details**
+
+Returns `NULL` if `element` is `NULL`.
+
+Returns an error if `element_table_name` doesn't exist in the property graph, or
+if the kind of `element_table_name` (node or edge) doesn't match the kind of
+`element`.
+
+**Return type**
+
+`BOOL`
+
+**Examples**
+
+```googlesql
+GRAPH FinGraph
+MATCH (n:Person|Account)
+RETURN
+  n.id,
+  ELEMENT_DEFINITION_NAME_IS(n, Person) AS is_person,
+  ELEMENT_DEFINITION_NAME_IS(n, Account) AS is_account
+
+/*----+-----------+------------+
+ | id | is_person | is_account |
+ +----+-----------+------------+
+ | 7  | FALSE     | TRUE       |
+ | 16 | FALSE     | TRUE       |
+ | 20 | FALSE     | TRUE       |
+ | 1  | TRUE      | FALSE      |
+ | 2  | TRUE      | FALSE      |
+ | 3  | TRUE      | FALSE      |
+ +----+-----------+------------*/
+```
 
 ### `ELEMENT_ID`
 

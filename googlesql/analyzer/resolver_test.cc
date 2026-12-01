@@ -134,6 +134,15 @@ class ResolverTest : public ::testing::Test {
     resolver_->Reset("" /* sql */);
   }
 
+  // Parses and resolves `sql` with `resolver_`, returning the first error.
+  absl::Status ParseAndResolveStatement(absl::string_view sql) {
+    std::unique_ptr<ParserOutput> parser_output;
+    GOOGLESQL_RETURN_IF_ERROR(ParseStatement(sql, ParserOptions(), &parser_output));
+    std::unique_ptr<const ResolvedStatement> resolved_ast;
+    return resolver_->ResolveStatement(sql, parser_output->statement(),
+                                       &resolved_ast);
+  }
+
   void ResolveSimpleTypeName(absl::string_view name,
                              const Type* expected_type) {
     const Type* type;
@@ -621,85 +630,90 @@ TEST_F(ResolverTest, ResolveTypeInvalidTypeNameTests) {
       StatusIs(_, HasSubstr("Type with collation name is not supported")));
 }
 
-TEST_F(ResolverTest, TestErrorCatalogNameTests) {
-  std::unique_ptr<ErrorCatalog> error_catalog;
-  GOOGLESQL_ASSERT_OK(
-      ErrorCatalog::Create(absl::StatusCode::kInvalidArgument, &error_catalog));
-  ResetResolver(error_catalog.get());
+namespace {
 
-  // Name lookups into the error_catalog return an error (INVALID_ARGUMENT)
-  std::unique_ptr<ParserOutput> parser_output;
-  std::unique_ptr<const ResolvedStatement> resolved_ast;
+struct ErrorCatalogTestCase {
+  absl::string_view test_name;
+  absl::string_view sql;
+  absl::string_view expected_error_substr;
+  std::vector<LanguageFeature> extra_features = {};
+};
 
-  // Table
-  const std::string query_with_table = "SELECT * FROM T";
-  GOOGLESQL_ASSERT_OK(ParseStatement(query_with_table, ParserOptions(), &parser_output));
-  EXPECT_THAT(resolver_->ResolveStatement(
-                  query_with_table, parser_output->statement(), &resolved_ast),
+}  // namespace
+
+// Name lookups into an ErrorCatalog return INVALID_ARGUMENT errors, which the
+// resolver propagates as is.
+class ResolverErrorCatalogTest
+    : public ResolverTest,
+      public ::testing::WithParamInterface<ErrorCatalogTestCase> {
+ protected:
+  void SetUp() override {
+    ResolverTest::SetUp();
+    GOOGLESQL_ASSERT_OK(ErrorCatalog::Create(absl::StatusCode::kInvalidArgument,
+                                   &error_catalog_));
+    ResetResolver(error_catalog_.get());
+  }
+
+  std::unique_ptr<ErrorCatalog> error_catalog_;
+};
+
+TEST_P(ResolverErrorCatalogTest, PropagatesCatalogError) {
+  const ErrorCatalogTestCase& test_case = GetParam();
+  if (!test_case.extra_features.empty()) {
+    for (LanguageFeature feature : test_case.extra_features) {
+      analyzer_options_.mutable_language()->EnableLanguageFeature(feature);
+    }
+    ResetResolver(error_catalog_.get());
+  }
+  EXPECT_THAT(ParseAndResolveStatement(test_case.sql),
               StatusIs(absl::StatusCode::kInvalidArgument,
-                       HasSubstr("FindTable error")));
-
-  // Type
-  const std::string query_with_type = "SELECT cast(1 as foo_type)";
-  GOOGLESQL_ASSERT_OK(ParseStatement(query_with_type, ParserOptions(), &parser_output));
-  EXPECT_THAT(resolver_->ResolveStatement(
-                  query_with_type, parser_output->statement(), &resolved_ast),
-              StatusIs(absl::StatusCode::kInvalidArgument,
-                       HasSubstr("FindType error")));
-
-  // Procedure
-  const std::string query_with_procedure = "CALL foo()";
-  GOOGLESQL_ASSERT_OK(
-      ParseStatement(query_with_procedure, ParserOptions(), &parser_output));
-  EXPECT_THAT(
-      resolver_->ResolveStatement(query_with_procedure,
-                                  parser_output->statement(), &resolved_ast),
-      StatusIs(absl::StatusCode::kInvalidArgument,
-               HasSubstr("FindProcedure error")));
-
-  // Constant
-  const std::string query_with_constant = "SELECT constant";
-  GOOGLESQL_ASSERT_OK(
-      ParseStatement(query_with_constant, ParserOptions(), &parser_output));
-  EXPECT_THAT(
-      resolver_->ResolveStatement(query_with_constant,
-                                  parser_output->statement(), &resolved_ast),
-      StatusIs(absl::StatusCode::kInvalidArgument,
-               HasSubstr("FindConstant error")));
-
-  // Function
-  const std::string query_with_function = "SELECT foo()";
-  GOOGLESQL_ASSERT_OK(
-      ParseStatement(query_with_function, ParserOptions(), &parser_output));
-  EXPECT_THAT(
-      resolver_->ResolveStatement(query_with_function,
-                                  parser_output->statement(), &resolved_ast),
-      StatusIs(absl::StatusCode::kInvalidArgument,
-               HasSubstr("Invalid function foo")));
-
-  // TableValuedFunction
-  const std::string query_with_tvf = "SELECT * from foo()";
-  GOOGLESQL_ASSERT_OK(ParseStatement(query_with_tvf, ParserOptions(), &parser_output));
-  EXPECT_THAT(resolver_->ResolveStatement(
-                  query_with_tvf, parser_output->statement(), &resolved_ast),
-              StatusIs(absl::StatusCode::kInvalidArgument,
-                       HasSubstr("Invalid table-valued function foo")));
-
-  // STRING literal table reference: errors other than NOT_FOUND from
-  // FindTableFromString are returned as is.
-  analyzer_options_.mutable_language()->EnableLanguageFeature(
-      FEATURE_STRING_LITERAL_TABLE_REFERENCES);
-  ResetResolver(error_catalog.get());
-  constexpr absl::string_view kQueryWithStringLiteralTable =
-      "SELECT * FROM 'a.csv' AS t";
-  GOOGLESQL_ASSERT_OK(ParseStatement(kQueryWithStringLiteralTable, ParserOptions(),
-                           &parser_output));
-  EXPECT_THAT(
-      resolver_->ResolveStatement(kQueryWithStringLiteralTable,
-                                  parser_output->statement(), &resolved_ast),
-      StatusIs(absl::StatusCode::kInvalidArgument,
-               HasSubstr("FindTableFromString error")));
+                       HasSubstr(test_case.expected_error_substr)));
 }
+
+INSTANTIATE_TEST_SUITE_P(
+    ErrorCatalogLookup, ResolverErrorCatalogTest,
+    ::testing::Values(
+        ErrorCatalogTestCase{
+            .test_name = "Table",
+            .sql = "SELECT * FROM T",
+            .expected_error_substr = "FindTable error",
+        },
+        ErrorCatalogTestCase{
+            .test_name = "Type",
+            .sql = "SELECT cast(1 as foo_type)",
+            .expected_error_substr = "FindType error",
+        },
+        ErrorCatalogTestCase{
+            .test_name = "Procedure",
+            .sql = "CALL foo()",
+            .expected_error_substr = "FindProcedure error",
+        },
+        ErrorCatalogTestCase{
+            .test_name = "Constant",
+            .sql = "SELECT constant",
+            .expected_error_substr = "FindConstant error",
+        },
+        ErrorCatalogTestCase{
+            .test_name = "Function",
+            .sql = "SELECT foo()",
+            .expected_error_substr = "Invalid function foo",
+        },
+        ErrorCatalogTestCase{
+            .test_name = "TableValuedFunction",
+            .sql = "SELECT * from foo()",
+            .expected_error_substr = "Invalid table-valued function foo",
+        },
+        // Errors other than NOT_FOUND from FindTableFromString are returned
+        // as is.
+        ErrorCatalogTestCase{
+            .test_name = "StringLiteralTable",
+            .sql = "SELECT * FROM 'a.csv' AS t",
+            .expected_error_substr = "FindTableFromString error",
+            .extra_features = {FEATURE_STRING_LITERAL_TABLE_REFERENCES},
+        }),
+    [](const ::testing::TestParamInfo<ErrorCatalogTestCase>& info) {
+      return std::string(info.param.test_name);
+    });
 
 TEST_F(ResolverTest, TestResolveCastExpression) {
   TestCastExpression("CAST(true as BOoL)", types::BoolType());

@@ -127,6 +127,7 @@ class StateMachineDeferredCompile : public CompiledPattern {
     GOOGLESQL_RET_CHECK(longest_match_mode != std::nullopt);
     NFAMatchPartitionOptions match_options(match_options_);
     match_options.longest_match_mode = *longest_match_mode;
+    match_options.cancellation_check = options.cancellation_check;
     return std::make_unique<NFAMatchPartition>(std::move(compiled_nfa),
                                                match_options);
   }
@@ -219,7 +220,9 @@ class StateMachineCompiledPattern : public CompiledPattern {
 
   absl::StatusOr<std::unique_ptr<MatchPartition>> CreateMatchPartition(
       const MatchOptions& options) const override {
-    return std::make_unique<NFAMatchPartition>(nfa_, match_options_);
+    NFAMatchPartitionOptions match_options(match_options_);
+    match_options.cancellation_check = options.cancellation_check;
+    return std::make_unique<NFAMatchPartition>(nfa_, match_options);
   }
 
   CompiledPatternProto Serialize() const override {

@@ -37,6 +37,7 @@
 #include "googlesql/base/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
 #include "absl/types/span.h"
@@ -263,13 +264,30 @@ std::string WithinBoundsArg::DebugInternal(const std::string& indent,
       ", upper_bound=", upper_bound_->DebugString(verbose), ")");
 }
 
-EstimatorArg::EstimatorArg(std::unique_ptr<AggregateArg> aggregate_arg,
-                           std::unique_ptr<WithinBoundsArg> within_bounds)
-    : ExprArg(aggregate_arg->variable(), aggregate_arg->type()),
-      aggregate_arg_(std::move(aggregate_arg)),
-      within_bounds_(std::move(within_bounds)) {}
+EstimatorArg::EstimatorArg(const VariableId& variable_id, const Type* type,
+                           std::unique_ptr<WithinBoundsArg> within_bounds,
+                           ResolvedFunctionCallBase::ErrorMode error_mode)
+    : ExprArg(variable_id, type),
+      within_bounds_(std::move(within_bounds)),
+      error_mode_(error_mode) {}
 
-absl::Status EstimatorArg::SetSchemasForEvaluation(
+absl::StatusOr<std::unique_ptr<AggregateEstimatorArg>>
+AggregateEstimatorArg::Create(std::unique_ptr<AggregateArg> aggregate_arg,
+                              std::unique_ptr<WithinBoundsArg> within_bounds,
+                              ResolvedFunctionCallBase::ErrorMode error_mode) {
+  return absl::WrapUnique(new AggregateEstimatorArg(
+      std::move(aggregate_arg), std::move(within_bounds), error_mode));
+}
+
+AggregateEstimatorArg::AggregateEstimatorArg(
+    std::unique_ptr<AggregateArg> aggregate_arg,
+    std::unique_ptr<WithinBoundsArg> within_bounds,
+    ResolvedFunctionCallBase::ErrorMode error_mode)
+    : EstimatorArg(aggregate_arg->variable(), aggregate_arg->type(),
+                   std::move(within_bounds), error_mode),
+      aggregate_arg_(std::move(aggregate_arg)) {}
+
+absl::Status AggregateEstimatorArg::SetSchemasForEvaluation(
     const TupleSchema& input_schema,
     absl::Span<const TupleSchema* const> params_schemas,
     const TupleSchema& aligned_timestamp_schema) {
@@ -282,10 +300,118 @@ absl::Status EstimatorArg::SetSchemasForEvaluation(
   return absl::OkStatus();
 }
 
-std::string EstimatorArg::DebugInternal(const std::string& indent,
-                                        bool verbose) const {
+absl::StatusOr<Value> AggregateEstimatorArg::Eval(
+    absl::Span<const TupleData* const> window_rows,
+    absl::Span<const TupleData* const> params,
+    EvaluationContext* context) const {
+  return aggregate_arg_->EvalAgg(window_rows, params, context);
+}
+
+std::string AggregateEstimatorArg::DebugInternal(const std::string& indent,
+                                                 bool verbose) const {
   return absl::StrCat(aggregate_arg_->DebugString(verbose), " ",
                       within_bounds_->DebugString(verbose));
+}
+
+absl::StatusOr<std::unique_ptr<NonAggregateEstimatorArg>>
+NonAggregateEstimatorArg::Create(
+    const VariableId& variable_id,
+    std::unique_ptr<const EstimatorFunctionBody> function,
+    std::unique_ptr<WithinBoundsArg> within_bounds,
+    std::vector<std::unique_ptr<ValueExpr>> non_const_arguments,
+    std::vector<std::unique_ptr<ValueExpr>> const_arguments,
+    ResolvedFunctionCallBase::ErrorMode error_mode) {
+  return absl::WrapUnique(new NonAggregateEstimatorArg(
+      variable_id, std::move(function), std::move(within_bounds),
+      std::move(non_const_arguments), std::move(const_arguments), error_mode));
+}
+
+NonAggregateEstimatorArg::NonAggregateEstimatorArg(
+    const VariableId& variable_id,
+    std::unique_ptr<const EstimatorFunctionBody> function,
+    std::unique_ptr<WithinBoundsArg> within_bounds,
+    std::vector<std::unique_ptr<ValueExpr>> non_const_arguments,
+    std::vector<std::unique_ptr<ValueExpr>> const_arguments,
+    ResolvedFunctionCallBase::ErrorMode error_mode)
+    : EstimatorArg(variable_id, function->output_type(),
+                   std::move(within_bounds), error_mode),
+      function_(std::move(function)),
+      non_const_arguments_(std::move(non_const_arguments)),
+      const_arguments_(std::move(const_arguments)) {}
+
+absl::Status NonAggregateEstimatorArg::SetSchemasForEvaluation(
+    const TupleSchema& input_schema,
+    absl::Span<const TupleSchema* const> params_schemas,
+    const TupleSchema& aligned_timestamp_schema) {
+  GOOGLESQL_RETURN_IF_ERROR(within_bounds_->SetSchemasForEvaluation(params_schemas));
+  // Const arguments can reference parameters and the aligned timestamp.
+  // Non-const arguments are evaluated on each window row, so they can also
+  // reference the input columns.
+  const std::vector<const TupleSchema*> const_schemas =
+      ConcatSpans(params_schemas, {&aligned_timestamp_schema});
+  for (std::unique_ptr<ValueExpr>& arg : const_arguments_) {
+    GOOGLESQL_RETURN_IF_ERROR(arg->SetSchemasForEvaluation(const_schemas));
+  }
+  const std::vector<const TupleSchema*> non_const_schemas =
+      ConcatSpans<const TupleSchema*>(const_schemas, {&input_schema});
+  for (std::unique_ptr<ValueExpr>& arg : non_const_arguments_) {
+    GOOGLESQL_RETURN_IF_ERROR(arg->SetSchemasForEvaluation(non_const_schemas));
+  }
+  return absl::OkStatus();
+}
+
+absl::StatusOr<Value> NonAggregateEstimatorArg::Eval(
+    absl::Span<const TupleData* const> window_rows,
+    absl::Span<const TupleData* const> params,
+    EvaluationContext* context) const {
+  std::vector<std::vector<Value>> arguments;
+  arguments.reserve(non_const_arguments_.size() + const_arguments_.size());
+  // Evaluate non-constant arguments on each row in the window.
+  for (const std::unique_ptr<ValueExpr>& non_const_arg : non_const_arguments_) {
+    std::vector<Value>& argument_result = arguments.emplace_back();
+    argument_result.reserve(window_rows.size());
+    for (const TupleData* row : window_rows) {
+      TupleSlot slot;
+      absl::Status status;
+      if (!non_const_arg->EvalSimple(ConcatSpans(params, {row}), context, &slot,
+                                     &status)) {
+        return status;
+      }
+      argument_result.push_back(std::move(*slot.mutable_value()));
+    }
+  }
+
+  // Evaluate constant arguments once.
+  for (const std::unique_ptr<ValueExpr>& const_arg : const_arguments_) {
+    TupleSlot slot;
+    absl::Status status;
+    if (!const_arg->EvalSimple(params, context, &slot, &status)) {
+      return status;
+    }
+    arguments.emplace_back().push_back(std::move(*slot.mutable_value()));
+  }
+  return function_->Eval(window_rows, arguments, error_mode_, context);
+}
+
+std::string NonAggregateEstimatorArg::DebugInternal(const std::string& indent,
+                                                    bool verbose) const {
+  std::string result;
+  absl::StrAppend(&result, "$", variable().ToString());
+  if (verbose) {
+    absl::StrAppend(&result, "[", type()->DebugString(), "]");
+  }
+  std::vector<std::string> args;
+  args.reserve(non_const_arguments_.size() + const_arguments_.size());
+  for (const std::unique_ptr<ValueExpr>& arg : non_const_arguments_) {
+    args.push_back(arg->DebugInternal(indent, verbose));
+  }
+  for (const std::unique_ptr<ValueExpr>& arg : const_arguments_) {
+    args.push_back(arg->DebugInternal(indent, verbose));
+  }
+  absl::StrAppend(&result, " := ", function_->debug_name(), "(",
+                  absl::StrJoin(args, ", "), ") ",
+                  within_bounds_->DebugString(verbose));
+  return result;
 }
 
 absl::StatusOr<std::unique_ptr<AlignOp>> AlignOp::Create(
@@ -404,7 +530,7 @@ std::unique_ptr<TupleSchema> AlignOp::CreateOutputSchema() const {
     variables.push_back(key->variable());
   }
   for (const auto* estimator : estimators()) {
-    variables.push_back(estimator->aggregate_arg()->variable());
+    variables.push_back(estimator->variable());
   }
   variables.push_back(aligned_timestamp_var_);
   return std::make_unique<TupleSchema>(variables);
@@ -889,9 +1015,9 @@ class AlignTupleIterator : public TupleIterator {
           }
         }
         // Evaluate the estimator function over the rows in the window.
-        GOOGLESQL_ASSIGN_OR_RETURN(Value val,
-                         estimator->aggregate_arg()->EvalAgg(
-                             window_rows, estimator_params, context_));
+        GOOGLESQL_ASSIGN_OR_RETURN(
+            Value val,
+            estimator->Eval(window_rows, estimator_params, context_));
         estimator_results.push_back(std::move(val));
       }
 

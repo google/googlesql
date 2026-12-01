@@ -64,6 +64,7 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/container/inlined_vector.h"
+#include "absl/container/linked_hash_map.h"
 #include "absl/flags/flag.h"
 #include "googlesql/base/check.h"
 #include "absl/memory/memory.h"
@@ -2051,7 +2052,8 @@ class LimitTupleIterator : public TupleIterator {
       : count_(count),
         offset_(offset),
         context_(context),
-        iter_(std::move(iter)) {}
+        iter_(std::move(iter)),
+        buffered_tuples_(context->memory_accountant()) {}
 
   LimitTupleIterator(const LimitTupleIterator&) = delete;
   LimitTupleIterator& operator=(const LimitTupleIterator&) = delete;
@@ -2059,6 +2061,22 @@ class LimitTupleIterator : public TupleIterator {
   const TupleSchema& Schema() const override { return iter_->Schema(); }
 
   TupleData* Next() override {
+    // Pre-compute bounded unordered inputs on the first Next() call so
+    // early-stopping consumers and row-1 expression errors cannot bypass
+    // Finish(). See ShouldBufferUnorderedInput() for partial-ordering notes.
+    if (ShouldBufferUnorderedInput()) {
+      if (!filled_buffer_) {
+        FillBuffer();
+      }
+      if (!buffered_tuples_.IsEmpty()) {
+        current_buffered_tuple_ = buffered_tuples_.PopFront();
+        return current_buffered_tuple_.get();
+      }
+      current_buffered_tuple_.reset();
+      status_ = deferred_status_;
+      return nullptr;
+    }
+
     // Skip the first 'offset_' tuples from 'iter_'.
     while (next_iter_row_number_ < offset_) {
       TupleData* current = iter_->Next();
@@ -2083,6 +2101,16 @@ class LimitTupleIterator : public TupleIterator {
       return nullptr;
     }
     ++next_iter_row_number_;
+    // Streaming LIMIT ALL with OFFSET > 0 skips rows before reading the full
+    // input. Partial orders (e.g., ORDER BY with ties) are already handled via
+    // iter_->PreservesOrder() when scrambling is enabled: SortOp keeps
+    // scrambling enabled on tied inputs so PreservesOrder() is false (even if
+    // ties fall past LIMIT/OFFSET); when scrambling is disabled, SortOp and
+    // MaybeReorder return PreservesOrder() == true.
+    if (offset_ > 0 && !iter_->PreservesOrder() &&
+        !context_->options().return_early_from_exists_subquery) {
+      context_->SetNonDeterministicOutput();
+    }
 
     return current;
   }
@@ -2094,9 +2122,95 @@ class LimitTupleIterator : public TupleIterator {
   }
 
  private:
+  // Returns true when bounded unordered output should be buffered in Next()
+  // rather than streamed. Unbounded LIMIT ALL ('count_.is_null()') stays
+  // streaming to avoid materializing large inputs, and
+  // 'return_early_from_exists_subquery' preserves early exit for EXISTS.
+  // See the partial-order comment in Next() for how iter_->PreservesOrder()
+  // handles ORDER BY ties via SortOp.
+  bool ShouldBufferUnorderedInput() const {
+    return !context_->options().return_early_from_exists_subquery &&
+           !iter_->PreservesOrder() && !count_.is_null();
+  }
+
+  // Pre-computes bounded unordered output rows into 'buffered_tuples_' and
+  // determines non-determinism before Next() yields the first tuple:
+  //   - Errors during 'offset_', within 'count_', on the post-limit peek,
+  //     or from memory accounting / cancellation are stored in
+  //     'deferred_status_'. Row/peek errors surface after any buffered tuples.
+  //   - Producing >= 1 row with 'offset_ > 0' is non-deterministic immediately
+  //     because at least one unordered input row was skipped.
+  //   - Producing >= 1 row with 'offset_ == 0' peeks one extra tuple past
+  //     'count_' and flags non-determinism if another tuple or error exists.
+  void FillBuffer() {
+    filled_buffer_ = true;
+    while (next_iter_row_number_ < offset_) {
+      deferred_status_ =
+          PeriodicallyVerifyNotAborted(context_, next_iter_row_number_);
+      if (!deferred_status_.ok()) {
+        return;
+      }
+      TupleData* current = iter_->Next();
+      if (current == nullptr) {
+        deferred_status_ = iter_->Status();
+        return;
+      }
+      ++next_iter_row_number_;
+    }
+
+    const int64_t limit = count_.int64_value();
+    while (next_iter_row_number_ - offset_ < limit) {
+      deferred_status_ =
+          PeriodicallyVerifyNotAborted(context_, next_iter_row_number_);
+      if (!deferred_status_.ok()) {
+        buffered_tuples_.Clear();
+        return;
+      }
+      TupleData* current = iter_->Next();
+      if (current == nullptr) {
+        deferred_status_ = iter_->Status();
+        // If we already buffered >= 1 row, skipping unordered 'offset_' rows
+        // or hitting an error (which another row ordering could encounter
+        // earlier) makes the output non-deterministic.
+        if (!buffered_tuples_.IsEmpty() &&
+            (offset_ > 0 || !deferred_status_.ok())) {
+          context_->SetNonDeterministicOutput();
+        }
+        return;
+      }
+      ++next_iter_row_number_;
+      if (!buffered_tuples_.PushBack(std::make_unique<TupleData>(*current),
+                                     &deferred_status_)) {
+        buffered_tuples_.Clear();
+        return;
+      }
+    }
+
+    if (buffered_tuples_.IsEmpty()) {
+      return;
+    }
+    if (offset_ > 0) {
+      context_->SetNonDeterministicOutput();
+      return;
+    }
+    // Peek one tuple past 'count_' (for example, LIMIT 0 never reaches here)
+    // to detect whether unconsumed rows or a trailing error remain.
+    if (iter_->Next() == nullptr) {
+      deferred_status_ = iter_->Status();
+      if (!deferred_status_.ok()) {
+        context_->SetNonDeterministicOutput();
+      }
+      return;
+    }
+    ++next_iter_row_number_;
+    context_->SetNonDeterministicOutput();
+  }
+
   // Update 'status_' and 'context_' to indicate that the iterator is done. If
   // 'iter_' is done, 'iter_status' contains its status.
   void Finish(std::optional<absl::Status> iter_status) {
+    if (is_finished_) return;
+    is_finished_ = true;
     if (iter_status.has_value()) {
       status_ = iter_status.value();
     }
@@ -2104,7 +2218,8 @@ class LimitTupleIterator : public TupleIterator {
     // does not preserve order, there is more than one input tuple, there is at
     // least one output tuple, and not every input tuple is output.
     const bool has_output = next_iter_row_number_ > offset_;
-    const bool output_everything = offset_ == 0 && iter_status.has_value();
+    const bool output_everything =
+        offset_ == 0 && iter_status.has_value() && iter_status->ok();
     if (!iter_->PreservesOrder() && has_output && !output_everything) {
       // Read at least two rows from 'iter_' if possible, so that we can
       // determine if the input has more than one row.
@@ -2112,13 +2227,13 @@ class LimitTupleIterator : public TupleIterator {
         const TupleData* current = iter_->Next();
         if (current == nullptr) {
           status_ = iter_->Status();
-          if (!status_.ok()) return;
+          if (!status_.ok()) break;
           iter_status = status_;
           break;
         }
         ++next_iter_row_number_;
       }
-      if (next_iter_row_number_ >= 2) {
+      if (next_iter_row_number_ >= 2 || !status_.ok()) {
         context_->SetNonDeterministicOutput();
       }
     }
@@ -2130,6 +2245,13 @@ class LimitTupleIterator : public TupleIterator {
   std::unique_ptr<TupleIterator> iter_;
   // The row number of the next tuple returned by iter_->Next().
   int64_t next_iter_row_number_ = 0;
+  bool is_finished_ = false;
+  // Populated once by FillBuffer() when ShouldBufferUnorderedInput() is true.
+  bool filled_buffer_ = false;
+  TupleDataDeque buffered_tuples_;
+  std::unique_ptr<TupleData> current_buffered_tuple_;
+  // Status from FillBuffer() surfaced after emitting 'buffered_tuples_'.
+  absl::Status deferred_status_;
   absl::Status status_;
 };
 }  // namespace
@@ -4233,12 +4355,11 @@ class ArrayScanTupleIterator : public TupleIterator {
     }
     int next_slot_idx = static_cast<int>(field_list_.size());
     if (include_element_) {
-      for (int i = 0; i < array_values_.size(); ++i) {
-        Value value =
-            (array_values_[i].is_null() ||
-             next_element_idx_ >= array_values_[i].num_elements())
-                ? Null(array_values_[i].type()->AsArray()->element_type())
-                : array_values_[i].element(next_element_idx_);
+      for (const Value& array_value : array_values_) {
+        Value value = (array_value.is_null() ||
+                       next_element_idx_ >= array_value.num_elements())
+                          ? Null(array_value.type()->AsArray()->element_type())
+                          : array_value.element(next_element_idx_);
         current_.mutable_slot(next_slot_idx)->SetValue(std::move(value));
         next_slot_idx++;
       }
@@ -5844,6 +5965,11 @@ class PathPriorityQueue {
       MemoryTrackedQueue<std::priority_queue<PathFactorsWithCost>>;
 
  public:
+  // Use `absl::linked_hash_map` so `ReleaseMaterializedPaths()` emits paths in
+  // deterministic insertion order across runs.
+  using TopKPathsMap =
+      absl::linked_hash_map<TupleDataPtr, MemoryTrackedTopKPathsPQ>;
+
   static absl::StatusOr<std::unique_ptr<PathPriorityQueue>> Create(
       const GraphPathPrefixEvalContext& context,
       RelationalOpMemoryTracker* memory_tracker = nullptr) {
@@ -5863,14 +5989,15 @@ class PathPriorityQueue {
 
     auto head_and_tail = BuildHeadAndTailAsGroupKey(path.path_factors.front(),
                                                     path.path_factors.back());
-    pq_ties_cnt_per_head_tail_[TupleDataPtr(head_and_tail.get())]
+    TupleData* head_and_tail_ptr = head_and_tail.get();
+    group_keys_memory_.push_back(std::move(head_and_tail));
+    pq_ties_cnt_per_head_tail_[TupleDataPtr(head_and_tail_ptr)]
                               [path.GetSortingValue()]++;
     MemoryTrackedTopKPathsPQ& pq =
-        GetOrCreateTopKPathsPriorityQueue(head_and_tail.get());
+        GetOrCreateTopKPathsPriorityQueue(head_and_tail_ptr);
     GOOGLESQL_RETURN_IF_ERROR(pq.Push(std::move(path)));
     DiscardToMaxSize(pq);
 
-    group_keys_memory_.push_back(std::move(head_and_tail));
     return absl::OkStatus();
   }
 
@@ -5897,8 +6024,7 @@ class PathPriorityQueue {
     return paths;
   }
 
-  const absl::flat_hash_map<TupleDataPtr, MemoryTrackedTopKPathsPQ>&
-  top_k_paths_per_head_tail() const {
+  const TopKPathsMap& top_k_paths_per_head_tail() const {
     return top_k_paths_per_head_tail_;
   }
 
@@ -5963,8 +6089,7 @@ class PathPriorityQueue {
   RelationalOpMemoryTracker* const memory_tracker_ = nullptr;
   // The top k materialized paths with costs grouped by the values of the head
   // and tail node pairs.
-  absl::flat_hash_map<TupleDataPtr, MemoryTrackedTopKPathsPQ>
-      top_k_paths_per_head_tail_;
+  TopKPathsMap top_k_paths_per_head_tail_;
   // Per head and tail node pairs, the ties count across top k materialized
   // paths.
   absl::flat_hash_map<TupleDataPtr, absl::flat_hash_map<Value, int>>
@@ -5989,7 +6114,7 @@ absl::StatusOr<bool> ShouldKeepPathWithPathSearchPrefix(
 
   auto head_and_tail = BuildHeadAndTailAsGroupKey(path.path_factors.front(),
                                                   path.path_factors.back());
-  auto top_k_paths_per_head_tail =
+  const PathPriorityQueue::TopKPathsMap& top_k_paths_per_head_tail =
       path_priority_queue.top_k_paths_per_head_tail();
   auto it = top_k_paths_per_head_tail.find(TupleDataPtr(head_and_tail.get()));
   if (it != top_k_paths_per_head_tail.end()) {

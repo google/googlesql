@@ -1834,7 +1834,7 @@ This function supports specifying [collation][collation].
 
 **Supported Argument Types**
 
-Any [orderable data type][agg-data-type-properties] except for `ARRAY`.
+Any [orderable data type][agg-data-type-properties].
 
 **Return Data Types**
 
@@ -1927,7 +1927,7 @@ This function supports specifying [collation][collation].
 
 **Supported Argument Types**
 
-Any [orderable data type][agg-data-type-properties] except for `ARRAY`.
+Any [orderable data type][agg-data-type-properties].
 
 **Return Data Types**
 

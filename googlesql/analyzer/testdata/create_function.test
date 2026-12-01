@@ -26,7 +26,6 @@ language SQL
 
 # Paramerized types are not allowed without TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF as parameter types.
 [language_features=MAXIMUM,+PARAMETERIZED_TYPES,+TIMESTAMP_PICOS,+NUMERIC_TYPE]
-[no_java]
 create function myfunc(b numeric(10, 2)) returns int64 language testlang;
 --
 ERROR: Parameterized types are not supported in function arguments [at 1:33]
@@ -36,7 +35,6 @@ create function myfunc(b numeric(10, 2)) returns int64 language testlang;
 
 # Paramerized types are not allowed without TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF as the return type.
 [language_features=MAXIMUM,+PARAMETERIZED_TYPES,+TIMESTAMP_PICOS,+NUMERIC_TYPE]
-[no_java]
 create function myfunc(b numeric) returns numeric(10, 2) language testlang;
 --
 ERROR: Parameterized types are not supported in function signatures [at 1:50]
@@ -46,7 +44,6 @@ create function myfunc(b numeric) returns numeric(10, 2) language testlang;
 
 # Error when the type paramters do not match the argument type.
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+TIMESTAMP_PICOS,+NUMERIC_TYPE]
-[no_java]
 create function myfunc(b int64(10, 2)) language testlang;
 --
 ERROR: INT64 does not support type parameters [at 1:31]
@@ -56,7 +53,6 @@ create function myfunc(b int64(10, 2)) language testlang;
 
 # Error when the type paramters are specified for templated type.
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+TIMESTAMP_PICOS,+NUMERIC_TYPE]
-[no_java]
 create function myfunc(b ANY TYPE (10)) language testlang;
 --
 ERROR: Syntax error: Expected ")" but got "(" [at 1:35]
@@ -65,7 +61,6 @@ create function myfunc(b ANY TYPE (10)) language testlang;
 ==
 
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+TIMESTAMP_PICOS,+NUMERIC_TYPE]
-[no_java]
 create function myfunc(b numeric(10, 2)) returns numeric(10, 2) language testlang;
 --
 ERROR: Type modifiers are not supported on the return type of non-SQL user-defined functions [at 1:50]
@@ -75,7 +70,6 @@ create function myfunc(b numeric(10, 2)) returns numeric(10, 2) language test...
 ==
 
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+TIMESTAMP_PICOS,+NUMERIC_TYPE]
-[no_java]
 create function myfunc(b numeric(10, 2)) returns int64 language testlang;
 --
 CreateFunctionStmt(name_path=myfunc, has_explicit_return_type=TRUE, return_type=INT64, argument_name_list=[b], signature=(NUMERIC type_parameters:(precision=10,scale=2) b) -> INT64, language="testlang")
@@ -83,7 +77,6 @@ CreateFunctionStmt(name_path=myfunc, has_explicit_return_type=TRUE, return_type=
 
 
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+NUMERIC_TYPE,+CREATE_AGGREGATE_FUNCTION]
-[no_java]
 create aggregate function myfunc(b numeric(10, 2)) returns numeric(10, 2) language testlang;
 --
 ERROR: Type modifiers are not supported on the return type of non-SQL user-defined functions [at 1:60]
@@ -93,7 +86,6 @@ ERROR: Type modifiers are not supported on the return type of non-SQL user-defin
 
 # Non-SQL UDF with templated argument and return type modifier
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+NUMERIC_TYPE]
-[no_java]
 create function templated_non_sql_numeric(x any type) returns numeric(10, 2) language js as "return 1;";
 --
 ERROR: Type modifiers are not supported on the return type of non-SQL user-defined functions [at 1:63]
@@ -112,7 +104,6 @@ create function myfunc() returns string
 ==
 
 [language_features=MAXIMUM,+NUMERIC_TYPE,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+COLLATION_SUPPORT,+ANNOTATION_FRAMEWORK,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS,+COLLATION_IN_EXPLICIT_CAST]
-[no_java]
 create function myfunc(s struct<x numeric(10, 2), y string(11) collate 'und:ci'>) returns struct<x string(10) collate 'und:ci'> as (STRUCT(s.y));
 --
 CreateFunctionStmt
@@ -141,7 +132,6 @@ CreateFunctionStmt
 
 # Test the collation is propagated to the implicit return type.
 [language_features=MAXIMUM,+NUMERIC_TYPE,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+COLLATION_SUPPORT,+ANNOTATION_FRAMEWORK,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS,+COLLATION_IN_EXPLICIT_CAST]
-[no_java]
 create function myfunc(s struct<x numeric(10, 2), y string(11) collate 'und:ci'>) as (s);
 --
 CreateFunctionStmt
@@ -156,14 +146,12 @@ CreateFunctionStmt
 ==
 
 [language_features=MAXIMUM,+NUMERIC_TYPE,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+COLLATION_SUPPORT,+ANNOTATION_FRAMEWORK,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS,+COLLATION_IN_EXPLICIT_CAST]
-[no_java]
 create function myfunc(s struct<x numeric(10, 2), y string(11) collate 'und:ci'>, a ANY TYPE) as (s);
 --
 CreateFunctionStmt(name_path=myfunc, return_type=STRUCT<>, argument_name_list=[s, a], signature=(STRUCT<x NUMERIC, y STRING> type_parameters:[(precision=10,scale=2),(max_length=11)], collation:[_,und:ci] s, ANY TYPE a) -> ANY TYPE, language="SQL", code="s")
 ==
 
 [language_features=MAXIMUM,+NUMERIC_TYPE,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+COLLATION_SUPPORT,+ANNOTATION_FRAMEWORK,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS,+COLLATION_IN_EXPLICIT_CAST]
-[no_java]
 create function myfunc(s struct<x numeric(10, 2), y string(11) collate 'und:ci'>, a ANY TYPE) returns struct<x numeric(10, 2), y string(11) collate 'und:ci'>
 as (s);
 --
@@ -171,7 +159,6 @@ CreateFunctionStmt(name_path=myfunc, has_explicit_return_type=TRUE, return_type=
 ==
 
 [language_features=MAXIMUM,+NUMERIC_TYPE,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+COLLATION_SUPPORT,+ANNOTATION_FRAMEWORK,+TYPE_ANNOTATIONS_ON_SQL_FUNCTION_ARGUMENTS,+COLLATION_IN_EXPLICIT_CAST]
-[no_java]
 create function myfunc(s struct<x numeric(10, 2), y string(11) collate 'und:ci'>, a ANY TYPE) returns struct<x numeric(10, 2), y string(11) collate 'und:ci'>
 as (a);
 --
@@ -181,7 +168,6 @@ CreateFunctionStmt(name_path=myfunc, has_explicit_return_type=TRUE, return_type=
 
 # ANY TYPE can't have type modifiers.
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+TIMESTAMP_PRECISION,+TIMESTAMP_PICOS]
-[no_java]
 create function myfunc(a ANY TYPE(12)) as (a);
 --
 ERROR: Syntax error: Expected ")" but got "(" [at 1:34]
@@ -191,7 +177,6 @@ create function myfunc(a ANY TYPE(12)) as (a);
 
 
 [language_features=MAXIMUM,+NUMERIC_TYPE,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES]
-[no_java]
 create function myfunc(x numeric(10, 2)) returns numeric(10, 2) language js as "return x;";
 --
 ERROR: Type modifiers are not supported on the return type of non-SQL user-defined functions [at 1:50]
@@ -200,7 +185,6 @@ create function myfunc(x numeric(10, 2)) returns numeric(10, 2) language js a...
 ==
 
 [language_features=MAXIMUM,+NUMERIC_TYPE,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES]
-[no_java]
 create function myfunc(x numeric(10, 2)) returns numeric(10, 2) language python as "return x";
 --
 ERROR: Type modifiers are not supported on the return type of non-SQL user-defined functions [at 1:50]
@@ -209,7 +193,6 @@ create function myfunc(x numeric(10, 2)) returns numeric(10, 2) language pyth...
 ==
 
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES]
-[no_java]
 create function array_numeric_test(a array<numeric(10, 2)>) returns array<numeric(10, 2)> as (a);
 --
 CreateFunctionStmt
@@ -227,7 +210,6 @@ CreateFunctionStmt
 ==
 
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES]
-[no_java]
 create function struct_numeric_test(s struct<x numeric(10, 2)>) returns struct<x numeric(10, 2)> as (s);
 --
 CreateFunctionStmt
@@ -247,7 +229,6 @@ CreateFunctionStmt
 
 
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES]
-[no_java]
 create function array_of_struct_numeric_test(a array<struct<x numeric(10, 2)>>) returns array<struct<x numeric(10, 2)>> as (a);
 --
 CreateFunctionStmt
@@ -265,7 +246,6 @@ CreateFunctionStmt
 ==
 
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES]
-[no_java]
 create function struct_containing_array_numeric_test(s struct<a array<numeric(10, 2)>>) returns struct<a array<numeric(10, 2)>> as (s);
 --
 CreateFunctionStmt
@@ -283,7 +263,6 @@ CreateFunctionStmt
 ==
 
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES,+COLLATION_SUPPORT]
-[no_java]
 [no_run_sqlbuilder]
 create function array_element_collate_test(a array<string(10) collate 'und:ci'>) returns string(10) collate 'und:ci' as (a[OFFSET(0)]);
 --

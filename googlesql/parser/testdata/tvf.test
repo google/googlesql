@@ -3083,3 +3083,52 @@ select * from mytvf((x -> x + 1))
 ERROR: Syntax error: Expected "," but got "->" [at 1:24]
 select * from mytvf((x -> x + 1))
                        ^
+==
+
+SELECT *
+FROM
+  TVF(
+    TABLE t AT (version => 1),
+    TABLE (t AT (version => 1) PARTITION BY k ORDER BY k));
+--
+QueryStatement [0-110] [SELECT * FROM...ORDER BY k))]
+  Query [0-110] [SELECT * FROM...ORDER BY k))]
+    Select [0-110] [SELECT * FROM...ORDER BY k))]
+      SelectList [7-8] [*]
+        SelectColumn [7-8] [*]
+          Star(*) [7-8] [*]
+      FromClause [9-110] [FROM   TVF...ORDER BY k))]
+        TVF [16-110] [TVF(     TABLE...ORDER BY k))]
+          PathExpression [16-19] [TVF]
+            Identifier(TVF) [16-19] [TVF]
+          TVFArgument [25-50] [TABLE t AT (version => 1)]
+            TableClause [25-50] [TABLE t AT (version => 1)]
+              PathExpressionWithVersion [31-50] [t AT (version => 1)]
+                PathExpression [31-32] [t]
+                  Identifier(t) [31-32] [t]
+                AtVersionClause [33-50] [AT (version => 1)]
+                  NamedArgument [37-49] [version => 1]
+                    Identifier(version) [37-44] [version]
+                    IntLiteral(1) [48-49] [1]
+          TVFArgument [56-109] [TABLE (t AT...ORDER BY k)]
+            TableClause [56-109] [TABLE (t AT...ORDER BY k)]
+              PathExpressionWithVersion [63-82] [t AT (version => 1)]
+                PathExpression [63-64] [t]
+                  Identifier(t) [63-64] [t]
+                AtVersionClause [65-82] [AT (version => 1)]
+                  NamedArgument [69-81] [version => 1]
+                    Identifier(version) [69-76] [version]
+                    IntLiteral(1) [80-81] [1]
+              PartitionBy [83-97] [PARTITION BY k]
+                PathExpression [96-97] [k]
+                  Identifier(k) [96-97] [k]
+              OrderBy [98-108] [ORDER BY k]
+                OrderingExpression(ASC) [107-108] [k]
+                  PathExpression [107-108] [k]
+                    Identifier(k) [107-108] [k]
+--
+SELECT
+  *
+FROM
+  TVF(TABLE t AT (version  => 1), TABLE(t AT (version  => 1) PARTITION BY k
+  ORDER BY k))

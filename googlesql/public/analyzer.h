@@ -219,6 +219,12 @@ absl::Status AnalyzeType(const std::string& type_name,
 // There can be duplicates that differ only in case.
 typedef std::set<std::vector<std::string>> TableNamesSet;
 
+// A set of STRING literal table references, such as `FROM 'path/file.csv'` or
+// `TABLE 'path/file.csv'` (FEATURE_STRING_LITERAL_TABLE_REFERENCES). Each one
+// is the unescaped, concatenated value of the literal, as passed to
+// Catalog::FindTableFromString. Values are compared exactly, including case.
+using StringLiteralTableNamesSet = std::set<std::string>;
+
 // Perform lightweight analysis of a SQL statement and extract the set
 // of referenced table names.
 //
@@ -231,10 +237,19 @@ typedef std::set<std::vector<std::string>> TableNamesSet;
 // If this passes, it does not mean the query is valid.
 // This can return errors that point at a location in the input. How this
 // location is reported is given by <options.error_message_mode()>.
+//
+// STRING literal table references, such as `FROM 'path/file.csv'` or
+// `TABLE 'path/file.csv'` (FEATURE_STRING_LITERAL_TABLE_REFERENCES), are not
+// table names. They are returned in <*string_literal_table_names> if
+// <string_literal_table_names> is not null. If it's null, a statement with a
+// STRING literal table reference returns an error instead of a result that
+// leaves the reference out.
 absl::Status ExtractTableNamesFromStatement(
     absl::string_view sql, const AnalyzerOptions& options_in,
     TableNamesSet* /*absl_nonnull*/ table_names,
-    TableNamesSet* /*absl_nullable*/ tvf_names = nullptr);
+    TableNamesSet* /*absl_nullable*/ tvf_names = nullptr,
+    StringLiteralTableNamesSet* /*absl_nullable*/ string_literal_table_names =
+        nullptr);
 
 // Same as ExtractTableNamesFromStatement(), but extracts table names from one
 // SQL statement from a string. The string may contain multiple statements, so
@@ -255,7 +270,9 @@ absl::Status ExtractTableNamesFromNextStatement(
     ParseResumeLocation* /*absl_nonnull*/ resume_location,
     const AnalyzerOptions& options_in, TableNamesSet* /*absl_nonnull*/ table_names,
     bool* /*absl_nonnull*/ at_end_of_input,
-    TableNamesSet* /*absl_nullable*/ tvf_names = nullptr);
+    TableNamesSet* /*absl_nullable*/ tvf_names = nullptr,
+    StringLiteralTableNamesSet* /*absl_nullable*/ string_literal_table_names =
+        nullptr);
 
 // Same as ExtractTableNamesFromStatement(), but extracts table names from the
 // parsed AST instead of a raw SQL string. For projects which are allowed to use
@@ -266,7 +283,9 @@ absl::Status ExtractTableNamesFromNextStatement(
 absl::Status ExtractTableNamesFromASTStatement(
     const ASTStatement& ast_statement, const AnalyzerOptions& options_in,
     absl::string_view sql, TableNamesSet* /*absl_nonnull*/ table_names,
-    TableNamesSet* /*absl_nullable*/ tvf_names = nullptr);
+    TableNamesSet* /*absl_nullable*/ tvf_names = nullptr,
+    StringLiteralTableNamesSet* /*absl_nullable*/ string_literal_table_names =
+        nullptr);
 
 // Extract the set of referenced table names from a script.
 //
@@ -280,10 +299,15 @@ absl::Status ExtractTableNamesFromASTStatement(
 // If this passes, it does not mean the query is valid.
 // This can return errors that point at a location in the input. How this
 // location is reported is given by <options.error_message_mode()>.
+//
+// STRING literal table references are returned in
+// <*string_literal_table_names>, as in ExtractTableNamesFromStatement().
 absl::Status ExtractTableNamesFromScript(
     absl::string_view sql, const AnalyzerOptions& options_in,
     TableNamesSet* /*absl_nonnull*/ table_names,
-    TableNamesSet* /*absl_nullable*/ tvf_names = nullptr);
+    TableNamesSet* /*absl_nullable*/ tvf_names = nullptr,
+    StringLiteralTableNamesSet* /*absl_nullable*/ string_literal_table_names =
+        nullptr);
 
 // Same as ExtractTableNamesFromScript(), but extracts table names from
 // the parsed AST script. For projects which are allowed to use the parser
@@ -294,7 +318,9 @@ absl::Status ExtractTableNamesFromScript(
 absl::Status ExtractTableNamesFromASTScript(
     const ASTScript& ast_script, const AnalyzerOptions& options_in,
     absl::string_view sql, TableNamesSet* /*absl_nonnull*/ table_names,
-    TableNamesSet* /*absl_nullable*/ tvf_names = nullptr);
+    TableNamesSet* /*absl_nullable*/ tvf_names = nullptr,
+    StringLiteralTableNamesSet* /*absl_nullable*/ string_literal_table_names =
+        nullptr);
 
 // Resolved "FOR SYSTEM_TIME AS OF" expression.
 struct TableResolutionTimeExpr {
@@ -389,6 +415,13 @@ typedef std::map<std::vector<std::string>, TableResolutionTimeInfo>
 //
 // This doesn't impose any restriction on the contents of the temporal
 // expressions other than that they resolve to timestamp type.
+//
+// Tables read in subqueries of a FOR SYSTEM_TIME AS OF expression, or of the
+// WHERE clause of a CLONE or COPY source, are referenced tables too; without
+// their own FOR SYSTEM_TIME AS OF, they have has_default_resolution_time set.
+//
+// A statement with a STRING literal table reference, such as
+// `FROM 'path/file.csv'` or `TABLE 'path/file.csv'`, returns an error.
 absl::Status ExtractTableResolutionTimeFromStatement(
     absl::string_view sql, const AnalyzerOptions& options_in,
     TypeFactory* /*absl_nullable*/ type_factory, Catalog* /*absl_nullable*/ catalog,

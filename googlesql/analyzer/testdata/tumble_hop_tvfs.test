@@ -587,14 +587,14 @@ QueryStmt
                 |     +-WithRefScan(column_list=_hop_params.[window_size#19, step_size#20, step_nanos#21, origin#22], with_query_name="_hop_params")
                 +-array_expr_list=
                 | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-                |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-                |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
-                |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#19)
-                |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#20)
-                |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#22)
+                |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                |   | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
+                |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#19)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#20)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#20)
+                |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#22)
                 |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
                 |   | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#20)
@@ -1055,14 +1055,14 @@ QueryStmt
                 |     +-WithRefScan(column_list=_hop_params.[window_size#19, step_size#20, step_nanos#21, origin#22], with_query_name="_hop_params")
                 +-array_expr_list=
                 | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-                |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-                |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
-                |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#19)
-                |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#20)
-                |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#22)
+                |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                |   | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
+                |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#19)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#20)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#20)
+                |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#22)
                 |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
                 |   | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#20)
@@ -1539,14 +1539,14 @@ QueryStmt
                 |     +-WithRefScan(column_list=_hop_params.[window_size#21, step_size#22, step_nanos#23, origin#24], with_query_name="_hop_params")
                 +-array_expr_list=
                 | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-                |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-                |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
-                |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#21)
-                |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
-                |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#24)
+                |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                |   | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
+                |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#21)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
+                |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#24)
                 |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
                 |   | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
@@ -2023,14 +2023,14 @@ QueryStmt
                 |     +-WithRefScan(column_list=_hop_params.[window_size#21, step_size#22, step_nanos#23, origin#24], with_query_name="_hop_params")
                 +-array_expr_list=
                 | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-                |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-                |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
-                |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#21)
-                |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
-                |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#24)
+                |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                |   | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
+                |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#21)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
+                |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#24)
                 |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
                 |   | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
@@ -2503,20 +2503,20 @@ QueryStmt
                 |     +-WithRefScan(column_list=_hop_params.[window_size#21, step_size#22, step_nanos#23, origin#24], with_query_name="_hop_params")
                 +-array_expr_list=
                 | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-                |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-                |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | | | +-FunctionCall(GoogleSQL:from_proto(PROTO<google.protobuf.Timestamp>) -> TIMESTAMP)
-                |   | | | | +-GetProtoField
-                |   | | | |   +-type=PROTO<google.protobuf.Timestamp>
-                |   | | | |   +-expr=
-                |   | | | |   | +-ColumnRef(type=PROTO<googlesql_test.TestHopAndTumblePB>, column=TableWithTestHopAndTumbleProto.ProtoColumn#2)
-                |   | | | |   +-field_descriptor=timestamp_val
-                |   | | | |   +-default_value=NULL
-                |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#21)
-                |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
-                |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#24)
+                |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                |   | | +-FunctionCall(GoogleSQL:from_proto(PROTO<google.protobuf.Timestamp>) -> TIMESTAMP)
+                |   | | | +-GetProtoField
+                |   | | |   +-type=PROTO<google.protobuf.Timestamp>
+                |   | | |   +-expr=
+                |   | | |   | +-ColumnRef(type=PROTO<googlesql_test.TestHopAndTumblePB>, column=TableWithTestHopAndTumbleProto.ProtoColumn#2)
+                |   | | |   +-field_descriptor=timestamp_val
+                |   | | |   +-default_value=NULL
+                |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#21)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
+                |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#24)
                 |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
                 |   | +-FunctionCall(GoogleSQL:from_proto(PROTO<google.protobuf.Timestamp>) -> TIMESTAMP)
                 |   | | +-GetProtoField
@@ -2995,20 +2995,20 @@ QueryStmt
                 |     +-WithRefScan(column_list=_hop_params.[window_size#21, step_size#22, step_nanos#23, origin#24], with_query_name="_hop_params")
                 +-array_expr_list=
                 | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-                |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-                |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | | | +-GetProtoField
-                |   | | | | +-type=TIMESTAMP
-                |   | | | | +-expr=
-                |   | | | | | +-ColumnRef(type=PROTO<googlesql_test.TestHopAndTumblePB>, column=TableWithTestHopAndTumbleProto.ProtoColumn#2)
-                |   | | | | +-field_descriptor=annotated_timestamp_val
-                |   | | | | +-default_value=NULL
-                |   | | | | +-format=TIMESTAMP_MILLIS
-                |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#21)
-                |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
-                |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#24)
+                |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                |   | | +-GetProtoField
+                |   | | | +-type=TIMESTAMP
+                |   | | | +-expr=
+                |   | | | | +-ColumnRef(type=PROTO<googlesql_test.TestHopAndTumblePB>, column=TableWithTestHopAndTumbleProto.ProtoColumn#2)
+                |   | | | +-field_descriptor=annotated_timestamp_val
+                |   | | | +-default_value=NULL
+                |   | | | +-format=TIMESTAMP_MILLIS
+                |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#21)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
+                |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#24)
                 |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
                 |   | +-GetProtoField
                 |   | | +-type=TIMESTAMP
@@ -3741,24 +3741,24 @@ QueryStmt
                 |     +-WithRefScan(column_list=_hop_params.[window_size#22, step_size#23, step_nanos#24, origin#25], with_query_name="_hop_params")
                 +-array_expr_list=
                 | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-                |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-                |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | | | +-FunctionCall(GoogleSQL:from_proto(PROTO<google.protobuf.Timestamp>) -> TIMESTAMP)
-                |   | | | | +-GetProtoField
-                |   | | | |   +-type=PROTO<google.protobuf.Timestamp>
-                |   | | | |   +-expr=
-                |   | | | |   | +-GetStructField
-                |   | | | |   |   +-type=PROTO<googlesql_test.TestHopAndTumblePB>
-                |   | | | |   |   +-expr=
-                |   | | | |   |   | +-ColumnRef(type=STRUCT<ambiguous_field INT32, ambiguous_field STRING, proto_field PROTO<googlesql_test.TestHopAndTumblePB>>, column=ValueTableWithStructContainingTestHopAndTumbleProto.value#1)
-                |   | | | |   |   +-field_idx=2
-                |   | | | |   +-field_descriptor=timestamp_val
-                |   | | | |   +-default_value=NULL
-                |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#22)
-                |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#23)
-                |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#25)
+                |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                |   | | +-FunctionCall(GoogleSQL:from_proto(PROTO<google.protobuf.Timestamp>) -> TIMESTAMP)
+                |   | | | +-GetProtoField
+                |   | | |   +-type=PROTO<google.protobuf.Timestamp>
+                |   | | |   +-expr=
+                |   | | |   | +-GetStructField
+                |   | | |   |   +-type=PROTO<googlesql_test.TestHopAndTumblePB>
+                |   | | |   |   +-expr=
+                |   | | |   |   | +-ColumnRef(type=STRUCT<ambiguous_field INT32, ambiguous_field STRING, proto_field PROTO<googlesql_test.TestHopAndTumblePB>>, column=ValueTableWithStructContainingTestHopAndTumbleProto.value#1)
+                |   | | |   |   +-field_idx=2
+                |   | | |   +-field_descriptor=timestamp_val
+                |   | | |   +-default_value=NULL
+                |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#22)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#23)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#23)
+                |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#25)
                 |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
                 |   | +-FunctionCall(GoogleSQL:from_proto(PROTO<google.protobuf.Timestamp>) -> TIMESTAMP)
                 |   | | +-GetProtoField
@@ -4064,24 +4064,24 @@ QueryStmt
             |     +-WithRefScan(column_list=_hop_params.[window_size#19, step_size#20, step_nanos#21, origin#22], with_query_name="_hop_params")
             +-array_expr_list=
             | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-            |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-            |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-            |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-            |   | | | +-FunctionCall(GoogleSQL:from_proto(PROTO<google.protobuf.Timestamp>) -> TIMESTAMP)
-            |   | | | | +-GetProtoField
-            |   | | | |   +-type=PROTO<google.protobuf.Timestamp>
-            |   | | | |   +-expr=
-            |   | | | |   | +-GetStructField
-            |   | | | |   |   +-type=PROTO<googlesql_test.TestHopAndTumblePB>
-            |   | | | |   |   +-expr=
-            |   | | | |   |   | +-ColumnRef(type=STRUCT<ambiguous_field INT32, ambiguous_field STRING, proto_field PROTO<googlesql_test.TestHopAndTumblePB>>, column=ValueTableWithStructContainingTestHopAndTumbleProto.value#1)
-            |   | | | |   |   +-field_idx=2
-            |   | | | |   +-field_descriptor=timestamp_val
-            |   | | | |   +-default_value=NULL
-            |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#19)
-            |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#20)
-            |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#22)
+            |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+            |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+            |   | | +-FunctionCall(GoogleSQL:from_proto(PROTO<google.protobuf.Timestamp>) -> TIMESTAMP)
+            |   | | | +-GetProtoField
+            |   | | |   +-type=PROTO<google.protobuf.Timestamp>
+            |   | | |   +-expr=
+            |   | | |   | +-GetStructField
+            |   | | |   |   +-type=PROTO<googlesql_test.TestHopAndTumblePB>
+            |   | | |   |   +-expr=
+            |   | | |   |   | +-ColumnRef(type=STRUCT<ambiguous_field INT32, ambiguous_field STRING, proto_field PROTO<googlesql_test.TestHopAndTumblePB>>, column=ValueTableWithStructContainingTestHopAndTumbleProto.value#1)
+            |   | | |   |   +-field_idx=2
+            |   | | |   +-field_descriptor=timestamp_val
+            |   | | |   +-default_value=NULL
+            |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+            |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#19)
+            |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#20)
             |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#20)
+            |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#22)
             |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
             |   | +-FunctionCall(GoogleSQL:from_proto(PROTO<google.protobuf.Timestamp>) -> TIMESTAMP)
             |   | | +-GetProtoField
@@ -4552,14 +4552,14 @@ QueryStmt
                 |     +-WithRefScan(column_list=_hop_params.[window_size#21, step_size#22, step_nanos#23, origin#24], with_query_name="_hop_params")
                 +-array_expr_list=
                 | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-                |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-                |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | | | +-ColumnRef(type=TIMESTAMP, column=TableWithMixedCaseColumn.ts_col#1)
-                |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#21)
-                |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
-                |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#24)
+                |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                |   | | +-ColumnRef(type=TIMESTAMP, column=TableWithMixedCaseColumn.ts_col#1)
+                |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#21)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
+                |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#24)
                 |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
                 |   | +-ColumnRef(type=TIMESTAMP, column=TableWithMixedCaseColumn.ts_col#1)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
@@ -4570,8 +4570,6 @@ QueryStmt
                 +-is_outer=TRUE
 ==
 
-[enabled_ast_rewrites=NONE]
-# TODO: Enable rewrite once rewrite supports backtick-quoted paths.
 # TUMBLE resolves correctly with backtick-quoted paths containing spaces and keywords.
 
 SELECT * FROM tumble((SELECT STRUCT(ts_col AS `col with space`) AS struct_col FROM TableWithTimestampColumn), "`struct_col`.`col with space`", INTERVAL 1 DAY);
@@ -4616,10 +4614,141 @@ QueryStmt
         |     +-Literal(type=TIMESTAMP, value=1970-01-01 00:00:00+00)
         +-column_index_list=[0, 1, 2]
         +-function_call_signature=(ANY TABLE table_expr, STRING timestamp_column, INTERVAL window_size, optional(1) TIMESTAMP origin) -> ANY TABLE
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-tumble.struct_col#3 AS struct_col [STRUCT<`col with space` TIMESTAMP>]
+| +-tumble.WINDOW_START#4 AS WINDOW_START [TIMESTAMP]
+| +-tumble.WINDOW_END#5 AS WINDOW_END [TIMESTAMP]
++-query=
+  +-ProjectScan
+    +-column_list=tumble.[struct_col#3, WINDOW_START#4, WINDOW_END#5]
+    +-input_scan=
+      +-WithScan
+        +-column_list=tumble.[struct_col#3, WINDOW_START#4, WINDOW_END#5]
+        +-with_entry_list=
+        | +-WithEntry
+        |   +-with_query_name="_tumble_params"
+        |   +-with_subquery=
+        |     +-FilterScan
+        |       +-column_list=_tumble_params.[window_size#6, origin#7]
+        |       +-input_scan=
+        |       | +-ProjectScan
+        |       |   +-column_list=_tumble_params.[window_size#6, origin#7]
+        |       |   +-expr_list=
+        |       |   | +-window_size#6 :=
+        |       |   | | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |       |   | |   +-Literal(type=INT64, value=1)
+        |       |   | |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=DAY)
+        |       |   | +-origin#7 := Literal(type=TIMESTAMP, value=1970-01-01 00:00:00+00)
+        |       |   +-input_scan=
+        |       |     +-SingleRowScan
+        |       +-filter_expr=
+        |         +-SubqueryExpr
+        |           +-type=BOOL
+        |           +-subquery_type=SCALAR
+        |           +-parameter_list=
+        |           | +-ColumnRef(type=INTERVAL, column=_tumble_params.window_size#6)
+        |           | +-ColumnRef(type=TIMESTAMP, column=_tumble_params.origin#7)
+        |           +-subquery=
+        |             +-ProjectScan
+        |               +-column_list=[$expr_subquery.$col1#10]
+        |               +-expr_list=
+        |               | +-$col1#10 :=
+        |               |   +-FunctionCall(GoogleSQL:$case_no_value(repeated(5) BOOL, repeated(5) BOOL, BOOL) -> BOOL)
+        |               |     +-FunctionCall(GoogleSQL:$is_null(INTERVAL) -> BOOL)
+        |               |     | +-ColumnRef(type=INTERVAL, column=$subquery1.window_size#9)
+        |               |     +-Cast(BOOL -> BOOL)
+        |               |     | +-FunctionCall(GoogleSQL:error(STRING) -> BOOL)
+        |               |     |   +-Literal(type=STRING, value="Window size cannot be null.")
+        |               |     +-FunctionCall(GoogleSQL:$equal(INTERVAL, INTERVAL) -> BOOL)
+        |               |     | +-ColumnRef(type=INTERVAL, column=$subquery1.window_size#9)
+        |               |     | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |               |     |   +-Literal(type=INT64, value=0)
+        |               |     |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=DAY)
+        |               |     +-Cast(BOOL -> BOOL)
+        |               |     | +-FunctionCall(GoogleSQL:error(STRING) -> BOOL)
+        |               |     |   +-Literal(type=STRING, value="Window size cannot be zero.")
+        |               |     +-FunctionCall(GoogleSQL:$less(INTERVAL, INTERVAL) -> BOOL)
+        |               |     | +-ColumnRef(type=INTERVAL, column=$subquery1.window_size#9)
+        |               |     | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |               |     |   +-Literal(type=INT64, value=0)
+        |               |     |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=DAY)
+        |               |     +-Cast(BOOL -> BOOL)
+        |               |     | +-FunctionCall(GoogleSQL:error(STRING) -> BOOL)
+        |               |     |   +-Literal(type=STRING, value="Window size cannot be negative.")
+        |               |     +-FunctionCall(GoogleSQL:$or(BOOL, repeated(1) BOOL) -> BOOL)
+        |               |     | +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+        |               |     | | +-FunctionCall(GoogleSQL:$extract(INTERVAL, ENUM<googlesql.functions.DateTimestampPart>) -> INT64)
+        |               |     | | | +-ColumnRef(type=INTERVAL, column=$subquery1.window_size#9)
+        |               |     | | | +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MONTH)
+        |               |     | | +-Literal(type=INT64, value=0)
+        |               |     | +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+        |               |     |   +-FunctionCall(GoogleSQL:$extract(INTERVAL, ENUM<googlesql.functions.DateTimestampPart>) -> INT64)
+        |               |     |   | +-ColumnRef(type=INTERVAL, column=$subquery1.window_size#9)
+        |               |     |   | +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=YEAR)
+        |               |     |   +-Literal(type=INT64, value=0)
+        |               |     +-Cast(BOOL -> BOOL)
+        |               |     | +-FunctionCall(GoogleSQL:error(STRING) -> BOOL)
+        |               |     |   +-Literal(type=STRING, value="Window size cannot contain MONTH or YEAR parts.")
+        |               |     +-FunctionCall(GoogleSQL:$is_null(TIMESTAMP) -> BOOL)
+        |               |     | +-ColumnRef(type=TIMESTAMP, column=$subquery1.origin#8)
+        |               |     +-Cast(BOOL -> BOOL)
+        |               |     | +-FunctionCall(GoogleSQL:error(STRING) -> BOOL)
+        |               |     |   +-Literal(type=STRING, value="Origin cannot be null.")
+        |               |     +-Literal(type=BOOL, value=true)
+        |               +-input_scan=
+        |                 +-ProjectScan
+        |                   +-column_list=$subquery1.[origin#8, window_size#9]
+        |                   +-expr_list=
+        |                   | +-origin#8 := ColumnRef(type=TIMESTAMP, column=_tumble_params.origin#7, is_correlated=TRUE)
+        |                   | +-window_size#9 := ColumnRef(type=INTERVAL, column=_tumble_params.window_size#6, is_correlated=TRUE)
+        |                   +-input_scan=
+        |                     +-SingleRowScan
+        +-query=
+          +-ProjectScan
+            +-column_list=tumble.[struct_col#3, WINDOW_START#4, WINDOW_END#5]
+            +-expr_list=
+            | +-struct_col#3 := ColumnRef(type=STRUCT<`col with space` TIMESTAMP>, column=$subquery1.struct_col#2)
+            | +-WINDOW_START#4 :=
+            | | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+            | |   +-GetStructField
+            | |   | +-type=TIMESTAMP
+            | |   | +-expr=
+            | |   | | +-ColumnRef(type=STRUCT<`col with space` TIMESTAMP>, column=$subquery1.struct_col#2)
+            | |   | +-field_idx=0
+            | |   +-ColumnRef(type=INTERVAL, column=_tumble_params.window_size#11)
+            | |   +-ColumnRef(type=TIMESTAMP, column=_tumble_params.origin#12)
+            | +-WINDOW_END#5 :=
+            |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+            |     +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+            |     | +-GetStructField
+            |     | | +-type=TIMESTAMP
+            |     | | +-expr=
+            |     | | | +-ColumnRef(type=STRUCT<`col with space` TIMESTAMP>, column=$subquery1.struct_col#2)
+            |     | | +-field_idx=0
+            |     | +-ColumnRef(type=INTERVAL, column=_tumble_params.window_size#11)
+            |     | +-ColumnRef(type=TIMESTAMP, column=_tumble_params.origin#12)
+            |     +-ColumnRef(type=INTERVAL, column=_tumble_params.window_size#11)
+            +-input_scan=
+              +-JoinScan
+                +-column_list=[$subquery1.struct_col#2, _tumble_params.window_size#11, _tumble_params.origin#12]
+                +-left_scan=
+                | +-ProjectScan
+                |   +-column_list=[$subquery1.struct_col#2]
+                |   +-expr_list=
+                |   | +-struct_col#2 :=
+                |   |   +-MakeStruct
+                |   |     +-type=STRUCT<`col with space` TIMESTAMP>
+                |   |     +-field_list=
+                |   |       +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
+                |   +-input_scan=
+                |     +-TableScan(column_list=[TableWithTimestampColumn.ts_col#1], table=TableWithTimestampColumn, column_index_list=[0])
+                +-right_scan=
+                  +-WithRefScan(column_list=_tumble_params.[window_size#11, origin#12], with_query_name="_tumble_params")
 ==
 
-[enabled_ast_rewrites=NONE]
-# TODO: Enable rewrite once rewrite supports backtick-quoted paths.
 # HOP resolves correctly with backtick-quoted paths containing spaces and keywords.
 
 SELECT * FROM hop((SELECT STRUCT(ts_col AS `col with space`) AS struct_col FROM TableWithTimestampColumn), "`struct_col`.`col with space`", INTERVAL 1 DAY, INTERVAL 1 HOUR);
@@ -4669,6 +4798,290 @@ QueryStmt
         |     +-Literal(type=TIMESTAMP, value=1970-01-01 00:00:00+00)
         +-column_index_list=[0, 1, 2]
         +-function_call_signature=(ANY TABLE table_expr, STRING timestamp_column, INTERVAL window_size, INTERVAL step_size, optional(1) TIMESTAMP origin) -> ANY TABLE
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-hop.struct_col#3 AS struct_col [STRUCT<`col with space` TIMESTAMP>]
+| +-hop.WINDOW_START#4 AS WINDOW_START [TIMESTAMP]
+| +-hop.WINDOW_END#5 AS WINDOW_END [TIMESTAMP]
++-query=
+  +-ProjectScan
+    +-column_list=hop.[struct_col#3, WINDOW_START#4, WINDOW_END#5]
+    +-input_scan=
+      +-WithScan
+        +-column_list=hop.[struct_col#3, WINDOW_START#4, WINDOW_END#5]
+        +-with_entry_list=
+        | +-WithEntry
+        |   +-with_query_name="_hop_params"
+        |   +-with_subquery=
+        |     +-ProjectScan
+        |       +-column_list=_hop_params.[window_size#9, step_size#12, step_nanos#16, origin#17]
+        |       +-expr_list=
+        |       | +-window_size#9 :=
+        |       | | +-SubqueryExpr
+        |       | |   +-type=INTERVAL
+        |       | |   +-subquery_type=SCALAR
+        |       | |   +-parameter_list=
+        |       | |   | +-ColumnRef(type=INTERVAL, column=$precomputed_raw.window_size#6)
+        |       | |   +-subquery=
+        |       | |     +-ProjectScan
+        |       | |       +-column_list=[$expr_subquery.$col1#11]
+        |       | |       +-expr_list=
+        |       | |       | +-$col1#11 :=
+        |       | |       |   +-FunctionCall(GoogleSQL:$case_no_value(repeated(4) BOOL, repeated(4) INTERVAL, INTERVAL) -> INTERVAL)
+        |       | |       |     +-FunctionCall(GoogleSQL:$is_null(INTERVAL) -> BOOL)
+        |       | |       |     | +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ws#10)
+        |       | |       |     +-Cast(INTERVAL -> INTERVAL)
+        |       | |       |     | +-FunctionCall(GoogleSQL:error(STRING) -> INTERVAL)
+        |       | |       |     |   +-Literal(type=STRING, value="Window size cannot be null.")
+        |       | |       |     +-FunctionCall(GoogleSQL:$equal(INTERVAL, INTERVAL) -> BOOL)
+        |       | |       |     | +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ws#10)
+        |       | |       |     | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |       | |       |     |   +-Literal(type=INT64, value=0)
+        |       | |       |     |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=DAY)
+        |       | |       |     +-Cast(INTERVAL -> INTERVAL)
+        |       | |       |     | +-FunctionCall(GoogleSQL:error(STRING) -> INTERVAL)
+        |       | |       |     |   +-Literal(type=STRING, value="Window size cannot be zero.")
+        |       | |       |     +-FunctionCall(GoogleSQL:$less(INTERVAL, INTERVAL) -> BOOL)
+        |       | |       |     | +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ws#10)
+        |       | |       |     | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |       | |       |     |   +-Literal(type=INT64, value=0)
+        |       | |       |     |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=DAY)
+        |       | |       |     +-Cast(INTERVAL -> INTERVAL)
+        |       | |       |     | +-FunctionCall(GoogleSQL:error(STRING) -> INTERVAL)
+        |       | |       |     |   +-Literal(type=STRING, value="Window size cannot be negative.")
+        |       | |       |     +-FunctionCall(GoogleSQL:$or(BOOL, repeated(1) BOOL) -> BOOL)
+        |       | |       |     | +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+        |       | |       |     | | +-FunctionCall(GoogleSQL:$extract(INTERVAL, ENUM<googlesql.functions.DateTimestampPart>) -> INT64)
+        |       | |       |     | | | +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ws#10)
+        |       | |       |     | | | +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MONTH)
+        |       | |       |     | | +-Literal(type=INT64, value=0)
+        |       | |       |     | +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+        |       | |       |     |   +-FunctionCall(GoogleSQL:$extract(INTERVAL, ENUM<googlesql.functions.DateTimestampPart>) -> INT64)
+        |       | |       |     |   | +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ws#10)
+        |       | |       |     |   | +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=YEAR)
+        |       | |       |     |   +-Literal(type=INT64, value=0)
+        |       | |       |     +-Cast(INTERVAL -> INTERVAL)
+        |       | |       |     | +-FunctionCall(GoogleSQL:error(STRING) -> INTERVAL)
+        |       | |       |     |   +-Literal(type=STRING, value="Window size cannot contain MONTH or YEAR parts.")
+        |       | |       |     +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ws#10)
+        |       | |       +-input_scan=
+        |       | |         +-ProjectScan
+        |       | |           +-column_list=[$subquery1.raw_ws#10]
+        |       | |           +-expr_list=
+        |       | |           | +-raw_ws#10 := ColumnRef(type=INTERVAL, column=$precomputed_raw.window_size#6, is_correlated=TRUE)
+        |       | |           +-input_scan=
+        |       | |             +-SingleRowScan
+        |       | +-step_size#12 :=
+        |       | | +-SubqueryExpr
+        |       | |   +-type=INTERVAL
+        |       | |   +-subquery_type=SCALAR
+        |       | |   +-parameter_list=
+        |       | |   | +-ColumnRef(type=INTERVAL, column=$precomputed_raw.window_size#6)
+        |       | |   | +-ColumnRef(type=INTERVAL, column=$precomputed_raw.step_size#7)
+        |       | |   +-subquery=
+        |       | |     +-ProjectScan
+        |       | |       +-column_list=[$expr_subquery.$col1#15]
+        |       | |       +-expr_list=
+        |       | |       | +-$col1#15 :=
+        |       | |       |   +-FunctionCall(GoogleSQL:$case_no_value(repeated(5) BOOL, repeated(5) INTERVAL, INTERVAL) -> INTERVAL)
+        |       | |       |     +-FunctionCall(GoogleSQL:$is_null(INTERVAL) -> BOOL)
+        |       | |       |     | +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ss#13)
+        |       | |       |     +-Cast(INTERVAL -> INTERVAL)
+        |       | |       |     | +-FunctionCall(GoogleSQL:error(STRING) -> INTERVAL)
+        |       | |       |     |   +-Literal(type=STRING, value="Step size cannot be null.")
+        |       | |       |     +-FunctionCall(GoogleSQL:$equal(INTERVAL, INTERVAL) -> BOOL)
+        |       | |       |     | +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ss#13)
+        |       | |       |     | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |       | |       |     |   +-Literal(type=INT64, value=0)
+        |       | |       |     |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=DAY)
+        |       | |       |     +-Cast(INTERVAL -> INTERVAL)
+        |       | |       |     | +-FunctionCall(GoogleSQL:error(STRING) -> INTERVAL)
+        |       | |       |     |   +-Literal(type=STRING, value="Step size cannot be zero.")
+        |       | |       |     +-FunctionCall(GoogleSQL:$less(INTERVAL, INTERVAL) -> BOOL)
+        |       | |       |     | +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ss#13)
+        |       | |       |     | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |       | |       |     |   +-Literal(type=INT64, value=0)
+        |       | |       |     |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=DAY)
+        |       | |       |     +-Cast(INTERVAL -> INTERVAL)
+        |       | |       |     | +-FunctionCall(GoogleSQL:error(STRING) -> INTERVAL)
+        |       | |       |     |   +-Literal(type=STRING, value="Step size cannot be negative.")
+        |       | |       |     +-FunctionCall(GoogleSQL:$or(BOOL, repeated(1) BOOL) -> BOOL)
+        |       | |       |     | +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+        |       | |       |     | | +-FunctionCall(GoogleSQL:$extract(INTERVAL, ENUM<googlesql.functions.DateTimestampPart>) -> INT64)
+        |       | |       |     | | | +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ss#13)
+        |       | |       |     | | | +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MONTH)
+        |       | |       |     | | +-Literal(type=INT64, value=0)
+        |       | |       |     | +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+        |       | |       |     |   +-FunctionCall(GoogleSQL:$extract(INTERVAL, ENUM<googlesql.functions.DateTimestampPart>) -> INT64)
+        |       | |       |     |   | +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ss#13)
+        |       | |       |     |   | +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=YEAR)
+        |       | |       |     |   +-Literal(type=INT64, value=0)
+        |       | |       |     +-Cast(INTERVAL -> INTERVAL)
+        |       | |       |     | +-FunctionCall(GoogleSQL:error(STRING) -> INTERVAL)
+        |       | |       |     |   +-Literal(type=STRING, value="Step size cannot contain MONTH or YEAR parts.")
+        |       | |       |     +-FunctionCall(GoogleSQL:$and(BOOL, repeated(2) BOOL) -> BOOL)
+        |       | |       |     | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+        |       | |       |     | | +-FunctionCall(GoogleSQL:$is_null(INTERVAL) -> BOOL)
+        |       | |       |     | |   +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ws#14)
+        |       | |       |     | +-FunctionCall(GoogleSQL:$greater(INTERVAL, INTERVAL) -> BOOL)
+        |       | |       |     | | +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ws#14)
+        |       | |       |     | | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |       | |       |     | |   +-Literal(type=INT64, value=0)
+        |       | |       |     | |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=DAY)
+        |       | |       |     | +-FunctionCall(GoogleSQL:$greater(INTERVAL, INTERVAL) -> BOOL)
+        |       | |       |     |   +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ss#13)
+        |       | |       |     |   +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ws#14)
+        |       | |       |     +-Cast(INTERVAL -> INTERVAL)
+        |       | |       |     | +-FunctionCall(GoogleSQL:error(STRING) -> INTERVAL)
+        |       | |       |     |   +-Literal(type=STRING, value="Window size must be greater than or equal to step size.")
+        |       | |       |     +-ColumnRef(type=INTERVAL, column=$subquery1.raw_ss#13)
+        |       | |       +-input_scan=
+        |       | |         +-ProjectScan
+        |       | |           +-column_list=$subquery1.[raw_ss#13, raw_ws#14]
+        |       | |           +-expr_list=
+        |       | |           | +-raw_ss#13 := ColumnRef(type=INTERVAL, column=$precomputed_raw.step_size#7, is_correlated=TRUE)
+        |       | |           | +-raw_ws#14 := ColumnRef(type=INTERVAL, column=$precomputed_raw.window_size#6, is_correlated=TRUE)
+        |       | |           +-input_scan=
+        |       | |             +-SingleRowScan
+        |       | +-step_nanos#16 :=
+        |       | | +-FunctionCall(GoogleSQL:if(BOOL, INT64, INT64) -> INT64)
+        |       | |   +-FunctionCall(GoogleSQL:$or(BOOL, repeated(1) BOOL) -> BOOL)
+        |       | |   | +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+        |       | |   | | +-FunctionCall(GoogleSQL:$extract(INTERVAL, ENUM<googlesql.functions.DateTimestampPart>) -> INT64)
+        |       | |   | | | +-ColumnRef(type=INTERVAL, column=$precomputed_raw.step_size#7)
+        |       | |   | | | +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MONTH)
+        |       | |   | | +-Literal(type=INT64, value=0)
+        |       | |   | +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+        |       | |   |   +-FunctionCall(GoogleSQL:$extract(INTERVAL, ENUM<googlesql.functions.DateTimestampPart>) -> INT64)
+        |       | |   |   | +-ColumnRef(type=INTERVAL, column=$precomputed_raw.step_size#7)
+        |       | |   |   | +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=YEAR)
+        |       | |   |   +-Literal(type=INT64, value=0)
+        |       | |   +-FunctionCall(GoogleSQL:error(STRING) -> INT64)
+        |       | |   | +-Literal(type=STRING, value="Intervals with MONTH or YEAR parts are not supported in HOP.")
+        |       | |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |       | |     +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |       | |     | +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |       | |     | | +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |       | |     | | | +-FunctionCall(GoogleSQL:$multiply(INT64, INT64) -> INT64)
+        |       | |     | | | | +-FunctionCall(GoogleSQL:$extract(INTERVAL, ENUM<googlesql.functions.DateTimestampPart>) -> INT64)
+        |       | |     | | | | | +-ColumnRef(type=INTERVAL, column=$precomputed_raw.step_size#7)
+        |       | |     | | | | | +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=DAY)
+        |       | |     | | | | +-Literal(type=INT64, value=86400000000000)
+        |       | |     | | | +-FunctionCall(GoogleSQL:$multiply(INT64, INT64) -> INT64)
+        |       | |     | | |   +-FunctionCall(GoogleSQL:$extract(INTERVAL, ENUM<googlesql.functions.DateTimestampPart>) -> INT64)
+        |       | |     | | |   | +-ColumnRef(type=INTERVAL, column=$precomputed_raw.step_size#7)
+        |       | |     | | |   | +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=HOUR)
+        |       | |     | | |   +-Literal(type=INT64, value=3600000000000)
+        |       | |     | | +-FunctionCall(GoogleSQL:$multiply(INT64, INT64) -> INT64)
+        |       | |     | |   +-FunctionCall(GoogleSQL:$extract(INTERVAL, ENUM<googlesql.functions.DateTimestampPart>) -> INT64)
+        |       | |     | |   | +-ColumnRef(type=INTERVAL, column=$precomputed_raw.step_size#7)
+        |       | |     | |   | +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+        |       | |     | |   +-Literal(type=INT64, value=60000000000)
+        |       | |     | +-FunctionCall(GoogleSQL:$multiply(INT64, INT64) -> INT64)
+        |       | |     |   +-FunctionCall(GoogleSQL:$extract(INTERVAL, ENUM<googlesql.functions.DateTimestampPart>) -> INT64)
+        |       | |     |   | +-ColumnRef(type=INTERVAL, column=$precomputed_raw.step_size#7)
+        |       | |     |   | +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=SECOND)
+        |       | |     |   +-Literal(type=INT64, value=1000000000)
+        |       | |     +-FunctionCall(GoogleSQL:$extract(INTERVAL, ENUM<googlesql.functions.DateTimestampPart>) -> INT64)
+        |       | |       +-ColumnRef(type=INTERVAL, column=$precomputed_raw.step_size#7)
+        |       | |       +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=NANOSECOND)
+        |       | +-origin#17 :=
+        |       |   +-SubqueryExpr
+        |       |     +-type=TIMESTAMP
+        |       |     +-subquery_type=SCALAR
+        |       |     +-parameter_list=
+        |       |     | +-ColumnRef(type=TIMESTAMP, column=$precomputed_raw.origin#8)
+        |       |     +-subquery=
+        |       |       +-ProjectScan
+        |       |         +-column_list=[$expr_subquery.$col1#19]
+        |       |         +-expr_list=
+        |       |         | +-$col1#19 :=
+        |       |         |   +-FunctionCall(GoogleSQL:$case_no_value(repeated(1) BOOL, repeated(1) TIMESTAMP, TIMESTAMP) -> TIMESTAMP)
+        |       |         |     +-FunctionCall(GoogleSQL:$is_null(TIMESTAMP) -> BOOL)
+        |       |         |     | +-ColumnRef(type=TIMESTAMP, column=$subquery1.raw_origin#18)
+        |       |         |     +-Cast(TIMESTAMP -> TIMESTAMP)
+        |       |         |     | +-FunctionCall(GoogleSQL:error(STRING) -> TIMESTAMP)
+        |       |         |     |   +-Literal(type=STRING, value="Origin cannot be null.")
+        |       |         |     +-ColumnRef(type=TIMESTAMP, column=$subquery1.raw_origin#18)
+        |       |         +-input_scan=
+        |       |           +-ProjectScan
+        |       |             +-column_list=[$subquery1.raw_origin#18]
+        |       |             +-expr_list=
+        |       |             | +-raw_origin#18 := ColumnRef(type=TIMESTAMP, column=$precomputed_raw.origin#8, is_correlated=TRUE)
+        |       |             +-input_scan=
+        |       |               +-SingleRowScan
+        |       +-input_scan=
+        |         +-ProjectScan
+        |           +-column_list=$precomputed_raw.[window_size#6, step_size#7, origin#8]
+        |           +-expr_list=
+        |           | +-window_size#6 :=
+        |           | | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |           | |   +-Literal(type=INT64, value=1)
+        |           | |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=DAY)
+        |           | +-step_size#7 :=
+        |           | | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |           | |   +-Literal(type=INT64, value=1)
+        |           | |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=HOUR)
+        |           | +-origin#8 := Literal(type=TIMESTAMP, value=1970-01-01 00:00:00+00)
+        |           +-input_scan=
+        |             +-SingleRowScan
+        +-query=
+          +-ProjectScan
+            +-column_list=hop.[struct_col#3, WINDOW_START#4, WINDOW_END#5]
+            +-expr_list=
+            | +-struct_col#3 := ColumnRef(type=STRUCT<`col with space` TIMESTAMP>, column=$subquery1.struct_col#2)
+            | +-WINDOW_START#4 := ColumnRef(type=TIMESTAMP, column=$hop.window_start#24)
+            | +-WINDOW_END#5 :=
+            |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+            |     +-ColumnRef(type=TIMESTAMP, column=$hop.window_start#24)
+            |     +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#20)
+            +-input_scan=
+              +-ArrayScan
+                +-column_list=[$subquery1.struct_col#2, _hop_params.window_size#20, _hop_params.step_size#21, _hop_params.step_nanos#22, _hop_params.origin#23, $hop.window_start#24]
+                +-input_scan=
+                | +-JoinScan
+                |   +-column_list=[$subquery1.struct_col#2, _hop_params.window_size#20, _hop_params.step_size#21, _hop_params.step_nanos#22, _hop_params.origin#23]
+                |   +-left_scan=
+                |   | +-ProjectScan
+                |   |   +-column_list=[$subquery1.struct_col#2]
+                |   |   +-expr_list=
+                |   |   | +-struct_col#2 :=
+                |   |   |   +-MakeStruct
+                |   |   |     +-type=STRUCT<`col with space` TIMESTAMP>
+                |   |   |     +-field_list=
+                |   |   |       +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
+                |   |   +-input_scan=
+                |   |     +-TableScan(column_list=[TableWithTimestampColumn.ts_col#1], table=TableWithTimestampColumn, column_index_list=[0])
+                |   +-right_scan=
+                |     +-WithRefScan(column_list=_hop_params.[window_size#20, step_size#21, step_nanos#22, origin#23], with_query_name="_hop_params")
+                +-array_expr_list=
+                | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
+                |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                |   | | +-GetStructField
+                |   | | | +-type=TIMESTAMP
+                |   | | | +-expr=
+                |   | | | | +-ColumnRef(type=STRUCT<`col with space` TIMESTAMP>, column=$subquery1.struct_col#2)
+                |   | | | +-field_idx=0
+                |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#20)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#21)
+                |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#21)
+                |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#23)
+                |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                |   | +-GetStructField
+                |   | | +-type=TIMESTAMP
+                |   | | +-expr=
+                |   | | | +-ColumnRef(type=STRUCT<`col with space` TIMESTAMP>, column=$subquery1.struct_col#2)
+                |   | | +-field_idx=0
+                |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#21)
+                |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#23)
+                |   +-ColumnRef(type=INT64, column=_hop_params.step_nanos#22)
+                |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=NANOSECOND)
+                +-element_column_list=[$hop.window_start#24]
+                +-is_outer=TRUE
 
 ==
 
@@ -5839,14 +6252,14 @@ QueryStmt
                 |     +-WithRefScan(column_list=_hop_params.[window_size#21, step_size#22, step_nanos#23, origin#24], with_query_name="_hop_params")
                 +-array_expr_list=
                 | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-                |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-                |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | | | +-ColumnRef(type=TIMESTAMP, column=rv.ts_col#2)
-                |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#21)
-                |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
-                |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#24)
+                |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                |   | | +-ColumnRef(type=TIMESTAMP, column=rv.ts_col#2)
+                |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#21)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
+                |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#24)
                 |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
                 |   | +-ColumnRef(type=TIMESTAMP, column=rv.ts_col#2)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#22)
@@ -6207,14 +6620,14 @@ QueryStmt
                 |     +-WithRefScan(column_list=_hop_params.[window_size#31, step_size#32, step_nanos#33, origin#34], with_query_name="_hop_params")
                 +-array_expr_list=
                 | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-                |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-                |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | | | +-ColumnRef(type=TIMESTAMP, column=TimeSeries.event_time#1)
-                |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#31)
-                |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#32)
-                |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#34)
+                |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                |   | | +-ColumnRef(type=TIMESTAMP, column=TimeSeries.event_time#1)
+                |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#31)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#32)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#32)
+                |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#34)
                 |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
                 |   | +-ColumnRef(type=TIMESTAMP, column=TimeSeries.event_time#1)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#32)
@@ -6605,14 +7018,14 @@ QueryStmt
                 |     +-WithRefScan(column_list=_hop_params.[window_size#23, step_size#24, step_nanos#25, origin#26], with_query_name="_hop_params")
                 +-array_expr_list=
                 | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-                |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-                |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | | | +-ColumnRef(type=TIMESTAMP, column=TimeSeries.event_time#1)
-                |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#23)
-                |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#24)
-                |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#26)
+                |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                |   | | +-ColumnRef(type=TIMESTAMP, column=TimeSeries.event_time#1)
+                |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#23)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#24)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#24)
+                |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#26)
                 |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
                 |   | +-ColumnRef(type=TIMESTAMP, column=TimeSeries.event_time#1)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#24)
@@ -6937,14 +7350,14 @@ QueryStmt
                 |     +-WithRefScan(column_list=_hop_params.[window_size#23, step_size#24, step_nanos#25, origin#26], with_query_name="_hop_params")
                 +-array_expr_list=
                 | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-                |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-                |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                |   | | | +-ColumnRef(type=TIMESTAMP, column=TimeSeries.event_time#1)
-                |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#23)
-                |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#24)
-                |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#26)
+                |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                |   | | +-ColumnRef(type=TIMESTAMP, column=TimeSeries.event_time#1)
+                |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#23)
+                |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#24)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#24)
+                |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#26)
                 |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
                 |   | +-ColumnRef(type=TIMESTAMP, column=TimeSeries.event_time#1)
                 |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#24)
@@ -7273,14 +7686,14 @@ QueryStmt
                     |     +-WithRefScan(column_list=_hop_params.[window_size#32, step_size#33, step_nanos#34, origin#35], with_query_name="_hop_params")
                     +-array_expr_list=
                     | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-                    |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                    |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-                    |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                    |   | | | +-ColumnRef(type=TIMESTAMP, column=t.ts_col#6)
-                    |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#32)
-                    |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#33)
-                    |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#35)
+                    |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                    |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                    |   | | +-ColumnRef(type=TIMESTAMP, column=t.ts_col#6)
+                    |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                    |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#32)
+                    |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#33)
                     |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#33)
+                    |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#35)
                     |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
                     |   | +-ColumnRef(type=TIMESTAMP, column=t.ts_col#6)
                     |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#33)
@@ -7632,14 +8045,14 @@ QueryStmt
         |           |     +-WithRefScan(column_list=_hop_params.[window_size#23, step_size#24, step_nanos#25, origin#26], with_query_name="_hop_params")
         |           +-array_expr_list=
         |           | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-        |           |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-        |           |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-        |           |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-        |           |   | | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
-        |           |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#23)
-        |           |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#24)
-        |           |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#26)
+        |           |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+        |           |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+        |           |   | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
+        |           |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+        |           |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#23)
+        |           |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#24)
         |           |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#24)
+        |           |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#26)
         |           |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
         |           |   | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
         |           |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#24)
@@ -7889,14 +8302,14 @@ QueryStmt
         |           |     +-WithRefScan(column_list=_hop_params_1.[window_size#42, step_size#43, step_nanos#44, origin#45], with_query_name="_hop_params_1")
         |           +-array_expr_list=
         |           | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-        |           |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-        |           |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-        |           |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-        |           |   | | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#5)
-        |           |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params_1.window_size#42)
-        |           |   | | +-ColumnRef(type=INTERVAL, column=_hop_params_1.step_size#43)
-        |           |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params_1.origin#45)
+        |           |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+        |           |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+        |           |   | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#5)
+        |           |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+        |           |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params_1.window_size#42)
+        |           |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params_1.step_size#43)
         |           |   | +-ColumnRef(type=INTERVAL, column=_hop_params_1.step_size#43)
+        |           |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params_1.origin#45)
         |           |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
         |           |   | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#5)
         |           |   | +-ColumnRef(type=INTERVAL, column=_hop_params_1.step_size#43)
@@ -8480,14 +8893,14 @@ QueryStmt
                     |     +-WithRefScan(column_list=_hop_params_1.[window_size#21, step_size#22, step_nanos#23, origin#24], with_query_name="_hop_params_1")
                     +-array_expr_list=
                     | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-                    |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                    |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-                    |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                    |   | | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#2)
-                    |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params_1.window_size#21)
-                    |   | | +-ColumnRef(type=INTERVAL, column=_hop_params_1.step_size#22)
-                    |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params_1.origin#24)
+                    |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+                    |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                    |   | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#2)
+                    |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+                    |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params_1.window_size#21)
+                    |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params_1.step_size#22)
                     |   | +-ColumnRef(type=INTERVAL, column=_hop_params_1.step_size#22)
+                    |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params_1.origin#24)
                     |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
                     |   | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#2)
                     |   | +-ColumnRef(type=INTERVAL, column=_hop_params_1.step_size#22)
@@ -8920,14 +9333,14 @@ QueryStmt
         |       |     +-WithRefScan(column_list=_hop_params.[window_size#20, step_size#21, step_nanos#22, origin#23], with_query_name="_hop_params")
         |       +-array_expr_list=
         |       | +-FunctionCall(GoogleSQL:generate_timestamp_array(TIMESTAMP, TIMESTAMP, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> ARRAY<TIMESTAMP>)
-        |       |   +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-        |       |   | +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
-        |       |   | | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-        |       |   | | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
-        |       |   | | | +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#20)
-        |       |   | | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#21)
-        |       |   | | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#23)
+        |       |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
+        |       |   | +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+        |       |   | | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
+        |       |   | | +-FunctionCall(GoogleSQL:$subtract(INTERVAL, INTERVAL) -> INTERVAL)
+        |       |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.window_size#20)
+        |       |   | |   +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#21)
         |       |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#21)
+        |       |   | +-ColumnRef(type=TIMESTAMP, column=_hop_params.origin#23)
         |       |   +-FunctionCall(GoogleSQL:timestamp_bucket(TIMESTAMP, INTERVAL, optional(1) TIMESTAMP) -> TIMESTAMP)
         |       |   | +-ColumnRef(type=TIMESTAMP, column=TableWithTimestampColumn.ts_col#1)
         |       |   | +-ColumnRef(type=INTERVAL, column=_hop_params.step_size#21)
@@ -8938,3 +9351,23 @@ QueryStmt
         |       +-is_outer=TRUE
         +-aggregate_list=
           +-$agg1#5 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+==
+
+# The timestamp column cannot reference a column that was dropped before the
+# passthrough TVF call, even though it is still passed through the TVF.
+FROM (SELECT 1 AS a, TIMESTAMP '2026-01-01 00:00:00+00' AS ts_col) AS rv
+|> DROP ts_col
+|> CALL {{tumble("ts_col", INTERVAL 1 DAY)|hop("ts_col", INTERVAL 1 DAY, INTERVAL 1 HOUR)}}
+--
+ALTERNATION GROUP: tumble("ts_col", INTERVAL 1 DAY)
+--
+ERROR: Unable to resolve 'ts_col' (path component #1): Column not found [at 3:9]
+|> CALL tumble("ts_col", INTERVAL 1 DAY)
+        ^
+--
+ALTERNATION GROUP: hop("ts_col", INTERVAL 1 DAY, INTERVAL 1 HOUR)
+--
+ERROR: Unable to resolve 'ts_col' (path component #1): Column not found [at 3:9]
+|> CALL hop("ts_col", INTERVAL 1 DAY, INTERVAL 1 HOUR)
+        ^
+

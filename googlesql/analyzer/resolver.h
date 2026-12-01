@@ -269,23 +269,17 @@ class Resolver {
       ExprResolutionInfo* expr_resolution_info,
       std::unique_ptr<const ResolvedExpr>* output);
 
-  // Resolve the ASTQueryStatement associated with a SQL TVF.  The TVF's
-  // arguments are passed in through <function_arguments> (for scalar arguments)
-  // and <function_table_arguments> (for table-valued arguments). Takes
-  // ownership of all pointers in these arguments. If <specified_output_schema>
-  // is present, calls the CheckSQLBodyReturnTypesAndCoerceIfNeeded method to
-  // enforce that the schema returned by the function body matches the expected
-  // schema, adding a coercion or returning an error if necessary.
-  //
-  // TODO: Provide an overload that takes a FunctionArgumentInfo
-  //     directly and deprecate this one.
+  // Resolve the ASTQueryStatement associated with a SQL TVF. The TVF's
+  // scalar and table-valued arguments are passed in through
+  // `function_arguments`. If `specified_output_schema` is present, calls the
+  // CheckSQLBodyReturnTypesAndCoerceIfNeeded method to enforce that the schema
+  // returned by the function body matches the expected schema, adding a
+  // coercion or returning an error if necessary.
   absl::Status ResolveQueryStatementWithFunctionArguments(
       absl::string_view sql, const ASTQueryStatement* query_stmt,
       const std::optional<TVFRelation>& specified_output_schema,
       bool allow_query_parameters,
-      IdStringHashMapCase<std::unique_ptr<ResolvedArgumentRef>>*
-          function_arguments,
-      IdStringHashMapCase<TVFRelation>* function_table_arguments,
+      std::unique_ptr<const FunctionArgumentInfo> function_arguments,
       std::unique_ptr<const ResolvedStatement>* output_stmt,
       std::shared_ptr<const NameList>* output_name_list);
 
@@ -298,9 +292,10 @@ class Resolver {
 
   // Checks if any argument in `arg_list` has value/type annotations that differ
   // from the annotation map derived from the corresponding parameter in
-  // `concrete_signature`.
+  // `concrete_signature`. nullptr entries (non-expression arguments such as
+  // lambdas) are skipped.
   absl::StatusOr<bool> FunctionCallHasDifferentArgumentAnnotations(
-      absl::Span<const std::unique_ptr<const ResolvedExpr>> arg_list,
+      absl::Span<const ResolvedExpr* const> arg_list,
       const FunctionSignature& concrete_signature) const;
 
   // Checks if the language features are enabled for the given type modifiers.
@@ -760,8 +755,8 @@ class Resolver {
   // ResolvedGeneralizedQueryStmt (not in ResolvedQueryStmt).
   bool needs_generalized_query_stmt_ = false;
 
-  // This is true if we are resolving a GQL DML statement containing an INSERT
-  // operator and have resolved the INSERT operator.
+  // True after resolving an INSERT operator within the current
+  // ResolveGqlOperatorList scope.
   bool resolving_gql_dml_with_insert_ = false;
 
   // This is true if we found pipe FINISH, which requires
@@ -4879,17 +4874,19 @@ class Resolver {
       ResolvedColumnToCatalogColumnHashMap&
           out_resolved_columns_to_catalog_columns_for_scan);
 
-  // Resolves a STRING literal table reference (such as FROM 'path/file.csv')
-  // through Catalog::FindTableFromString.  If <explicit_alias> is null, the
-  // range variable is the implicit alias derived from the literal (see
-  // DeriveImplicitAliasForStringLiteralTable), or there is none if no name can
-  // be derived, in which case the scan is anonymous: it gets an internal alias
-  // and only unqualified column names can reference it.  Other arguments are
-  // as for MakeScanForTable and ResolvePathExpressionAsTableScan.
+  // Resolves a STRING literal table reference (such as FROM 'path/file.csv'
+  // or TABLE 'path/file.csv') through Catalog::FindTableFromString.  If
+  // <explicit_alias> is null and <derive_implicit_alias> is true, the range
+  // variable is the implicit alias derived from the literal (see
+  // DeriveImplicitAliasForStringLiteralTable).  If <explicit_alias> is null
+  // and no implicit alias is derived, the scan is anonymous: it gets an
+  // internal alias and only unqualified column names can reference it.  Other
+  // arguments are as for MakeScanForTable and ResolvePathExpressionAsTableScan.
+  // Returns an error if FEATURE_STRING_LITERAL_TABLE_REFERENCES is disabled.
   // See (broken link).
   absl::Status ResolveStringLiteralAsTableScan(
       const ASTStringLiteral* /*absl_nonnull*/ literal,
-      const ASTAlias* /*absl_nullable*/ explicit_alias,
+      const ASTAlias* /*absl_nullable*/ explicit_alias, bool derive_implicit_alias,
       const ASTHint* /*absl_nullable*/ hints,
       const ASTForVersionClause* /*absl_nullable*/ for_version_clause,
       std::unique_ptr<const ResolvedTableScan>* /*absl_nonnull*/ output,
@@ -5266,9 +5263,13 @@ class Resolver {
       const ResolvedExpr* resolved_argument, const Type* to_type,
       ExtendedCompositeCastEvaluator* extended_conversion_evaluator);
 
+  // Resolves an explicit CAST expression. If `expr_override` is non-null, it is
+  // resolved instead of `cast->expr()` (used for `-literal::TYPE` without
+  // mutating the parsed AST).
   absl::Status ResolveExplicitCast(
       const ASTCastExpression* cast, ExprResolutionInfo* expr_resolution_info,
-      std::unique_ptr<const ResolvedExpr>* resolved_expr_out);
+      std::unique_ptr<const ResolvedExpr>* resolved_expr_out,
+      const ASTExpression* /*absl_nullable*/ expr_override = nullptr);
 
   // Resolves the format clause used in a CAST expression. On success,
   // <resolved_format> contains the resolved format expression, and
@@ -5707,9 +5708,12 @@ class Resolver {
   absl::StatusOr<functions::DateTimestampPart> ResolveDateTimestampPart(
       const ASTIdentifier* date_part_identifier);
 
+  // Resolves a VALUES row of an INSERT statement against `insert_columns`. If
+  // `timestamp_version_column` is non-null, rejects DEFAULT on that column.
   absl::Status ResolveInsertValuesRow(
       const ASTInsertValuesRow* ast_insert_values_row, const NameScope* scope,
       const ResolvedColumnList& insert_columns,
+      const ResolvedColumn* /*absl_nullable*/ timestamp_version_column,
       std::unique_ptr<const ResolvedInsertRow>* output);
 
   // Resolves the insert row by referencing all columns of <value_columns>.
@@ -5717,6 +5721,13 @@ class Resolver {
       const ASTNode* ast_location, const ResolvedColumnList& value_columns,
       const ResolvedColumnList& insert_columns,
       std::unique_ptr<const ResolvedInsertRow>* output);
+
+  // Resolves a single column's USING FUNCTION ... [DEFAULT ...] clause in an
+  // INSERT OR UPDATE statement.
+  absl::Status ResolveInsertColumnUsingItem(
+      const ASTInsertColumnUsingClause* ast_using_clause,
+      const ResolvedColumn& target_column, const ResolvedColumn& input_column,
+      std::unique_ptr<const ResolvedInsertColumnUsingItem>* output);
 
   // <nested_scope> is NULL for a non-nested INSERT. For a nested INSERT,
   // populates <parameter_list> with any columns in <nested_scope> (whose
@@ -6084,18 +6095,12 @@ class Resolver {
       const ASTUnpackExpression* unpack_expression,
       ExprResolutionInfo* expr_resolution_info);
 
-  // Resolves Unpack Expression in Select List.
-  // Requires:
-  //  - Feature is enabled.
-  //  - Select column is not null.
-  //  - Select column has an unpack expression.
-  //  - Unpack expression resolves to a column list spec.
-  //  - Column list spec is not empty.
-  //  - Column names returned by the column list spec are resolveable in the
-  //    from_scan_scope.
+  // Resolves the `**` expression in `ast_select_column`, adding one SELECT
+  // column per name in its column list. Names are resolved in
+  // `from_scan_scope`, the scope of the FROM clause, so neither SELECT list
+  // aliases nor outer columns are visible to `**`, as for `SELECT *`.
   absl::Status ResolveUnpackExpressionInSelectList(
       const ASTSelectColumn* ast_select_column,
-      const std::shared_ptr<const NameList>& from_clause_name_list,
       const NameScope* from_scan_scope,
       QueryResolutionInfo* query_resolution_info);
   absl::Status ResolveLockMode(
@@ -6129,6 +6134,31 @@ class Resolver {
       absl::Span<const std::string> function_name_path,
       FunctionNotFoundHandleMode handle_mode, const Function** function,
       ResolvedFunctionCallBase::ErrorMode* error_mode) const;
+
+  // Validates that `function` is not a MATCH_RECOGNIZE-only function used
+  // outside its required MEASURES or DEFINE clause (or nested in PREV/NEXT).
+  // Anchors errors at `MakeSqlErrorAtLocalNode(error_location)`.
+  absl::Status ValidateMatchRecognizeFunctionContext(
+      const ASTNode* error_location, const Function* function,
+      const ExprResolutionInfo* expr_resolution_info) const;
+
+  // Looks up `ast_function_ref` (`FUNCTION <path>`) as a function in the
+  // catalog. Does basic validation that the function is allowed in a function
+  // reference context (`$` operator functions and functions with special
+  // function families are not allowed).
+  absl::Status LookupCatalogFunctionReference(
+      const ASTFunctionRefArg* ast_function_ref, absl::string_view clause_name,
+      const ExprResolutionInfo* expr_resolution_info,
+      const Function** function_out,
+      ResolvedFunctionCallBase::ErrorMode* error_mode_out) const;
+
+  // Resolves `ast_function_ref` (`FUNCTION <path>`) to a `ResolvedFunctionCall`
+  // over the given `resolved_arguments`.
+  absl::Status ResolveFunctionCallFromReference(
+      const ASTFunctionRefArg* ast_function_ref, absl::string_view clause_name,
+      std::vector<std::unique_ptr<const ResolvedExpr>> resolved_arguments,
+      ExprResolutionInfo* expr_resolution_info,
+      std::unique_ptr<const ResolvedFunctionCall>* resolved_function_call_out);
 
   // If `orig_status` is an error, and `ast_function_call` is a chained call
   // on an ASTDotIdentifier that looks like an unparenthesized multi-part
@@ -6346,10 +6376,13 @@ class Resolver {
       std::vector<std::unique_ptr<const ResolvedTableAndColumnInfo>>*
           resolved_table_and_column_info_list);
 
-  // Resolves a TABLE clause such as TABLE name into a ResolvedScan.
+  // Resolves a TABLE clause such as TABLE name or TABLE 'path' into a
+  // ResolvedScan.
   //
   // `name` can resolve to a WITH clause alias, a table in catalog, or if
   // resolving inside a function, a table-valued argument to that function.
+  // A STRING literal is resolved only through Catalog::FindTableFromString, as
+  // an anonymous scan with no range variable.
   //
   // For name collision between a table-valued argument and a catalog table,
   // resolution order is controlled by `resolve_argument_first` along with
@@ -6589,9 +6622,10 @@ class Resolver {
       const ASTNode* ast_location,
       std::unique_ptr<const ResolvedNode>* node_ptr);
 
-  // Given a ResolvedUpdateStmt or ResolvedMergeStmt statement, this will call
-  // RecordColumnAccess with READ access for scenarios where the AST does not
-  // directly indicate a READ, but for which a READ is implied by the operation.
+  // Given a ResolvedUpdateStmt, a ResolvedMergeStmt, or a ResolvedInsertStmt
+  // with an ON CONFLICT DO UPDATE clause, this will call RecordColumnAccess
+  // with READ access for scenarios where the Resolved AST does not directly
+  // indicate a READ, but for which a READ is implied by the operation.
   // For example, all nested DML on arrays imply a READ because they allow
   // the caller to count the number of rows on the array. For example, the
   // following SQL will give an error if any rows exist, which should require

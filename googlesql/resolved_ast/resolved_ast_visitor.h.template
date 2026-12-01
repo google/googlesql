@@ -18,10 +18,13 @@
 #ifndef GOOGLESQL_RESOLVED_AST_RESOLVED_AST_VISITOR_H_
 #define GOOGLESQL_RESOLVED_AST_RESOLVED_AST_VISITOR_H_
 
+#include <memory>
+
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "googlesql/resolved_ast/resolved_column.h"
-#include "googlesql/base/status.h"
+#include "absl/status/status.h"
+#include "absl/types/span.h"
 
 namespace googlesql {
 
@@ -64,6 +67,32 @@ class ResolvedASTVisitor {
     return DefaultVisit(node);
   }
 # endfor
+
+  // Called by ChildrenAccept() when entering and exiting a correlation-scope
+  // boundary (e.g., ResolvedSubqueryExpr::subquery, ResolvedInlineLambda::body,
+  // lateral ResolvedJoinScan::right_scan, or ResolvedGraphCallScan::subquery).
+  // Both hooks receive a read-only view of the boundary node's `parameter_list`
+  // (accessed untracked so field-access tracking is unaffected). Sibling fields
+  // outside the correlation boundary (e.g., parameter_list, in_expr, hint_list,
+  // left_scan, join_expr, non-lateral right_scan, and input_scan) are visited
+  // in the enclosing scope in field-declaration order without triggering these
+  // hooks (unlike ResolvedASTRewriteVisitor, which defers `parameter_list`
+  // visitation until after ExitCorrelationScope()).
+  //
+  // Note: If a subclass overrides Visit...() (or DefaultVisit()) without
+  // calling DefaultVisit() or ChildrenAccept(), ChildrenAccept() will not run
+  // and these hooks will not be triggered. ExitCorrelationScope() is not called
+  // if EnterCorrelationScope() or visiting the inner child returns non-OK.
+  virtual absl::Status EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>>
+          parameter_list) {
+    return absl::OkStatus();
+  }
+  virtual absl::Status ExitCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>>
+          parameter_list) {
+    return absl::OkStatus();
+  }
 };
 
 }  // namespace googlesql

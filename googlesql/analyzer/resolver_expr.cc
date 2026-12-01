@@ -61,6 +61,7 @@
 #include "googlesql/common/internal_analyzer_options.h"
 #include "googlesql/common/internal_analyzer_output_properties.h"
 #include "googlesql/common/measure_utils.h"
+#include "googlesql/common/sql_function_utils.h"
 #include "googlesql/parser/ast_node.h"
 #include "googlesql/parser/ast_node_kind.h"
 #include "googlesql/parser/parse_tree.h"
@@ -881,9 +882,9 @@ absl::Status Resolver::MakeResolvedDateOrTimeLiteral(
     case TYPE_DATE: {
       int32_t date;
       if (functions::ConvertStringToDate(literal_string_value, &date).ok()) {
-        *resolved_expr_out =
-            MakeResolvedLiteral(ast_expr, Value::Date(date),
-                                /*set_has_explicit_type=*/true);
+        *resolved_expr_out = MakeResolvedLiteral(
+            ast_expr, Value::Date(date), /*set_has_explicit_type=*/true,
+            /*preserve_in_literal_remover=*/false);
         return absl::OkStatus();
       }
       break;
@@ -907,7 +908,8 @@ absl::Status Resolver::MakeResolvedDateOrTimeLiteral(
       // Create Timestamp value.
       auto literal = MakeResolvedLiteral(
           ast_expr, Value::Timestamp(TimestampPicosValue(pico_time)),
-          /*set_has_explicit_type=*/true);
+          /*set_has_explicit_type=*/true,
+          /*preserve_in_literal_remover=*/false);
       *resolved_expr_out = std::move(literal);
 
       return absl::OkStatus();
@@ -921,9 +923,9 @@ absl::Status Resolver::MakeResolvedDateOrTimeLiteral(
       if (functions::ConvertStringToTime(literal_string_value, scale, &time)
               .ok() &&
           time.IsValid()) {
-        *resolved_expr_out =
-            MakeResolvedLiteral(ast_expr, Value::Time(time),
-                                /*set_has_explicit_type=*/true);
+        *resolved_expr_out = MakeResolvedLiteral(
+            ast_expr, Value::Time(time), /*set_has_explicit_type=*/true,
+            /*preserve_in_literal_remover=*/false);
         return absl::OkStatus();
       }
       break;
@@ -938,9 +940,9 @@ absl::Status Resolver::MakeResolvedDateOrTimeLiteral(
                                              &datetime)
               .ok() &&
           datetime.IsValid()) {
-        *resolved_expr_out =
-            MakeResolvedLiteral(ast_expr, Value::Datetime(datetime),
-                                /*set_has_explicit_type=*/true);
+        *resolved_expr_out = MakeResolvedLiteral(
+            ast_expr, Value::Datetime(datetime), /*set_has_explicit_type=*/true,
+            /*preserve_in_literal_remover=*/false);
         return absl::OkStatus();
       }
       break;
@@ -1540,7 +1542,9 @@ absl::Status Resolver::ResolveLiteralExpr(
                  << "Invalid integer literal: " << literal->image();
         }
       }
-      *resolved_expr_out = MakeResolvedLiteral(ast_expr, value);
+      *resolved_expr_out =
+          MakeResolvedLiteral(ast_expr, value, false,
+                              /*preserve_in_literal_remover=*/false);
       return absl::OkStatus();
     }
 
@@ -1553,8 +1557,9 @@ absl::Status Resolver::ResolveLiteralExpr(
                << "Concatenation of subsequent string literals is not "
                   "supported. Did you mean to use the || operator?";
       }
-      *resolved_expr_out =
-          MakeResolvedLiteral(ast_expr, Value::String(literal->string_value()));
+      *resolved_expr_out = MakeResolvedLiteral(
+          ast_expr, Value::String(literal->string_value()), false,
+          /*preserve_in_literal_remover=*/false);
       return absl::OkStatus();
     }
 
@@ -1566,8 +1571,9 @@ absl::Status Resolver::ResolveLiteralExpr(
                << "Concatenation of subsequent bytes literals is not "
                   "supported. Did you mean to use the || operator?";
       }
-      *resolved_expr_out =
-          MakeResolvedLiteral(ast_expr, Value::Bytes(literal->bytes_value()));
+      *resolved_expr_out = MakeResolvedLiteral(
+          ast_expr, Value::Bytes(literal->bytes_value()), false,
+          /*preserve_in_literal_remover=*/false);
       return absl::OkStatus();
     }
 
@@ -1575,7 +1581,8 @@ absl::Status Resolver::ResolveLiteralExpr(
       const ASTBooleanLiteral* literal =
           ast_expr->GetAsOrDie<ASTBooleanLiteral>();
       *resolved_expr_out =
-          MakeResolvedLiteral(ast_expr, Value::Bool(literal->value()));
+          MakeResolvedLiteral(ast_expr, Value::Bool(literal->value()), false,
+                              /*preserve_in_literal_remover=*/false);
       return absl::OkStatus();
     }
 
@@ -1668,7 +1675,8 @@ absl::Status Resolver::ResolveLiteralExpr(
       // NULL literals are always treated as int64.  Literal coercion rules
       // may make the NULL change type.
       *resolved_expr_out = MakeResolvedLiteral(
-          ast_expr, Value::Null(type_factory_->get_int64()));
+          ast_expr, Value::Null(type_factory_->get_int64()), false,
+          /*preserve_in_literal_remover=*/false);
       return absl::OkStatus();
     }
 
@@ -4018,6 +4026,9 @@ absl::Status Resolver::ResolveUnaryExpr(
     ExprResolutionInfo* expr_resolution_info,
     std::unique_ptr<const ResolvedExpr>* resolved_expr_out) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
+  if (unary_expr->op() == ASTUnaryExpression::IS_ANY) {
+    return MakeSqlErrorAt(unary_expr) << "IS ANY is not supported";
+  }
   absl::string_view function_name =
       FunctionResolver::UnaryOperatorToFunctionName(unary_expr->op());
 
@@ -4032,7 +4043,8 @@ absl::Status Resolver::ResolveUnaryExpr(
         if (googlesql_base::safe_strto64_base(absl::StrCat("-", literal->image()),
                                        &int64_value, 16)) {
           *resolved_expr_out =
-              MakeResolvedLiteral(unary_expr, Value::Int64(int64_value));
+              MakeResolvedLiteral(unary_expr, Value::Int64(int64_value), false,
+                                  /*preserve_in_literal_remover=*/false);
           return absl::OkStatus();
         } else {
           return MakeSqlErrorAt(unary_expr)
@@ -4042,7 +4054,8 @@ absl::Status Resolver::ResolveUnaryExpr(
       if (functions::StringToNumeric(absl::StrCat("-", literal->image()),
                                      &int64_value, nullptr)) {
         *resolved_expr_out =
-            MakeResolvedLiteral(unary_expr, Value::Int64(int64_value));
+            MakeResolvedLiteral(unary_expr, Value::Int64(int64_value), false,
+                                /*preserve_in_literal_remover=*/false);
         return absl::OkStatus();
       } else {
         return MakeSqlErrorAt(unary_expr)
@@ -4073,24 +4086,25 @@ absl::Status Resolver::ResolveUnaryExpr(
       // followed by negation, it fails for boundary values like
       // `-9223372036854775808::INT64` because the positive literal exceeds the
       // maximum positive value of the target type.
-      // Prepend `-` to the literal's image and change the start location so
-      // that we resolve it as a cast of the negative literal, i.e.,
-      // `CAST(-5 AS INT64)`.
+      // Construct a temporary negated literal on the stack rather than mutating
+      // the parsed AST in place, so the same parsed AST can be analyzed
+      // multiple times safely.
       if (cast->is_cast_operator() && !cast->expr()->parenthesized() &&
           (cast->expr()->node_kind() == AST_INT_LITERAL ||
            cast->expr()->node_kind() == AST_FLOAT_LITERAL)) {
-        {
-          std::string negative_image = absl::StrCat(
-              "-", cast->expr()->GetAsOrDie<ASTPrintableLeaf>()->image());
-          const_cast<ASTPrintableLeaf*>(
-              cast->expr()->GetAsOrDie<ASTPrintableLeaf>())
-              ->set_image(negative_image);
-          const_cast<ASTNode*>(cast->expr()->GetAsOrDie<ASTNode>())
-              ->set_start_location(unary_expr->start_location());
-          return ResolveExplicitCast(
-              unary_expr->child(0)->GetAsOrDie<ASTCastExpression>(),
-              expr_resolution_info, resolved_expr_out);
+        auto resolve_negated_literal = [&]<typename LiteralNode>() {
+          LiteralNode negated_literal;
+          negated_literal.set_image(absl::StrCat(
+              "-", cast->expr()->GetAsOrDie<ASTPrintableLeaf>()->image()));
+          negated_literal.set_start_location(unary_expr->start_location());
+          negated_literal.set_end_location(cast->expr()->end_location());
+          return ResolveExplicitCast(cast, expr_resolution_info,
+                                     resolved_expr_out, &negated_literal);
+        };
+        if (cast->expr()->node_kind() == AST_INT_LITERAL) {
+          return resolve_negated_literal.template operator()<ASTIntLiteral>();
         }
+        return resolve_negated_literal.template operator()<ASTFloatLiteral>();
       }
     }
   } else if (unary_expr->op() == ASTUnaryExpression::PLUS) {
@@ -6365,6 +6379,33 @@ static bool IsSpecialMapContextFunction(absl::string_view function_name) {
          googlesql_base::CaseCompare(function_name, "KEY") == 0;
 }
 
+// Rejects single-identifier `OFFSET`, `ORDINAL`, `SAFE_OFFSET`, `SAFE_ORDINAL`,
+// `KEY`, and `SAFE_KEY` outside array/map subscript syntax. To be called when
+// looking up a function name in the catalog.
+static absl::Status RejectSubscriptModifierInFunctionCallContext(
+    const ASTNode* error_location,
+    absl::Span<const std::string> function_name_path) {
+  if (function_name_path.size() == 1) {
+    const absl::string_view function_name = function_name_path[0];
+    const absl::string_view function_name_without_safe =
+        StripSafeCaseInsensitive(function_name);
+    const bool is_array_context_fn =
+        IsSpecialArrayContextFunction(function_name_without_safe);
+    const bool is_map_context_fn =
+        IsSpecialMapContextFunction(function_name_without_safe);
+    if (is_array_context_fn || is_map_context_fn) {
+      const absl::string_view type = is_map_context_fn ? "map" : "array";
+      const absl::string_view arg_name = is_map_context_fn ? "key" : "position";
+      return MakeSqlErrorAtLocalNode(error_location)
+             << absl::AsciiStrToUpper(function_name)
+             << " is not a function. It can only be used for " << type
+             << " element access using " << type << "["
+             << absl::AsciiStrToUpper(function_name) << "(" << arg_name << ")]";
+    }
+  }
+  return absl::OkStatus();
+}
+
 absl::Status Resolver::ResolveSequence(
     const ASTPathExpression* path_expr,
     std::unique_ptr<const ResolvedSequence>* resolved_sequence) {
@@ -7067,6 +7108,13 @@ absl::Status Resolver::ResolveFunctionCall(
     ExprResolutionInfo* expr_resolution_info,
     std::unique_ptr<const ResolvedExpr>* resolved_expr_out) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
+  // TODO: b/585132358 - The `AT (...)` syntax is temporary and not yet
+  // approved. Feature gating currently lives in the parser and will move here
+  // once finalized.
+  if (ast_function->context_shift_clause() != nullptr) {
+    return MakeSqlErrorAt(ast_function->context_shift_clause())
+           << "AT clause on function calls is not supported";
+  }
   GOOGLESQL_RETURN_IF_ERROR(
       CheckForMultiLevelAggregationSupport(ast_function, language()));
 
@@ -7127,25 +7175,9 @@ absl::Status Resolver::ResolveFunctionCall(
       &argument_option_map, expr_resolution_info->query_resolution_info));
 
   // Special case for "OFFSET", "ORDINAL", and "KEY" functions, which are really
-  // just special wrappers allowed inside array element access syntax only.
-  if (function_name_path.size() == 1) {
-    const absl::string_view function_name = function_name_path[0];
-    const absl::string_view function_name_without_safe =
-        StripSafeCaseInsensitive(function_name);
-    const bool is_array_context_fn =
-        IsSpecialArrayContextFunction(function_name_without_safe);
-    const bool is_map_context_fn =
-        IsSpecialMapContextFunction(function_name_without_safe);
-    if (is_array_context_fn || is_map_context_fn) {
-      absl::string_view type = is_map_context_fn ? "map" : "array";
-      absl::string_view arg_name = is_map_context_fn ? "key" : "position";
-      return MakeSqlErrorAt(ast_function)
-             << absl::AsciiStrToUpper(function_name)
-             << " is not a function. It can only be used for " << type
-             << " element access using " << type << "["
-             << absl::AsciiStrToUpper(function_name) << "(" << arg_name << ")]";
-    }
-  }
+  // just special wrappers allowed inside array/map element access syntax only.
+  GOOGLESQL_RETURN_IF_ERROR(RejectSubscriptModifierInFunctionCallContext(
+      ast_function, function_name_path));
 
   const Function* function;
   ResolvedFunctionCallBase::ErrorMode error_mode;
@@ -7154,29 +7186,11 @@ absl::Status Resolver::ResolveFunctionCall(
       FunctionNotFoundHandleMode::kReturnError, expr_resolution_info, &function,
       &error_mode));
 
-  if (IsMatchRecognizeMeasuresFunction(function) &&
-      match_recognize_state_.empty()) {
-    return MakeSqlErrorAt(ast_function)
-           << function->QualifiedSQLName()
-           << " can only be used inside a MATCH_RECOGNIZE's MEASURES clause";
-  }
-  const ASTFunctionCall* nearest_enclosing_physical_nav_op = nullptr;
-  if (IsMatchRecognizePhysicalNavigationFunction(function)) {
-    if (!expr_resolution_info->in_match_recognize_define) {
-      return MakeSqlErrorAt(ast_function)
-             << function->QualifiedSQLName()
-             << " must be directly inside a MATCH_RECOGNIZE's DEFINE clause, "
-                "without any enclosing subquery";
-    }
-    if (expr_resolution_info->nearest_enclosing_physical_nav_op != nullptr) {
-      // In the future, we can attach the location of the enclosing PREV() or
-      // NEXT() call to the error message metadata, for easier navigation.
-      return MakeSqlErrorAt(ast_function)
-             << function->QualifiedSQLName()
-             << " cannot be nested in another PREV() or NEXT() call";
-    }
-    nearest_enclosing_physical_nav_op = ast_function;
-  }
+  GOOGLESQL_RETURN_IF_ERROR(ValidateMatchRecognizeFunctionContext(ast_function, function,
+                                                        expr_resolution_info));
+  const ASTFunctionCall* nearest_enclosing_physical_nav_op =
+      IsMatchRecognizePhysicalNavigationFunction(function) ? ast_function
+                                                           : nullptr;
   // Ensure we restore the original value when returning from this function.
   googlesql_base::VarSetter setter(&expr_resolution_info->nearest_enclosing_physical_nav_op,
                    nearest_enclosing_physical_nav_op);
@@ -7241,28 +7255,18 @@ absl::Status Resolver::ResolveFunctionCall(
 }
 
 // Validates that no named lambda or FUNCTION reference arguments are provided
-// for aggregate and window function calls.
+// for aggregate and window function calls, except for SQL aggregate functions
+// (SQL UDAs), which accept positional and named lambda arguments for their
+// function-typed parameters.
 static absl::Status ValidateNamedLambdas(
     const Function* function,
     const absl::Span<const ASTExpression* const> function_arguments) {
   if (!function->IsAggregate() && !function->IsAnalytic()) {
-    // Only scalar functions are allowed to have named lambda arguments.
+    // Scalar functions can have named lambda arguments.
     return absl::OkStatus();
   }
-  // TODO: Remove once calls to SQL UDAs with function-typed
-  // parameters are supported.
-  if (function->IsAggregate() && (function->Is<SQLFunctionInterface>() ||
-                                  function->Is<TemplatedSQLFunction>())) {
-    for (const ASTExpression* arg : function_arguments) {
-      const ASTNode* expr = arg->Is<ASTNamedArgument>()
-                                ? arg->GetAsOrDie<ASTNamedArgument>()->expr()
-                                : arg;
-      if (IsLambdaOrFunctionRef(expr)) {
-        return MakeSqlErrorAt(expr)
-               << "Lambda arguments are not implemented for aggregate "
-                  "functions";
-      }
-    }
+  if (function->IsAggregate() && IsSqlDefined(function)) {
+    return absl::OkStatus();
   }
   auto first_named_lambda =
       std::find_if(function_arguments.begin(), function_arguments.end(),
@@ -7375,6 +7379,10 @@ absl::Status Resolver::ResolveAnalyticFunctionCall(
   GOOGLESQL_RETURN_IF_ERROR(MakeSqlErrorIfPresent(
       analytic_function_call->function()->clamped_between_modifier()))
       << "CLAMPED BETWEEN is not supported on analytic functions";
+
+  GOOGLESQL_RETURN_IF_ERROR(MakeSqlErrorIfPresent(
+      analytic_function_call->function()->context_shift_clause()))
+      << "AT clause is not supported on analytic functions";
 
   const Function* function = nullptr;
   std::vector<std::string> function_name_path;
@@ -7666,10 +7674,14 @@ Resolver::CreateAnnotationMapFromTypeWithModifiers(
 }
 
 absl::StatusOr<bool> Resolver::FunctionCallHasDifferentArgumentAnnotations(
-    absl::Span<const std::unique_ptr<const ResolvedExpr>> arg_list,
+    absl::Span<const ResolvedExpr* const> arg_list,
     const FunctionSignature& concrete_signature) const {
   for (int i = 0; i < arg_list.size(); ++i) {
-    const std::unique_ptr<const ResolvedExpr>& arg = arg_list[i];
+    const ResolvedExpr* arg = arg_list[i];
+    if (arg == nullptr) {
+      // Non-expression arguments, such as lambdas, carry no annotations.
+      continue;
+    }
     const AnnotationMap* concrete_body_annotation_map = nullptr;
     if (concrete_signature.HasConcreteArguments() &&
         i < concrete_signature.NumConcreteArguments()) {
@@ -7709,10 +7721,16 @@ absl::Status Resolver::CheckTypeModifiersFeaturesEnabled(
 ABSL_ATTRIBUTE_NOINLINE
 absl::Status Resolver::ResolveExplicitCast(
     const ASTCastExpression* cast, ExprResolutionInfo* expr_resolution_info,
-    std::unique_ptr<const ResolvedExpr>* resolved_expr_out) {
+    std::unique_ptr<const ResolvedExpr>* resolved_expr_out,
+    const ASTExpression* /*absl_nullable*/ expr_override) {
+  const ASTExpression* expr =
+      expr_override != nullptr ? expr_override : cast->expr();
   if (cast->is_cast_operator() &&
       !language().LanguageFeatureEnabled(FEATURE_CAST_OPERATORS)) {
-    return MakeSqlErrorAt(cast) << "CAST operators are not supported";
+    return MakeSqlErrorAt(expr_override != nullptr
+                              ? static_cast<const ASTNode*>(expr_override)
+                              : cast)
+           << "CAST operators are not supported";
   }
   const Type* resolved_cast_type;
   TypeModifiers resolved_type_modifiers;
@@ -7734,8 +7752,8 @@ absl::Status Resolver::ResolveExplicitCast(
   AnnotatedType annotated_cast_type =
       AnnotatedType(resolved_cast_type, cast_type_annotation_map);
 
-  GOOGLESQL_RETURN_IF_ERROR(ResolveExpr(cast->expr(), expr_resolution_info,
-                              &resolved_argument, resolved_cast_type));
+  GOOGLESQL_RETURN_IF_ERROR(ResolveExpr(expr, expr_resolution_info, &resolved_argument,
+                              resolved_cast_type));
   const bool return_null_on_error = cast->is_safe_cast();
 
   std::unique_ptr<const ResolvedExpr> resolved_format;
@@ -7785,7 +7803,7 @@ absl::Status Resolver::ResolveExplicitCast(
                                 /*has_explicit_type=*/true);
         return absl::OkStatus();
       } else {
-        return CastResolutionError(cast->expr(), resolved_argument->type(),
+        return CastResolutionError(expr, resolved_argument->type(),
                                    resolved_cast_type, product_mode());
       }
     }
@@ -7798,7 +7816,7 @@ absl::Status Resolver::ResolveExplicitCast(
     // For an explicit cast, if we are casting a literal then we will try to
     // convert it to the target type and mark it as already cast.
     absl::Status folding_result = function_resolver_->AddCastOrConvertLiteral(
-        cast->expr(), annotated_cast_type.type, std::move(resolved_format),
+        expr, annotated_cast_type.type, std::move(resolved_format),
         std::move(resolved_time_zone), resolved_type_modifiers,
         /*scan=*/nullptr, /*set_has_explicit_type=*/true, return_null_on_error,
         &resolved_argument);
@@ -7852,7 +7870,7 @@ absl::Status Resolver::ResolveExplicitCast(
   // If we reach this point, either we decided not to attempt constant folding
   // the cast or we attempted and decided to defer the cast until runtime.
   GOOGLESQL_RETURN_IF_ERROR(ResolveCastWithResolvedArgument(
-      cast->expr(), annotated_cast_type.type, std::move(resolved_format),
+      expr, annotated_cast_type.type, std::move(resolved_format),
       std::move(resolved_time_zone), std::move(resolved_type_modifiers),
       return_null_on_error, &resolved_argument));
   // The result is not always a RESOLVED_CAST: if it turns out to be a NOOP
@@ -10630,14 +10648,34 @@ static absl::Status MakeFunctionDoesNotSupportOrderByError(
          << function->SQLName() << " does not support ORDER BY in arguments";
 }
 
+// Returns true if `arg` is a non-aggregate or constant argument that must not
+// be treated as a per-row aggregate input (e.g. when matching or rewriting
+// aggregate arguments against precomputed ORDER BY or GROUP BY columns).
+static bool IsNonAggregateOrConstantArgument(const FunctionArgumentType& arg) {
+  return arg.options().is_not_aggregate() || arg.must_be_constant() ||
+         arg.must_be_constant_expression() || arg.must_be_analysis_constant() ||
+         arg.must_be_immutable_constant() || arg.must_be_stable_constant() ||
+         arg.must_be_query_constant();
+}
+
+// Returns true if `expr` matches any aggregate argument of
+// `agg_function_call` (according to `IsSameExpressionForGroupBy`).
+// Non-aggregate and constant arguments are skipped.
 static absl::StatusOr<bool> DoesAggFunctionCallHaveSameExprInArgs(
-    const ResolvedExpr* expr,
-    absl::Span<const std::unique_ptr<const ResolvedExpr>> arg_list,
+    const ResolvedExpr* expr, const ResolvedFunctionCall& agg_function_call,
     const LanguageOptions& language_options) {
+  const FunctionSignature& signature = agg_function_call.signature();
+  GOOGLESQL_RET_CHECK_EQ(agg_function_call.argument_list_size(),
+               signature.NumConcreteArguments());
   bool is_same_expr;
-  for (const auto& argument : arg_list) {
+  for (int arg_idx = 0; arg_idx < agg_function_call.argument_list_size();
+       ++arg_idx) {
+    if (IsNonAggregateOrConstantArgument(signature.ConcreteArgument(arg_idx))) {
+      continue;
+    }
     GOOGLESQL_ASSIGN_OR_RETURN(is_same_expr, IsSameExpressionForGroupBy(
-                                       argument.get(), expr, language_options));
+                                       agg_function_call.argument_list(arg_idx),
+                                       expr, language_options));
     if (is_same_expr) {
       return true;
     }
@@ -10730,8 +10768,7 @@ absl::Status Resolver::ResolveAggregateFunctionOrderByModifiers(
         GOOGLESQL_ASSIGN_OR_RETURN(
             apply_implicit_ordering,
             DoesAggFunctionCallHaveSameExprInArgs(
-                dummy_col_ref.get(), (*resolved_function_call)->argument_list(),
-                language()));
+                dummy_col_ref.get(), **resolved_function_call, language()));
       }
 
       if (apply_implicit_ordering) {
@@ -10819,10 +10856,10 @@ absl::Status Resolver::ResolveAggregateFunctionOrderByModifiers(
     // If both DISTINCT and ORDER BY are present, the ORDER BY arguments
     // must be a subset of the DISTINCT arguments.
     for (const OrderByItemInfo& item_info : order_by_info) {
-      GOOGLESQL_ASSIGN_OR_RETURN(
-          bool is_order_by_argument_matched,
-          DoesAggFunctionCallHaveSameExprInArgs(
-              item_info.order_expression.get(), arg_list, language()));
+      GOOGLESQL_ASSIGN_OR_RETURN(bool is_order_by_argument_matched,
+                       DoesAggFunctionCallHaveSameExprInArgs(
+                           item_info.order_expression.get(),
+                           **resolved_function_call, language()));
       if (!is_order_by_argument_matched) {
         return MakeSqlErrorAt(item_info.ast_location)
                << "An aggregate function that has both DISTINCT and ORDER BY "
@@ -10893,10 +10930,16 @@ absl::Status Resolver::ResolveAggregateFunctionOrderByModifiers(
   // precomputed columns, then update the argument to reference the
   // precomputed column (and avoid recomputing the argument expression).
   if (!to_compute_before_aggregation->empty()) {
+    const FunctionSignature& signature = (*resolved_function_call)->signature();
     std::vector<std::unique_ptr<const ResolvedExpr>> updated_args =
         (*resolved_function_call)->release_argument_list();
+    GOOGLESQL_RET_CHECK_EQ(updated_args.size(), signature.NumConcreteArguments());
     bool is_same_expr;
     for (int arg_idx = 0; arg_idx < updated_args.size(); ++arg_idx) {
+      if (IsNonAggregateOrConstantArgument(
+              signature.ConcreteArgument(arg_idx))) {
+        continue;
+      }
       for (const std::unique_ptr<const ResolvedComputedColumn>&
                computed_column : *to_compute_before_aggregation) {
         GOOGLESQL_ASSIGN_OR_RETURN(
@@ -11083,21 +11126,29 @@ absl::Status Resolver::FinishResolvingAggregateFunction(
            << " not expected";
   }
 
-  const std::vector<std::unique_ptr<const ResolvedExpr>>& arg_list =
-      (*resolved_function_call)->argument_list();
   if (ast_function_call->distinct()) {
+    // Expression arguments in concrete signature order. Lambda arguments (in
+    // `generic_argument_list()`) are nullptr here.
+    const std::vector<const ResolvedExpr*> arg_list =
+        GetFunctionCallArgumentExprs(**resolved_function_call);
     if (!function->SupportsDistinctModifier()) {
       return MakeSqlErrorAt(ast_function_call)
              << function->QualifiedSQLName(/*capitalize_qualifier=*/true)
              << " does not support DISTINCT in arguments";
     }
 
-    if (arg_list.empty()) {
+    // DISTINCT applies only to expression arguments, so lambdas don't count.
+    if (absl::c_all_of(
+            arg_list, [](const ResolvedExpr* arg) { return arg == nullptr; })) {
       return MakeSqlErrorAt(ast_function_call)
              << "DISTINCT function call with no arguments is not allowed";
     }
 
-    for (const std::unique_ptr<const ResolvedExpr>& argument : arg_list) {
+    for (const ResolvedExpr* argument : arg_list) {
+      if (argument == nullptr) {
+        // DISTINCT applies only to expression arguments, not lambdas.
+        continue;
+      }
       std::string no_grouping_type;
       if (!argument->type()->SupportsGrouping(language(), &no_grouping_type)) {
         return MakeSqlErrorAt(ast_function_call)
@@ -11205,21 +11256,37 @@ absl::Status Resolver::FinishResolvingAggregateFunction(
     }
   }
 
+  // Expression arguments in concrete signature order. Computed after the
+  // modifiers above are resolved, since those can update the arguments. Lambda
+  // arguments (in `generic_argument_list()`) are nullptr here.
+  const std::vector<const ResolvedExpr*> arg_list =
+      GetFunctionCallArgumentExprs(**resolved_function_call);
   GOOGLESQL_ASSIGN_OR_RETURN(bool args_annotations_differ_from_signature,
                    FunctionCallHasDifferentArgumentAnnotations(
                        arg_list, (*resolved_function_call)->signature()));
 
+  // Computes the input argument types for `arg_list`, using
+  // `LambdaInputArgumentType()` at lambda and function reference positions.
   auto compute_input_argument_types =
-      [&](absl::Span<const std::unique_ptr<const ResolvedExpr>> args)
-
-      -> absl::StatusOr<std::vector<InputArgumentType>> {
+      [&]() -> absl::StatusOr<std::vector<InputArgumentType>> {
     std::vector<InputArgumentType> input_arguments;
-    input_arguments.reserve(args.size());
-    for (const std::unique_ptr<const ResolvedExpr>& arg : args) {
+    input_arguments.reserve(arg_list.size());
+    for (int i = 0; i < arg_list.size(); ++i) {
+      const ResolvedExpr* arg = arg_list[i];
+      if (arg == nullptr) {
+        const ResolvedFunctionArgument* generic_arg =
+            (*resolved_function_call)->generic_argument_list(i);
+        GOOGLESQL_RET_CHECK(generic_arg->inline_lambda() != nullptr ||
+                  generic_arg->function_ref() != nullptr)
+            << "Unexpected non-expression argument to aggregate function: "
+            << generic_arg->DebugString();
+        input_arguments.push_back(InputArgumentType::LambdaInputArgumentType());
+        continue;
+      }
       GOOGLESQL_ASSIGN_OR_RETURN(
           InputArgumentType input_argument,
           GetInputArgumentTypeForExpr(
-              arg.get(),
+              arg,
               /*pick_default_type_for_untyped_expr=*/
               language().LanguageFeatureEnabled(
                   FEATURE_TEMPLATED_SQL_FUNCTION_RESOLVE_WITH_TYPED_ARGS),
@@ -11231,15 +11298,10 @@ absl::Status Resolver::FinishResolvingAggregateFunction(
 
   std::shared_ptr<ResolvedFunctionCallInfo> function_call_info = nullptr;
   if (function->Is<TemplatedSQLFunction>()) {
-    // We do not support lambdas in UDF yet.
-    GOOGLESQL_RET_CHECK((*resolved_function_call)->generic_argument_list().empty())
-        << "Should not have generic arguments";
-
     function_call_info.reset(new ResolvedFunctionCallInfo());
     const auto* sql_function = function->GetAs<TemplatedSQLFunction>();
     GOOGLESQL_ASSIGN_OR_RETURN(std::vector<InputArgumentType> input_arguments,
-                     compute_input_argument_types(
-                         (*resolved_function_call)->argument_list()));
+                     compute_input_argument_types());
 
     GOOGLESQL_RETURN_IF_ERROR(function_resolver_->ResolveTemplatedSQLFunctionCall(
         ast_function_call, *sql_function, analyzer_options_, input_arguments,
@@ -11259,7 +11321,7 @@ absl::Status Resolver::FinishResolvingAggregateFunction(
   } else if (function->Is<SQLFunction>() &&
              args_annotations_differ_from_signature) {
     GOOGLESQL_ASSIGN_OR_RETURN(std::vector<InputArgumentType> input_arguments,
-                     compute_input_argument_types(arg_list));
+                     compute_input_argument_types());
 
     GOOGLESQL_RETURN_IF_ERROR(function_resolver_->ReResolveAnnotatedSQLFunctionCall(
         ast_function_call, *function->GetAs<SQLFunction>(), analyzer_options_,
@@ -12457,6 +12519,126 @@ absl::Status Resolver::LookupFunctionFromCatalog(
   return find_status;
 }
 
+absl::Status Resolver::ValidateMatchRecognizeFunctionContext(
+    const ASTNode* error_location, const Function* function,
+    const ExprResolutionInfo* expr_resolution_info) const {
+  if (IsMatchRecognizeMeasuresFunction(function) &&
+      match_recognize_state_.empty()) {
+    return MakeSqlErrorAtLocalNode(error_location)
+           << function->QualifiedSQLName()
+           << " can only be used inside a MATCH_RECOGNIZE's MEASURES clause";
+  }
+  if (IsMatchRecognizePhysicalNavigationFunction(function)) {
+    if (!expr_resolution_info->in_match_recognize_define) {
+      return MakeSqlErrorAtLocalNode(error_location)
+             << function->QualifiedSQLName()
+             << " must be directly inside a MATCH_RECOGNIZE's DEFINE clause, "
+                "without any enclosing subquery";
+    }
+    if (expr_resolution_info->nearest_enclosing_physical_nav_op != nullptr) {
+      // In the future, we can attach the location of the enclosing PREV() or
+      // NEXT() call to the error message metadata, for easier navigation.
+      return MakeSqlErrorAtLocalNode(error_location)
+             << function->QualifiedSQLName()
+             << " cannot be nested in another PREV() or NEXT() call";
+    }
+  }
+  return absl::OkStatus();
+}
+
+ABSL_ATTRIBUTE_NOINLINE
+absl::Status Resolver::LookupCatalogFunctionReference(
+    const ASTFunctionRefArg* ast_function_ref, absl::string_view clause_name,
+    const ExprResolutionInfo* expr_resolution_info,
+    const Function** function_out,
+    ResolvedFunctionCallBase::ErrorMode* error_mode_out) const {
+  GOOGLESQL_RET_CHECK(ast_function_ref != nullptr);
+  const ASTPathExpression* fn_name_path = ast_function_ref->function_path();
+  GOOGLESQL_RET_CHECK(fn_name_path != nullptr);
+  const std::vector<std::string> function_name_path =
+      fn_name_path->ToIdentifierVector();
+
+  GOOGLESQL_RETURN_IF_ERROR(RejectSubscriptModifierInFunctionCallContext(
+      fn_name_path, function_name_path));
+
+  const Function* function = nullptr;
+  ResolvedFunctionCallBase::ErrorMode error_mode;
+  GOOGLESQL_RETURN_IF_ERROR(LookupFunctionFromCatalog(
+      fn_name_path, function_name_path,
+      FunctionNotFoundHandleMode::kReturnError, &function, &error_mode));
+
+  GOOGLESQL_RETURN_IF_ERROR(ValidateMatchRecognizeFunctionContext(fn_name_path, function,
+                                                        expr_resolution_info));
+
+  if (!function->IsScalar()) {
+    return MakeSqlErrorAt(fn_name_path)
+           << clause_name << " must refer to a scalar function, but "
+           << function->QualifiedSQLName() << " is not a scalar function";
+  }
+
+  // Reject internal `$` operator entries (e.g. `$add`), syntactic
+  // pseudo-functions (`FILTER_FIELDS`, `FLATTEN`, `PROTO_DEFAULT_IF_NULL`), and
+  // `SpecialFunctionFamily` builtins that use special call-site argument syntax
+  // (e.g. `DATE_TRUNC`, `NORMALIZE`).
+  const bool is_special_family_builtin =
+      function->IsGoogleSQLBuiltin() &&
+      GetSpecialFunctionFamily(fn_name_path->last_name()->GetAsIdString(),
+                               expr_resolution_info->GetWithModifierMode()) !=
+          FAMILY_NONE;
+  if ((function->IsGoogleSQLBuiltin() &&
+       absl::StartsWith(function->Name(), "$")) ||
+      is_special_family_builtin || IsFilterFields(function->SQLName()) ||
+      IsFlatten(function) || IsProtoDefaultIfNull(function)) {
+    return MakeSqlErrorAt(fn_name_path)
+           << function->QualifiedSQLName(/*capitalize_qualifier=*/true)
+           << " is not supported in " << clause_name;
+  }
+
+  *function_out = function;
+  *error_mode_out = error_mode;
+  return absl::OkStatus();
+}
+
+ABSL_ATTRIBUTE_NOINLINE
+absl::Status Resolver::ResolveFunctionCallFromReference(
+    const ASTFunctionRefArg* ast_function_ref, absl::string_view clause_name,
+    std::vector<std::unique_ptr<const ResolvedExpr>> resolved_arguments,
+    ExprResolutionInfo* expr_resolution_info,
+    std::unique_ptr<const ResolvedFunctionCall>* resolved_function_call_out) {
+  RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
+  const Function* function = nullptr;
+  ResolvedFunctionCallBase::ErrorMode error_mode;
+  GOOGLESQL_RETURN_IF_ERROR(LookupCatalogFunctionReference(ast_function_ref, clause_name,
+                                                 expr_resolution_info,
+                                                 &function, &error_mode));
+
+  const ASTPathExpression* fn_name_path = ast_function_ref->function_path();
+  const std::vector<const ASTNode*> arg_locations(resolved_arguments.size(),
+                                                  fn_name_path);
+  std::unique_ptr<const ResolvedExpr> resolved_expr;
+  GOOGLESQL_RETURN_IF_ERROR(ResolveFunctionCallWithResolvedArguments(
+      fn_name_path, arg_locations, /*match_internal_signatures=*/false,
+      function, error_mode, std::move(resolved_arguments),
+      /*named_arguments=*/{}, expr_resolution_info,
+      /*multi_level_aggregate_info=*/nullptr, &resolved_expr));
+
+  if (!resolved_expr->Is<ResolvedFunctionCall>()) {
+    return MakeSqlErrorAt(fn_name_path)
+           << function->QualifiedSQLName(/*capitalize_qualifier=*/true)
+           << " is not supported in " << clause_name;
+  }
+  std::unique_ptr<const ResolvedFunctionCall> resolved_function_call(
+      resolved_expr.release()->GetAs<ResolvedFunctionCall>());
+  if (!resolved_function_call->generic_argument_list().empty()) {
+    return MakeSqlErrorAt(fn_name_path)
+           << function->QualifiedSQLName(/*capitalize_qualifier=*/true)
+           << " with lambda or aliased arguments is not supported in "
+           << clause_name;
+  }
+  *resolved_function_call_out = std::move(resolved_function_call);
+  return absl::OkStatus();
+}
+
 ABSL_ATTRIBUTE_NOINLINE
 absl::Status Resolver::ResolveFunctionCallByNameWithoutAggregatePropertyCheck(
     const ASTNode* ast_location, absl::string_view function_name,
@@ -13024,6 +13206,22 @@ absl::Status Resolver::ResolveMultiLevelAggregateArguments(
           function_argument_info_, expr_resolution_info->aggregate_name_scope,
           multi_level_aggregate_info.get(), id_string_pool_));
 
+  // Lambda and FUNCTION reference arguments are not supported together with a
+  // GROUP BY modifier. SQL aggregate functions called with a GROUP BY modifier
+  // can't be inlined, and the meaning of a NOT AGGREGATE lambda inside
+  // multi-level aggregation is not defined.
+  // TODO: Support GROUP BY modifiers with lambda arguments.
+  for (const ASTExpression* argument : arguments) {
+    const ASTNode* expr = argument->Is<ASTNamedArgument>()
+                              ? argument->GetAsOrDie<ASTNamedArgument>()->expr()
+                              : argument;
+    if (IsLambdaOrFunctionRef(expr)) {
+      return MakeSqlErrorAt(expr) << "Lambda arguments are not supported in "
+                                     "aggregate functions with a GROUP BY "
+                                     "modifier";
+    }
+  }
+
   // Step 5: Construct a new `ExprResolutionInfo` from the
   // `multi_level_aggregate_info` and set the `name_scope` to be the
   // `post_grouping_name_scope`. Use the new `ExprResolutionInfo` to resolve
@@ -13052,6 +13250,11 @@ absl::Status Resolver::ResolveMultiLevelAggregateArguments(
   // at the time of resolution, which makes constructing a correct post-grouping
   // namescope impossible.
   for (const auto& resolved_arg : resolved_arguments) {
+    if (resolved_arg == nullptr) {
+      // ResolveExpressionArguments() leaves nullptr for non-expression
+      // arguments (e.g., SEQUENCE or lambdas).
+      continue;
+    }
     const ResolvedExpressionColumn* expression_column = nullptr;
     if (ContainsExpressionColumn(resolved_arg.get(), expression_column)) {
       GOOGLESQL_RET_CHECK(expression_column != nullptr);
@@ -13326,7 +13529,8 @@ absl::Status Resolver::ResolveIntervalExpr(
 
   if (interval_string_value.is_null()) {
     *resolved_expr_out =
-        MakeResolvedLiteral(interval_expr, Value::NullInterval());
+        MakeResolvedLiteral(interval_expr, Value::NullInterval(), false,
+                            /*preserve_in_literal_remover=*/false);
     return absl::OkStatus();
   }
   absl::StatusOr<IntervalValue> interval_value_or_status;
@@ -13345,7 +13549,9 @@ absl::Status Resolver::ResolveIntervalExpr(
            << interval_value_or_status.status().message();
   }
   Value value(Value::Interval(interval_value_or_status.value()));
-  *resolved_expr_out = MakeResolvedLiteral(interval_expr, value);
+  *resolved_expr_out =
+      MakeResolvedLiteral(interval_expr, value, false,
+                          /*preserve_in_literal_remover=*/false);
   return absl::OkStatus();
 }
 

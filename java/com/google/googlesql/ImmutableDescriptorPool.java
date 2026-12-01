@@ -162,7 +162,8 @@ public final class ImmutableDescriptorPool implements DescriptorPool {
     }
     for (FieldDescriptor extension : descriptor.getExtensions()) {
       if (extension.getJavaType() == JavaType.MESSAGE) {
-        extensionRegistry.add(extension, DynamicMessage.getDefaultInstance(descriptor));
+        extensionRegistry.add(
+            extension, DynamicMessage.getDefaultInstance(extension.getMessageType()));
       } else {
         extensionRegistry.add(extension);
       }

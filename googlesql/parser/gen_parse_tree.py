@@ -42,7 +42,7 @@ from googlesql.parser.generator_utils import UpperCamelCase
 
 # You can use `tag_id=GetTempTagId()` until doing the final submit.
 # That will avoid merge conflicts when syncing in other changes.
-NEXT_NODE_TAG_ID = 608
+NEXT_NODE_TAG_ID = 610
 
 
 def GetTempTagId():
@@ -243,6 +243,10 @@ SCALAR_NULL_FILTER = EnumScalarType('NullFilter', 'ASTUnpivotClause',
                                     'kUnspecified')
 
 SCALAR_SCOPE = EnumScalarType('Scope', 'ASTCreateStatement', 'DEFAULT_SCOPE')
+
+SCALAR_VERSION_TYPE = EnumScalarType(
+    'VersionType', 'ASTForVersionClause', 'VERSION_TYPE_UNSPECIFIED'
+)
 
 SCALAR_SQL_SECURITY = EnumScalarType('SqlSecurity', 'ASTCreateStatement',
                                      'SQL_SECURITY_UNSPECIFIED')
@@ -1982,6 +1986,30 @@ def main(argv):
     )
 
   gen.AddNode(
+      name='ASTPathExpressionWithVersion',
+      tag_id=608,
+      parent='ASTNode',
+      comment="""
+      Represents a path expression with an AT version clause, e.g.
+      t AT (version => 'v1') in a TABLE clause.
+      """,
+      fields=[
+          Field(
+              'path_expr',
+              'ASTPathExpression',
+              tag_id=2,
+              field_loader=FieldLoaderMethod.REQUIRED,
+          ),
+          Field(
+              'at_version_clause',
+              'ASTAtVersionClause',
+              tag_id=3,
+              field_loader=FieldLoaderMethod.REQUIRED,
+          ),
+      ],
+  )
+
+  gen.AddNode(
       name='ASTPostfixTableOperator',
       tag_id=488,
       parent='ASTNode',
@@ -2083,6 +2111,11 @@ def main(argv):
               """,
           ),
           Field('hint', 'ASTHint', tag_id=4),
+          Field(
+              'at_version_clause',
+              'ASTAtVersionClause',
+              tag_id=12,
+          ),
           Field(
               'alias',
               'ASTAlias',
@@ -3276,6 +3309,17 @@ def main(argv):
       base expression.
                 """,
           ),
+          Field(
+              'context_shift_clause',
+              'ASTContextShiftClause',
+              tag_id=18,
+              comment="""
+      If present, specifies context-shifting predicate on aggregate functions.
+              """,
+              private_comment="""
+      Set if the function was called with FUNC(args) AT (expr).
+              """,
+          ),
       ],
       extra_public_defs="""
   // Convenience method that returns true if any modifiers are set. Useful for
@@ -3289,6 +3333,7 @@ def main(argv):
            limit_offset_ != nullptr || group_by_ != nullptr ||
            where_expr_ != nullptr || having_expr_ != nullptr ||
            with_report_modifier_ != nullptr ||
+           context_shift_clause_ != nullptr ||
            (is_chained_call_ && !ignore_is_chained_call);
   }
 
@@ -3308,6 +3353,7 @@ def main(argv):
          (where_expr_ != nullptr  ? 1 : 0) +
          (having_expr_ != nullptr  ? 1 : 0) +
          (with_report_modifier_ != nullptr  ? 1 : 0) +
+         (context_shift_clause_ != nullptr ? 1 : 0) +
          (is_chained_call_ ? 1 : 0);
   }
       """,
@@ -4323,19 +4369,22 @@ def main(argv):
               'operand',
               'ASTExpression',
               tag_id=2,
-              field_loader=FieldLoaderMethod.REQUIRED),
-          Field(
-              'op',
-              SCALAR_UNARY_OP,
-              tag_id=3),
+              field_loader=FieldLoaderMethod.REQUIRED,
+          ),
+          Field('op', SCALAR_UNARY_OP, tag_id=3),
       ],
       extra_public_defs="""
+  // Disallow unparenthesized `NOT` and `IS ANY` inside comparisons (e.g.,
+  // reject `x IS ANY IS TRUE` rather than parsing as `(x IS ANY) IS TRUE`),
+  // matching ASTBinaryExpression (`IS NULL`) and ASTInExpression.
+  // Note: `IS [NOT] UNKNOWN` historically misses this check (a known bug).
   bool IsAllowedInComparison() const override {
-    return parenthesized() || op_ != NOT;
+    return parenthesized() || (op_ != NOT && op_ != IS_ANY);
   }
 
   std::string GetSQLForOperator() const;
-      """)
+      """,
+  )
 
   gen.AddNode(
       name='ASTExpressionWithOptAlias',
@@ -5553,6 +5602,11 @@ def main(argv):
               tag_id=2,
               field_loader=FieldLoaderMethod.REQUIRED,
           ),
+          Field(
+              'version_type',
+              SCALAR_VERSION_TYPE,
+              tag_id=3,
+          ),
       ],
   )
 
@@ -6553,9 +6607,12 @@ def main(argv):
       parent='ASTQueryExpression',
       comment="""
      This represents a clause of form "TABLE <target>", where <target> is either
-     a path expression representing a table name, a TVF call, or a query.
-     It is currently only supported for relation arguments to table-valued
-     functions.
+     a path expression representing a table name (optionally with an AT version
+     clause), a STRING literal (FEATURE_STRING_LITERAL_TABLE_REFERENCES), a TVF
+     call, or a query. It can be used as a query (such as a top-level TABLE
+     statement, a subquery, a set operation input or an INSERT source) and as a
+     relation argument to a table-valued function. A query target, PARTITION BY
+     and ORDER BY are only accepted as TVF arguments.
       """,
       fields=[
           Field(
@@ -6563,11 +6620,25 @@ def main(argv):
               'ASTPathExpression',
               tag_id=2,
               private_comment="""
-              Exactly one of table_path, tvf, or table_subquery will be non-null.
+              Exactly one of table_path, tvf, table_subquery,
+              versioned_table_path or string_literal will be non-null.
               """,
           ),
           Field('tvf', 'ASTTVF', tag_id=3),
           Field('table_subquery', 'ASTQuery', tag_id=6),
+          Field(
+              'versioned_table_path',
+              'ASTPathExpressionWithVersion',
+              tag_id=7,
+          ),
+          Field(
+              'string_literal',
+              'ASTStringLiteral',
+              tag_id=8,
+              comment="""
+              A STRING literal used as the table, such as TABLE 'file.csv'.
+              """,
+          ),
           Field('partition_by', 'ASTPartitionBy', tag_id=4),
           Field('order_by', 'ASTOrderBy', tag_id=5),
       ],
@@ -13938,6 +14009,25 @@ def main(argv):
       ALTER SEQUENCE <name_path> SET OPTIONS (name=value, ...);
       """,
       fields=[],
+  )
+
+  gen.AddNode(
+      name='ASTContextShiftClause',
+      tag_id=609,
+      parent='ASTNode',
+      comment="""
+      An AT(...) context-shifting clause on a function call. Enabled by
+      FEATURE_MEASURE_CONTEXT_SHIFT.
+      See (broken link).
+      """,
+      fields=[
+          Field(
+              'expression',
+              'ASTExpression',
+              tag_id=2,
+              field_loader=FieldLoaderMethod.REQUIRED,
+          ),
+      ],
   )
 
   gen.AddNode(

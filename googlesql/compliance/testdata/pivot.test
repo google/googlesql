@@ -894,3 +894,77 @@ FROM t
 PIVOT(sum(val) FOR target IN ('a'));
 --
 ARRAY<STRUCT<a INT64>>[{2}]
+==
+
+[required_features=PIVOT,GROUP_BY_ARRAY]
+[name=pivot_unordered_array_for_expr_deterministic]
+SELECT
+  (
+    SELECT c_a
+    FROM (SELECT ARRAY(SELECT x FROM UNNEST([1, 1]) AS x) AS arr)
+    PIVOT(COUNT(*) AS c FOR arr IN ([1, 1] AS a))
+  ) AS same_elems_match,
+  (
+    SELECT c_a
+    FROM (SELECT ARRAY(SELECT x FROM UNNEST([3, 4]) AS x) AS arr)
+    PIVOT(COUNT(*) AS c FOR arr IN ([1, 2] AS a))
+  ) AS disjoint_no_match;
+--
+ARRAY<STRUCT<
+        same_elems_match INT64,
+        disjoint_no_match INT64
+      >>[{1, 0}]
+==
+
+[required_features=PIVOT,GROUP_BY_ARRAY]
+[name=pivot_unordered_array_for_expr_nondeterminism]
+SELECT k, c_a + c_b AS total
+FROM (
+  SELECT
+    1 AS k,
+    ARRAY(
+      SELECT x FROM (SELECT x FROM UNNEST([1, 2]) AS x GROUP BY x)
+      WHERE true
+    ) AS arr
+)
+PIVOT(COUNT(*) AS c FOR arr IN ([1, 2] AS a, [2, 1] AS b));
+--
+ARRAY<STRUCT<k INT64, total INT64>>[{1, 1}]
+
+NOTE: Reference implementation reports non-determinism.
+==
+
+[required_features=PIVOT,GROUP_BY_ARRAY,GROUP_BY_STRUCT]
+[name=pivot_unordered_struct_array_for_expr_deterministic]
+SELECT k, c_a
+FROM (
+  SELECT
+    1 AS k,
+    STRUCT(1 AS id, ARRAY(SELECT x FROM UNNEST([1, 2]) AS x) AS arr) AS s
+)
+PIVOT(COUNT(*) AS c FOR s IN (STRUCT(2, [1, 2]) AS a));
+--
+ARRAY<STRUCT<k INT64, c_a INT64>>[{1, 0}]
+==
+
+[required_features=PIVOT,GROUP_BY_ARRAY,GROUP_BY_STRUCT]
+[name=pivot_unordered_struct_array_for_expr_nondeterminism]
+SELECT k, c_a + c_b AS total
+FROM (
+  SELECT
+    1 AS k,
+    STRUCT(
+      1 AS id,
+      ARRAY(
+        SELECT x FROM (SELECT x FROM UNNEST([1, 2]) AS x GROUP BY x)
+        WHERE true
+      ) AS arr
+    ) AS s
+)
+PIVOT(
+  COUNT(*) AS c FOR s IN (STRUCT(1, [1, 2]) AS a, STRUCT(1, [2, 1]) AS b)
+);
+--
+ARRAY<STRUCT<k INT64, total INT64>>[{1, 1}]
+
+NOTE: Reference implementation reports non-determinism.

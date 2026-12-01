@@ -20,6 +20,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -67,6 +68,8 @@
 #include "googlesql/testing/test_value.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/flags/declare.h"
+#include "absl/flags/flag.h"
 #include "absl/hash/hash.h"
 #include "googlesql/base/check.h"
 #include "absl/memory/memory.h"
@@ -75,10 +78,13 @@
 #include "absl/strings/cord.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
+#include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "google/protobuf/descriptor.h"
 #include "google/protobuf/dynamic_message.h"
 #include "googlesql/base/optional_ref.h"
+
+ABSL_DECLARE_FLAG(bool, googlesql_reference_impl_validate_timestamp_precision);
 
 namespace googlesql {
 
@@ -2253,6 +2259,55 @@ TEST(ValueIsNullTest, VariantAndNonVariantValues) {
   }
 }
 
+TEST(FormatDateTimeFunctionsTest, MaxDatetimeFormatStringByteSize) {
+  const FormatDateDatetimeTimestampFunction format_date_fn(
+      FunctionKind::kFormatDate, types::StringType());
+  const FormatDateDatetimeTimestampFunction format_datetime_fn(
+      FunctionKind::kFormatDatetime, types::StringType());
+  const FormatDateDatetimeTimestampFunction format_timestamp_fn(
+      FunctionKind::kFormatTimestamp, types::StringType());
+  const FormatTimeFunction format_time_fn(FunctionKind::kFormatTime,
+                                          types::StringType());
+  struct TestCase {
+    const SimpleBuiltinScalarFunction* function;
+    std::vector<Value> args_after_format;
+  };
+  const std::vector<TestCase> test_cases = {
+      {&format_date_fn, {Value::Date(0)}},
+      {&format_datetime_fn,
+       {Value::Datetime(
+           DatetimeValue::FromYMDHMSAndMicros(1970, 1, 1, 12, 34, 56, 0))}},
+      {&format_timestamp_fn, {Value::TimestampFromUnixMicros(0)}},
+      {&format_timestamp_fn,
+       {Value::TimestampFromUnixMicros(0), Value::String("UTC")}},
+      {&format_time_fn,
+       {Value::Time(TimeValue::FromHMSAndMicros(12, 34, 56, 0))}},
+  };
+  // Evaluates `test_case` with a 10-byte format string of literal text.
+  auto eval = [](const TestCase& test_case, std::optional<int64_t> limit) {
+    EvaluationOptions options;
+    options.max_datetime_format_string_byte_size = limit;
+    EvaluationContext context(options);
+    std::vector<Value> args = {Value::String("0123456789")};
+    args.insert(args.end(), test_case.args_after_format.begin(),
+                test_case.args_after_format.end());
+    return test_case.function->Eval(/*params=*/{}, args, &context);
+  };
+  for (const TestCase& test_case : test_cases) {
+    SCOPED_TRACE(test_case.function->debug_name());
+    // There is no limit by default.
+    EXPECT_THAT(eval(test_case, std::nullopt),
+                IsOkAndHolds(Value::String("0123456789")));
+    EXPECT_THAT(eval(test_case, 10), IsOkAndHolds(Value::String("0123456789")));
+    EXPECT_THAT(
+        eval(test_case, 9),
+        StatusIs(absl::StatusCode::kOutOfRange,
+                 HasSubstr("Date/time format strings are limited to 9 bytes")));
+    // A negative limit is an error of the engine.
+    EXPECT_THAT(eval(test_case, -1), StatusIs(absl::StatusCode::kInternal));
+  }
+}
+
 TEST(IsFunctionTest, IsNullWithVariantValues) {
   IsFunction is_null_fn(FunctionKind::kIsNull, types::BoolType());
   EvaluationContext context{/*options=*/{}};
@@ -2265,6 +2320,150 @@ TEST(IsFunctionTest, IsNullWithVariantValues) {
     GOOGLESQL_ASSERT_OK(status);
     EXPECT_EQ(result, Value::Bool(expected)) << value.DebugString();
   }
+}
+
+TEST(RegexpExtractGroupsTest, MaxValueByteSize) {
+  TypeFactory type_factory;
+  const StructType* struct_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory.MakeStructType(
+      {{"", types::StringType()}, {"", types::StringType()}}, &struct_type));
+  // Nested groups each capture the whole input, so the result is larger than
+  // the input.
+  const std::string input(1000, 'a');
+
+  auto eval = [&](absl::string_view input,
+                  int64_t max_value_byte_size) -> absl::StatusOr<Value> {
+    std::vector<std::unique_ptr<ValueExpr>> args;
+    GOOGLESQL_ASSIGN_OR_RETURN(args.emplace_back(),
+                     ConstExpr::Create(Value::String(input)));
+    GOOGLESQL_ASSIGN_OR_RETURN(args.emplace_back(),
+                     ConstExpr::Create(Value::String("((a+))")));
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        auto call_expr,
+        BuiltinScalarFunction::CreateCall(
+            FunctionKind::kRegexpExtractGroups, LanguageOptions(), struct_type,
+            ConvertValueExprsToAlgebraArgs(std::move(args))));
+    EvaluationOptions options;
+    options.max_value_byte_size = max_value_byte_size;
+    EvaluationContext context(options);
+    Value result;
+    absl::Status status;
+    std::shared_ptr<TupleSlot::SharedProtoState> shared_proto_state;
+    VirtualTupleSlot slot(&result, &shared_proto_state);
+    if (!call_expr->Eval({}, &context, &slot, &status)) {
+      return status;
+    }
+    return result;
+  };
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value result, eval(input, 1024 * 1024));
+  EXPECT_EQ(result, Value::Struct(struct_type, {Value::String(input),
+                                                Value::String(input)}));
+  const int64_t result_size = result.physical_byte_size();
+  EXPECT_GT(result_size, 2 * input.size());
+
+  // The limit is exact.
+  GOOGLESQL_EXPECT_OK(eval(input, result_size));
+  EXPECT_THAT(eval(input, result_size - 1),
+              StatusIs(absl::StatusCode::kOutOfRange,
+                       HasSubstr("exceeds the maximum value size")));
+  // The limit is larger than the input, but smaller than the result.
+  EXPECT_THAT(eval(input, input.size() + 500),
+              StatusIs(absl::StatusCode::kOutOfRange,
+                       HasSubstr("exceeds the maximum value size")));
+
+  // The limit also applies to the NULL struct returned when the pattern does
+  // not match.
+  EXPECT_THAT(eval("xyz", 1024 * 1024), IsOkAndHolds(Value::Null(struct_type)));
+  EXPECT_THAT(eval("xyz", 0),
+              StatusIs(absl::StatusCode::kOutOfRange,
+                       HasSubstr("exceeds the maximum value size")));
+  // A negative limit is invalid, whether or not the pattern matches.
+  EXPECT_THAT(eval(input, -1), StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(eval("xyz", -1), StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(ValidateMicrosPrecisionTest, VariantWithMicrosDatetimeSucceeds) {
+  EvaluationContext context{/*options=*/{}};
+  Value variant = test_values::Variant(Value::Datetime(
+      DatetimeValue::FromYMDHMSAndMicros(2024, 1, 1, 0, 0, 0, 123456)));
+  GOOGLESQL_EXPECT_OK(ValidateMicrosPrecision(variant, &context));
+}
+
+TEST(ValidateMicrosPrecisionTest, VariantWithSubMicrosDatetimeReturnsInternal) {
+  EvaluationContext context{/*options=*/{}};
+  Value variant = test_values::Variant(Value::Datetime(
+      DatetimeValue::FromYMDHMSAndNanos(2024, 1, 1, 0, 0, 0, 123456789)));
+  EXPECT_THAT(ValidateMicrosPrecision(variant, &context),
+              StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(ValidateMicrosPrecisionTest,
+     VariantWithSubMicrosTimestampReturnsInternalWhenFlagEnabled) {
+  absl::SetFlag(&FLAGS_googlesql_reference_impl_validate_timestamp_precision,
+                true);
+  EvaluationContext context{/*options=*/{}};
+  Value variant =
+      test_values::Variant(Value::Timestamp(absl::FromUnixNanos(123456789)));
+  EXPECT_THAT(ValidateMicrosPrecision(variant, &context),
+              StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(ValidateMicrosPrecisionTest,
+     VariantWithSubMicrosDatetimeSucceedsWhenNanosEnabled) {
+  EvaluationContext context{/*options=*/{}};
+  LanguageOptions options;
+  options.EnableLanguageFeature(FEATURE_TIMESTAMP_NANOS);
+  context.SetLanguageOptions(options);
+  Value variant = test_values::Variant(Value::Datetime(
+      DatetimeValue::FromYMDHMSAndNanos(2024, 1, 1, 0, 0, 0, 123456789)));
+  GOOGLESQL_EXPECT_OK(ValidateMicrosPrecision(variant, &context));
+}
+
+TEST(ValidateMicrosPrecisionTest, VariantWithNullValuesSucceeds) {
+  EvaluationContext context{/*options=*/{}};
+  GOOGLESQL_EXPECT_OK(ValidateMicrosPrecision(Value::NullVariant(), &context));
+  GOOGLESQL_EXPECT_OK(ValidateMicrosPrecision(Value::VariantNull(), &context));
+}
+
+TEST(ValidateMicrosPrecisionTest, VariantWithJsonSucceeds) {
+  EvaluationContext context{/*options=*/{}};
+  GOOGLESQL_EXPECT_OK(ValidateMicrosPrecision(
+      test_values::Variant(Value::Json(JSONValue(int64_t{42}))), &context));
+  GOOGLESQL_EXPECT_OK(ValidateMicrosPrecision(
+      test_values::Variant(Value::UnvalidatedJsonString("{invalid")),
+      &context));
+}
+
+TEST(ValidateMicrosPrecisionTest,
+     VariantWithSubMicrosDatetimeArrayReturnsInternal) {
+  EvaluationContext context{/*options=*/{}};
+  Value variant = test_values::Variant(test_values::Array({Value::Datetime(
+      DatetimeValue::FromYMDHMSAndNanos(2024, 1, 1, 0, 0, 0, 123456789))}));
+  EXPECT_THAT(ValidateMicrosPrecision(variant, &context),
+              StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(ValidateMicrosPrecisionTest,
+     VariantWithSubMicrosDatetimeRangeReturnsInternal) {
+  EvaluationContext context{/*options=*/{}};
+  Value variant = test_values::Variant(test_values::Range(
+      Value::Datetime(
+          DatetimeValue::FromYMDHMSAndMicros(2024, 1, 1, 0, 0, 0, 123456)),
+      Value::Datetime(
+          DatetimeValue::FromYMDHMSAndNanos(2024, 1, 2, 0, 0, 0, 123456789))));
+  EXPECT_THAT(ValidateMicrosPrecision(variant, &context),
+              StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(ValidateMicrosPrecisionTest,
+     ArrayOfVariantWithSubMicrosDatetimeReturnsInternal) {
+  EvaluationContext context{/*options=*/{}};
+  Value array_of_variants =
+      test_values::Array({test_values::Variant(Value::Datetime(
+          DatetimeValue::FromYMDHMSAndNanos(2024, 1, 1, 0, 0, 0, 123456789)))});
+  EXPECT_THAT(ValidateMicrosPrecision(array_of_variants, &context),
+              StatusIs(absl::StatusCode::kInternal));
 }
 
 }  // namespace

@@ -36,6 +36,7 @@
 #include "googlesql/public/interval_value_test_util.h"
 #include "googlesql/public/numeric_value.h"
 #include "googlesql/public/options.pb.h"
+#include "googlesql/public/parse_location.h"
 #include "googlesql/public/proto/type_annotation.pb.h"
 #include "googlesql/public/simple_catalog.h"
 #include "googlesql/public/table_valued_function.h"
@@ -54,6 +55,7 @@
 #include "googlesql/resolved_ast/test_utils.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
@@ -525,6 +527,151 @@ TEST(RewriteUtilsTest, PruneUnusedCorrelatedParameters_NestedBottomUp) {
   EXPECT_THAT(pruned_inner->parameter_list(), IsEmpty());
 }
 
+TEST(RewriteUtilsTest,
+     PruneUnusedCorrelatedParameters_NestedWithInExprAndJoinExpr) {
+  const Type* bool_type = types::BoolType();
+  googlesql_base::SequenceNumber sequence;
+  IdStringPool id_string_pool;
+  ColumnFactory factory(0, &id_string_pool, &sequence);
+  ResolvedColumn cola = factory.MakeCol("table", "cola", bool_type);
+  ResolvedColumn colb = factory.MakeCol("table", "colb", bool_type);
+  ResolvedColumn colc = factory.MakeCol("table", "colc", bool_type);
+  ResolvedColumn cold = factory.MakeCol("table", "cold", bool_type);
+  ResolvedColumn inner_out = factory.MakeCol("inner", "out", bool_type);
+
+  // Inner IN subquery references `cola` in `in_expr` (outer scope) and `cold`
+  // in `subquery` (inner scope), while listing `[cola, cold]` in its own
+  // `parameter_list`. `cola` should be pruned from the inner subquery, but
+  // kept in the outer subquery because `in_expr` is in the outer scope.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedSubqueryExpr> inner_subquery,
+      ResolvedSubqueryExprBuilder()
+          .set_type(bool_type)
+          .set_subquery_type(ResolvedSubqueryExpr::IN)
+          .set_in_expr(
+              MakeResolvedColumnRef(bool_type, cola, /*is_correlated=*/true))
+          .add_parameter_list(
+              MakeResolvedColumnRef(bool_type, cola, /*is_correlated=*/true))
+          .add_parameter_list(
+              MakeResolvedColumnRef(bool_type, cold, /*is_correlated=*/true))
+          .set_subquery(MakeResolvedFilterScan(
+              /*column_list=*/{},
+              /*input_scan=*/MakeResolvedSingleRowScan(/*column_list=*/{}),
+              /*filter_expr=*/
+              MakeResolvedColumnRef(bool_type, cold, /*is_correlated=*/true)))
+          .Build());
+
+  // Nested lateral join references `colb` in `join_expr` (outer scope) while
+  // listing `[colb]` in `parameter_list` and using an empty `right_scan`.
+  // `colb` should be pruned from the lateral join, but kept in the outer
+  // subquery because `join_expr` is in the outer scope.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedJoinScan> inner_join,
+      ResolvedJoinScanBuilder()
+          .set_join_type(ResolvedJoinScan::INNER)
+          .set_left_scan(MakeResolvedSingleRowScan(/*column_list=*/{}))
+          .set_right_scan(MakeResolvedSingleRowScan(/*column_list=*/{}))
+          .set_join_expr(
+              MakeResolvedColumnRef(bool_type, colb, /*is_correlated=*/true))
+          .set_is_lateral(true)
+          .add_parameter_list(
+              MakeResolvedColumnRef(bool_type, colb, /*is_correlated=*/true))
+          .Build());
+
+  std::vector<std::unique_ptr<const ResolvedComputedColumn>> expr_list;
+  expr_list.push_back(
+      MakeResolvedComputedColumn(inner_out, std::move(inner_subquery)));
+  auto outer_scan = MakeResolvedProjectScan({inner_out}, std::move(expr_list),
+                                            std::move(inner_join));
+
+  // Outer subquery lists `[cola, colb, colc, cold]`. `colc` is unused in both
+  // scopes and should be pruned; `cola`, `colb`, and `cold` should be kept.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedSubqueryExpr> outer_subquery,
+      ResolvedSubqueryExprBuilder()
+          .set_type(bool_type)
+          .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
+          .add_parameter_list(
+              MakeResolvedColumnRef(bool_type, cola, /*is_correlated=*/false))
+          .add_parameter_list(
+              MakeResolvedColumnRef(bool_type, colb, /*is_correlated=*/false))
+          .add_parameter_list(
+              MakeResolvedColumnRef(bool_type, colc, /*is_correlated=*/false))
+          .add_parameter_list(
+              MakeResolvedColumnRef(bool_type, cold, /*is_correlated=*/false))
+          .set_subquery(std::move(outer_scan))
+          .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedNode> pruned_node,
+      PruneUnusedCorrelatedParameters(std::move(outer_subquery)));
+  const auto* pruned_outer = pruned_node->GetAs<ResolvedSubqueryExpr>();
+  ASSERT_THAT(pruned_outer->parameter_list(), SizeIs(3));
+  EXPECT_EQ(pruned_outer->parameter_list(0)->column(), cola);
+  EXPECT_EQ(pruned_outer->parameter_list(1)->column(), colb);
+  EXPECT_EQ(pruned_outer->parameter_list(2)->column(), cold);
+
+  const auto* pruned_project =
+      pruned_outer->subquery()->GetAs<ResolvedProjectScan>();
+  const auto* pruned_inner_subquery =
+      pruned_project->expr_list(0)->expr()->GetAs<ResolvedSubqueryExpr>();
+  ASSERT_THAT(pruned_inner_subquery->parameter_list(), SizeIs(1));
+  EXPECT_EQ(pruned_inner_subquery->parameter_list(0)->column(), cold);
+
+  const auto* pruned_inner_join =
+      pruned_project->input_scan()->GetAs<ResolvedJoinScan>();
+  EXPECT_THAT(pruned_inner_join->parameter_list(), IsEmpty());
+}
+
+TEST(RewriteUtilsTest,
+     PruneUnusedCorrelatedParameters_EmptyParametersAndNullBodies) {
+  const Type* type = types::BoolType();
+
+  // Boundary with non-null subquery and empty parameter_list.
+  auto empty_params_subquery = MakeResolvedSubqueryExpr(
+      type, ResolvedSubqueryExpr::SCALAR, /*parameter_list=*/{},
+      /*in_expr=*/nullptr, MakeResolvedSingleRowScan(/*column_list=*/{}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedNode> pruned_empty_params,
+      PruneUnusedCorrelatedParameters(std::move(empty_params_subquery)));
+  EXPECT_THAT(
+      pruned_empty_params->GetAs<ResolvedSubqueryExpr>()->parameter_list(),
+      IsEmpty());
+
+  // SubqueryExpr with null subquery.
+  auto null_subquery = MakeResolvedSubqueryExpr(
+      type, ResolvedSubqueryExpr::SCALAR, /*parameter_list=*/{},
+      /*in_expr=*/nullptr, /*subquery=*/nullptr);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedNode> pruned_null_subquery,
+      PruneUnusedCorrelatedParameters(std::move(null_subquery)));
+  EXPECT_EQ(pruned_null_subquery->GetAs<ResolvedSubqueryExpr>()->subquery(),
+            nullptr);
+
+  // InlineLambda with null body.
+  auto null_lambda = MakeResolvedInlineLambda(
+      /*argument_list=*/{}, /*parameter_list=*/{}, /*body=*/nullptr);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedNode> pruned_null_lambda,
+                       PruneUnusedCorrelatedParameters(std::move(null_lambda)));
+  EXPECT_EQ(pruned_null_lambda->GetAs<ResolvedInlineLambda>()->body(), nullptr);
+
+  // Lateral JoinScan with null right_scan.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedJoinScan> null_right_scan_join,
+      ResolvedJoinScanBuilder()
+          .set_join_type(ResolvedJoinScan::INNER)
+          .set_left_scan(MakeResolvedSingleRowScan(/*column_list=*/{}))
+          .set_right_scan(nullptr)
+          .set_is_lateral(true)
+          .Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedNode> pruned_null_right_scan_join,
+      PruneUnusedCorrelatedParameters(std::move(null_right_scan_join)));
+  EXPECT_EQ(
+      pruned_null_right_scan_join->GetAs<ResolvedJoinScan>()->right_scan(),
+      nullptr);
+}
+
 TEST(RewriteUtilsTest, SortUniqueColumnRefs) {
   const Type* type = types::StringType();
   googlesql_base::SequenceNumber sequence;
@@ -537,6 +684,7 @@ TEST(RewriteUtilsTest, SortUniqueColumnRefs) {
   std::vector<std::unique_ptr<const ResolvedColumnRef>> column_refs;
   column_refs.emplace_back(MakeResolvedColumnRef(type, colb, kCorrelated));
   column_refs.emplace_back(MakeResolvedColumnRef(type, cola, kCorrelated));
+  const ResolvedColumnRef* first_cola = column_refs.back().get();
   column_refs.emplace_back(MakeResolvedColumnRef(type, cola, kCorrelated));
   column_refs.emplace_back(MakeResolvedColumnRef(type, colb, kCorrelated));
   column_refs.emplace_back(MakeResolvedColumnRef(type, colc, kCorrelated));
@@ -544,12 +692,326 @@ TEST(RewriteUtilsTest, SortUniqueColumnRefs) {
   SortUniqueColumnRefs(column_refs);
 
   ASSERT_EQ(column_refs.size(), 4);
+  EXPECT_EQ(column_refs[0].get(), first_cola);
   EXPECT_EQ(column_refs[0]->column(), cola);
   EXPECT_EQ(column_refs[1]->column(), colb);
   EXPECT_EQ(column_refs[2]->column(), colc);
   EXPECT_EQ(column_refs[3]->column(), colc);
   EXPECT_FALSE(column_refs[2]->is_correlated());
   EXPECT_TRUE(column_refs[3]->is_correlated());
+}
+
+TEST(RewriteUtilsTest, CorrelateOuterColumnsTopLevelAndAlreadyCorrelated) {
+  const Type* type = types::BoolType();
+  googlesql_base::SequenceNumber sequence;
+  IdStringPool id_string_pool;
+  ColumnFactory factory(0, &id_string_pool, &sequence);
+  ResolvedColumn cola = factory.MakeCol("table", "cola", type);
+  ResolvedColumn colb = factory.MakeCol("table", "colb", type);
+  ResolvedColumn out_a = factory.MakeCol("proj", "out_a", type);
+  ResolvedColumn out_b = factory.MakeCol("proj", "out_b", type);
+  ResolvedColumn out_sub = factory.MakeCol("proj", "out_sub", type);
+
+  // `cola` is uncorrelated in the enclosing scope (`is_already_correlated =
+  // false`), while `colb` is already correlated (`is_already_correlated =
+  // true`). Start `cola` correlated at top level and in `in_expr` to verify it
+  // is cleared outside boundaries and correlated inside `subquery`.
+  auto subquery_scan = MakeResolvedFilterScan(
+      /*column_list=*/{},
+      /*input_scan=*/MakeResolvedSingleRowScan(/*column_list=*/{}),
+      /*filter_expr=*/
+      MakeResolvedColumnRef(type, cola, /*is_correlated=*/false));
+  auto inner_colb_scan = MakeResolvedFilterScan(
+      /*column_list=*/{},
+      /*input_scan=*/std::move(subquery_scan),
+      /*filter_expr=*/
+      MakeResolvedColumnRef(type, colb, /*is_correlated=*/false));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedSubqueryExpr> subquery_expr,
+      ResolvedSubqueryExprBuilder()
+          .set_type(type)
+          .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
+          .set_in_expr(
+              MakeResolvedColumnRef(type, cola, /*is_correlated=*/true))
+          .set_subquery(std::move(inner_colb_scan))
+          .Build());
+
+  std::vector<std::unique_ptr<const ResolvedComputedColumn>> expr_list;
+  expr_list.push_back(MakeResolvedComputedColumn(
+      out_a, MakeResolvedColumnRef(type, cola, /*is_correlated=*/true)));
+  expr_list.push_back(MakeResolvedComputedColumn(
+      out_b, MakeResolvedColumnRef(type, colb, /*is_correlated=*/false)));
+  expr_list.push_back(
+      MakeResolvedComputedColumn(out_sub, std::move(subquery_expr)));
+  auto project =
+      MakeResolvedProjectScan({out_a, out_b, out_sub}, std::move(expr_list),
+                              MakeResolvedSingleRowScan(/*column_list=*/{}));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedProjectScan> rewritten,
+      CorrelateOuterColumns(std::move(project), {{cola, false}, {colb, true}}));
+
+  // Top-level `cola` is cleared to false; top-level `colb` becomes true.
+  EXPECT_FALSE(rewritten->expr_list(0)
+                   ->expr()
+                   ->GetAs<ResolvedColumnRef>()
+                   ->is_correlated());
+  EXPECT_TRUE(rewritten->expr_list(1)
+                  ->expr()
+                  ->GetAs<ResolvedColumnRef>()
+                  ->is_correlated());
+
+  // `in_expr` stays in the outer scope, while `subquery` correlates both `cola`
+  // and `colb` and populates `parameter_list`.
+  const auto* rewritten_sub =
+      rewritten->expr_list(2)->expr()->GetAs<ResolvedSubqueryExpr>();
+  EXPECT_FALSE(
+      rewritten_sub->in_expr()->GetAs<ResolvedColumnRef>()->is_correlated());
+  ASSERT_THAT(rewritten_sub->parameter_list(), SizeIs(2));
+  EXPECT_EQ(rewritten_sub->parameter_list(0)->column(), cola);
+  EXPECT_FALSE(rewritten_sub->parameter_list(0)->is_correlated());
+  EXPECT_EQ(rewritten_sub->parameter_list(1)->column(), colb);
+  EXPECT_TRUE(rewritten_sub->parameter_list(1)->is_correlated());
+
+  const auto* outer_filter =
+      rewritten_sub->subquery()->GetAs<ResolvedFilterScan>();
+  EXPECT_TRUE(
+      outer_filter->filter_expr()->GetAs<ResolvedColumnRef>()->is_correlated());
+  const auto* inner_filter =
+      outer_filter->input_scan()->GetAs<ResolvedFilterScan>();
+  EXPECT_TRUE(
+      inner_filter->filter_expr()->GetAs<ResolvedColumnRef>()->is_correlated());
+}
+
+TEST(RewriteUtilsTest,
+     CorrelateOuterColumnsLateralJoinOnConditionAndRightScan) {
+  const Type* type = types::BoolType();
+  googlesql_base::SequenceNumber sequence;
+  IdStringPool id_string_pool;
+  ColumnFactory factory(0, &id_string_pool, &sequence);
+  ResolvedColumn cola = factory.MakeCol("table", "cola", type);
+  ResolvedColumn colb = factory.MakeCol("table", "colb", type);
+  ResolvedColumn colc = factory.MakeCol("table", "colc", type);
+
+  // `left_scan` outputs `colc` and references `cola`, `join_expr` (ON
+  // condition) references `colb`, and `right_scan` references `colc`. Only
+  // `right_scan` is inside the lateral boundary; `left_scan` and `join_expr`
+  // remain in the outer scope.
+  auto left_scan = MakeResolvedFilterScan(
+      /*column_list=*/{colc},
+      /*input_scan=*/MakeResolvedSingleRowScan(/*column_list=*/{colc}),
+      /*filter_expr=*/
+      MakeResolvedColumnRef(type, cola, /*is_correlated=*/true));
+  auto right_scan = MakeResolvedFilterScan(
+      /*column_list=*/{},
+      /*input_scan=*/MakeResolvedSingleRowScan(/*column_list=*/{}),
+      /*filter_expr=*/
+      MakeResolvedColumnRef(type, colc, /*is_correlated=*/false));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedJoinScan> join_scan,
+                       ResolvedJoinScanBuilder()
+                           .set_join_type(ResolvedJoinScan::INNER)
+                           .set_left_scan(std::move(left_scan))
+                           .set_right_scan(std::move(right_scan))
+                           .set_join_expr(MakeResolvedColumnRef(
+                               type, colb, /*is_correlated=*/true))
+                           .set_is_lateral(true)
+                           .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedJoinScan> rewritten,
+      CorrelateOuterColumns(std::move(join_scan),
+                            {{cola, false}, {colb, false}, {colc, false}}));
+
+  EXPECT_FALSE(rewritten->left_scan()
+                   ->GetAs<ResolvedFilterScan>()
+                   ->filter_expr()
+                   ->GetAs<ResolvedColumnRef>()
+                   ->is_correlated());
+  EXPECT_FALSE(
+      rewritten->join_expr()->GetAs<ResolvedColumnRef>()->is_correlated());
+  EXPECT_TRUE(rewritten->right_scan()
+                  ->GetAs<ResolvedFilterScan>()
+                  ->filter_expr()
+                  ->GetAs<ResolvedColumnRef>()
+                  ->is_correlated());
+  ASSERT_THAT(rewritten->parameter_list(), SizeIs(1));
+  EXPECT_EQ(rewritten->parameter_list(0)->column(), colc);
+  EXPECT_FALSE(rewritten->parameter_list(0)->is_correlated());
+}
+
+TEST(RewriteUtilsTest, CorrelateOuterColumnsNonLateralJoinScan) {
+  const Type* type = types::BoolType();
+  googlesql_base::SequenceNumber sequence;
+  IdStringPool id_string_pool;
+  ColumnFactory factory(0, &id_string_pool, &sequence);
+  ResolvedColumn cola = factory.MakeCol("table", "cola", type);
+
+  // A non-lateral `ResolvedJoinScan` is not a correlation boundary:
+  // `right_scan` stays in the enclosing scope and `parameter_list` remains
+  // empty.
+  auto right_scan = MakeResolvedFilterScan(
+      /*column_list=*/{},
+      /*input_scan=*/MakeResolvedSingleRowScan(/*column_list=*/{}),
+      /*filter_expr=*/
+      MakeResolvedColumnRef(type, cola, /*is_correlated=*/true));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedJoinScan> join_scan,
+      ResolvedJoinScanBuilder()
+          .set_join_type(ResolvedJoinScan::INNER)
+          .set_left_scan(MakeResolvedSingleRowScan(/*column_list=*/{}))
+          .set_right_scan(std::move(right_scan))
+          .set_is_lateral(false)
+          .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedJoinScan> rewritten,
+      CorrelateOuterColumns(std::move(join_scan), {{cola, false}}));
+
+  EXPECT_FALSE(rewritten->right_scan()
+                   ->GetAs<ResolvedFilterScan>()
+                   ->filter_expr()
+                   ->GetAs<ResolvedColumnRef>()
+                   ->is_correlated());
+  EXPECT_THAT(rewritten->parameter_list(), IsEmpty());
+}
+
+TEST(RewriteUtilsTest, CorrelateOuterColumnsNestedBoundariesBottomUp) {
+  const Type* type = types::BoolType();
+  googlesql_base::SequenceNumber sequence;
+  IdStringPool id_string_pool;
+  ColumnFactory factory(0, &id_string_pool, &sequence);
+  ResolvedColumn cola = factory.MakeCol("table", "cola", type);
+  ResolvedColumn colb = factory.MakeCol("table", "colb", type);
+  ResolvedColumn lambda_arg = factory.MakeCol("lambda", "x", type);
+
+  // Place a `ResolvedGraphCallScan` inside an outer `ResolvedInlineLambda` (via
+  // a scalar `ResolvedSubqueryExpr`) to verify bottom-up propagation across
+  // nested boundaries.
+  auto graph_subquery = MakeResolvedFilterScan(
+      /*column_list=*/{},
+      /*input_scan=*/MakeResolvedSingleRowScan(/*column_list=*/{}),
+      /*filter_expr=*/
+      MakeResolvedColumnRef(type, cola, /*is_correlated=*/false));
+  auto graph_input = MakeResolvedFilterScan(
+      /*column_list=*/{},
+      /*input_scan=*/MakeResolvedSingleRowScan(/*column_list=*/{}),
+      /*filter_expr=*/
+      MakeResolvedColumnRef(type, colb, /*is_correlated=*/false));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedGraphCallScan> graph_call,
+                       ResolvedGraphCallScanBuilder()
+                           .set_optional(false)
+                           .set_input_scan(std::move(graph_input))
+                           .set_subquery(std::move(graph_subquery))
+                           .Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedSubqueryExpr> subquery_expr,
+      ResolvedSubqueryExprBuilder()
+          .set_type(type)
+          .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
+          .set_subquery(std::move(graph_call))
+          .Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedInlineLambda> lambda,
+                       ResolvedInlineLambdaBuilder()
+                           .add_argument_list(lambda_arg)
+                           .set_body(std::move(subquery_expr))
+                           .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedInlineLambda> rewritten_lambda,
+      CorrelateOuterColumns(std::move(lambda), {{cola, false}, {colb, false}}));
+
+  // Outer lambda receives both `cola` and `colb` with `is_correlated = false`.
+  ASSERT_THAT(rewritten_lambda->parameter_list(), SizeIs(2));
+  EXPECT_EQ(rewritten_lambda->parameter_list(0)->column(), cola);
+  EXPECT_FALSE(rewritten_lambda->parameter_list(0)->is_correlated());
+  EXPECT_EQ(rewritten_lambda->parameter_list(1)->column(), colb);
+  EXPECT_FALSE(rewritten_lambda->parameter_list(1)->is_correlated());
+
+  // Middle subquery is already inside the lambda, so its `parameter_list`
+  // entries for `cola` and `colb` have `is_correlated = true`.
+  const auto* rewritten_sub =
+      rewritten_lambda->body()->GetAs<ResolvedSubqueryExpr>();
+  ASSERT_THAT(rewritten_sub->parameter_list(), SizeIs(2));
+  EXPECT_TRUE(rewritten_sub->parameter_list(0)->is_correlated());
+  EXPECT_TRUE(rewritten_sub->parameter_list(1)->is_correlated());
+
+  // Inner `GraphCallScan` only lists `cola` (from `subquery`, not `colb` from
+  // `input_scan`) in its `parameter_list`, with `is_correlated = true`.
+  const auto* rewritten_graph =
+      rewritten_sub->subquery()->GetAs<ResolvedGraphCallScan>();
+  ASSERT_THAT(rewritten_graph->parameter_list(), SizeIs(1));
+  EXPECT_EQ(rewritten_graph->parameter_list(0)->column(), cola);
+  EXPECT_TRUE(rewritten_graph->parameter_list(0)->is_correlated());
+  EXPECT_TRUE(rewritten_graph->input_scan()
+                  ->GetAs<ResolvedFilterScan>()
+                  ->filter_expr()
+                  ->GetAs<ResolvedColumnRef>()
+                  ->is_correlated());
+}
+
+TEST(RewriteUtilsTest, CorrelateOuterColumnsUpdatesPreexistingParameterList) {
+  const Type* type = types::BoolType();
+  googlesql_base::SequenceNumber sequence;
+  IdStringPool id_string_pool;
+  ColumnFactory factory(0, &id_string_pool, &sequence);
+  ResolvedColumn cola = factory.MakeCol("table", "cola", type);
+  ResolvedColumn colb = factory.MakeCol("table", "colb", type);
+  ResolvedColumn colc = factory.MakeCol("table", "colc", type);
+
+  // `subquery` references `cola`, `colb`, and `colc`, and its `parameter_list`
+  // already contains `cola(is_correlated=true)`, `colb(is_correlated=false)`,
+  // and `colc(is_correlated=false)` (for example, a subquery copied from an
+  // inlined lambda body). Verify `CorrelateOuterColumns` updates pre-existing
+  // entries matching `outer_columns` to `is_already_correlated` without leaving
+  // duplicates, while preserving unrelated entries (`colc`).
+  auto scan = MakeResolvedFilterScan(
+      /*column_list=*/{},
+      /*input_scan=*/MakeResolvedSingleRowScan(/*column_list=*/{}),
+      /*filter_expr=*/
+      MakeResolvedColumnRef(type, cola, /*is_correlated=*/true));
+  scan = MakeResolvedFilterScan(
+      /*column_list=*/{}, /*input_scan=*/std::move(scan),
+      /*filter_expr=*/
+      MakeResolvedColumnRef(type, colb, /*is_correlated=*/true));
+  scan = MakeResolvedFilterScan(
+      /*column_list=*/{}, /*input_scan=*/std::move(scan),
+      /*filter_expr=*/
+      MakeResolvedColumnRef(type, colc, /*is_correlated=*/true));
+
+  ParseLocationRange expected_location(ParseLocationPoint::FromByteOffset(0),
+                                       ParseLocationPoint::FromByteOffset(4));
+  auto preexisting_cola =
+      MakeResolvedColumnRef(type, cola, /*is_correlated=*/true);
+  preexisting_cola->SetParseLocationRange(expected_location);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedSubqueryExpr> subquery_expr,
+      ResolvedSubqueryExprBuilder()
+          .set_type(type)
+          .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
+          .add_parameter_list(std::move(preexisting_cola))
+          .add_parameter_list(
+              MakeResolvedColumnRef(type, colb, /*is_correlated=*/false))
+          .add_parameter_list(
+              MakeResolvedColumnRef(type, colc, /*is_correlated=*/false))
+          .set_subquery(std::move(scan))
+          .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedSubqueryExpr> rewritten,
+                       CorrelateOuterColumns(std::move(subquery_expr),
+                                             {{cola, false}, {colb, true}}));
+
+  ASSERT_THAT(rewritten->parameter_list(), SizeIs(3));
+  EXPECT_EQ(rewritten->parameter_list(0)->column(), cola);
+  EXPECT_FALSE(rewritten->parameter_list(0)->is_correlated());
+  ASSERT_NE(rewritten->parameter_list(0)->GetParseLocationRangeOrNULL(),
+            nullptr);
+  EXPECT_EQ(*rewritten->parameter_list(0)->GetParseLocationRangeOrNULL(),
+            expected_location);
+  EXPECT_EQ(rewritten->parameter_list(1)->column(), colb);
+  EXPECT_TRUE(rewritten->parameter_list(1)->is_correlated());
+  EXPECT_EQ(rewritten->parameter_list(2)->column(), colc);
+  EXPECT_FALSE(rewritten->parameter_list(2)->is_correlated());
 }
 
 class GetCorrelatedColumnSetTest : public ::testing::Test {
@@ -650,6 +1112,43 @@ TEST_F(GetCorrelatedColumnSetTest, MixedCorrelatedAndUncorrelatedRefs) {
   EXPECT_THAT(correlated_columns, UnorderedElementsAre(col_a_));
 }
 
+TEST_F(GetCorrelatedColumnSetTest,
+       InternalColumnCorrelatedInLateralJoinExcluded) {
+  // `col_a_` comes from `left_scan` (uncorrelated in `parameter_list`,
+  // correlated inside `right_scan`), whereas `col_b_` comes from outside the
+  // lateral join (correlated in both `parameter_list` and `right_scan`). Only
+  // `col_b_` is externally correlated for `join_scan`.
+  ResolvedColumn right_col1 = column_factory_.MakeCol("r", "x", col_a_.type());
+  ResolvedColumn right_col2 = column_factory_.MakeCol("r", "y", col_b_.type());
+  std::vector<std::unique_ptr<const ResolvedComputedColumn>> right_exprs;
+  right_exprs.push_back(MakeResolvedComputedColumn(
+      right_col1,
+      MakeResolvedColumnRef(col_a_.type(), col_a_, /*is_correlated=*/true)));
+  right_exprs.push_back(MakeResolvedComputedColumn(
+      right_col2,
+      MakeResolvedColumnRef(col_b_.type(), col_b_, /*is_correlated=*/true)));
+  auto right_scan =
+      MakeResolvedProjectScan({right_col1, right_col2}, std::move(right_exprs),
+                              MakeResolvedSingleRowScan(/*column_list=*/{}));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedJoinScan> join_scan,
+      ResolvedJoinScanBuilder()
+          .set_join_type(ResolvedJoinScan::INNER)
+          .set_left_scan(MakeResolvedSingleRowScan({col_a_}))
+          .set_right_scan(std::move(right_scan))
+          .add_parameter_list(MakeResolvedColumnRef(col_a_.type(), col_a_,
+                                                    /*is_correlated=*/false))
+          .add_parameter_list(MakeResolvedColumnRef(col_b_.type(), col_b_,
+                                                    /*is_correlated=*/true))
+          .set_is_lateral(true)
+          .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto correlated_columns,
+                       GetCorrelatedColumnSet(*join_scan));
+  EXPECT_THAT(correlated_columns, UnorderedElementsAre(col_b_));
+}
+
 TEST(RewriteUtilsTest, SafePreconditionWithIferrorOverride) {
   SimpleCatalog catalog("test_catalog");
   catalog.AddBuiltinFunctions(BuiltinFunctionOptions::AllReleasedFunctions());
@@ -738,6 +1237,8 @@ static AnalyzerOptions MakeAnalyzerOptions() {
       LanguageFeature::FEATURE_DATE_ARITHMETICS);
   options.mutable_language()->EnableLanguageFeature(
       LanguageFeature::FEATURE_SQL_GRAPH);
+  options.mutable_language()->EnableLanguageFeature(
+      LanguageFeature::FEATURE_ARRAY_DISTINCT);
   return options;
 }
 
@@ -2646,6 +3147,48 @@ FunctionCall(GoogleSQL:element_definition_name(GRAPH_NODE(graph_node_type)<p1 IN
 )"));
 }
 
+TEST_F(FunctionCallBuilderTest, ArrayDistinct) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedFunctionCall> array_distinct_fn,
+      fn_builder_.ArrayDistinct(MakeResolvedLiteral(
+          types::StringArrayType(), values::StringArray({"Vip", "Vip"}),
+          /*has_explicit_type=*/true)));
+  EXPECT_EQ(array_distinct_fn->DebugString(),
+            absl::StripLeadingAsciiWhitespace(R"(
+FunctionCall(GoogleSQL:array_distinct(ARRAY<STRING> input_array) -> ARRAY<STRING>)
++-Literal(type=ARRAY<STRING>, value=["Vip", "Vip"], has_explicit_type=TRUE)
+)"));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::vector<std::unique_ptr<const ResolvedExpr>> collated_elems,
+      testing::BuildResolvedLiteralsWithCollationForTest(
+          {{"Vip", "und:ci"}, {"vip", "und:ci"}}, analyzer_options_, catalog_,
+          type_factory_));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedExpr> collated_arr,
+      fn_builder_.MakeArray(types::StringType(), std::move(collated_elems)));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedFunctionCall> collated_distinct_fn,
+      fn_builder_.ArrayDistinct(std::move(collated_arr)));
+  ASSERT_NE(collated_distinct_fn->type_annotation_map(), nullptr);
+  EXPECT_EQ(collated_distinct_fn->type_annotation_map()->DebugString(),
+            "<{Collation:\"und:ci\"}>");
+  EXPECT_EQ(collated_distinct_fn->collation_list().size(), 1);
+
+  EXPECT_THAT(fn_builder_.ArrayDistinct(nullptr),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(fn_builder_.ArrayDistinct(
+                  MakeResolvedLiteral(types::Int64Type(), Value::Int64(1),
+                                      /*has_explicit_type=*/true)),
+              StatusIs(absl::StatusCode::kInternal));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const ArrayType* json_array_type,
+                       type_factory_.MakeArrayType(types::JsonType()));
+  EXPECT_THAT(fn_builder_.ArrayDistinct(MakeResolvedLiteral(
+                  json_array_type, Value::EmptyArray(json_array_type),
+                  /*has_explicit_type=*/true)),
+              StatusIs(absl::StatusCode::kInternal));
+}
+
 TEST_F(FunctionCallBuilderTest,
        IsNotDistinctFromArgumentTypeMismatchReturnsError) {
   std::unique_ptr<ResolvedExpr> left =
@@ -4160,17 +4703,47 @@ TEST(RewriteUtilsTest, RemapCteNames_Basic) {
                            .set_recursive(false)
                            .BuildMutable());
 
-  int cte_counter = 0;
-  GOOGLESQL_ASSERT_OK(RemapCteNames(with_scan.get(), cte_counter));
-
-  // Counter must increment to 1
-  EXPECT_EQ(cte_counter, 1);
+  CteQueryNameGenerator cte_name_generator;
+  GOOGLESQL_ASSERT_OK(with_scan->Accept(&cte_name_generator));
+  GOOGLESQL_ASSERT_OK(RemapCteNames(with_scan.get(), cte_name_generator));
 
   // Both definition and reference must be remapped to the same unique name
   EXPECT_EQ(with_scan->with_entry_list(0)->with_query_name(),
-            "$inlined_cte_0_cte");
+            "$inlined_cte_cte");
   EXPECT_EQ(with_scan->query()->GetAs<ResolvedWithRefScan>()->with_query_name(),
-            "$inlined_cte_0_cte");
+            "$inlined_cte_cte");
+}
+
+TEST(RewriteUtilsTest, RemapCteNames_AvoidsExistingNames) {
+  // The statement already has a CTE named $inlined_cte_cte, for example from
+  // an earlier inlining pass.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto existing, ResolvedWithScanBuilder()
+                         .add_with_entry_list(MakeResolvedWithEntry(
+                             "$inlined_cte_cte", MakeResolvedSingleRowScan()))
+                         .set_query(MakeResolvedWithRefScan(/*column_list=*/{},
+                                                            "$inlined_cte_cte"))
+                         .set_recursive(false)
+                         .Build());
+  CteQueryNameGenerator cte_name_generator;
+  GOOGLESQL_ASSERT_OK(existing->Accept(&cte_name_generator));
+
+  // Construct: WITH cte AS (SELECT 1) SELECT * FROM cte
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto with_scan,
+      ResolvedWithScanBuilder()
+          .add_with_entry_list(
+              MakeResolvedWithEntry("cte", MakeResolvedSingleRowScan()))
+          .set_query(MakeResolvedWithRefScan(/*column_list=*/{}, "cte"))
+          .set_recursive(false)
+          .BuildMutable());
+  GOOGLESQL_ASSERT_OK(RemapCteNames(with_scan.get(), cte_name_generator));
+
+  // The new name must not reuse the existing $inlined_cte_cte.
+  EXPECT_EQ(with_scan->with_entry_list(0)->with_query_name(),
+            "$inlined_cte_cte_1");
+  EXPECT_EQ(with_scan->query()->GetAs<ResolvedWithRefScan>()->with_query_name(),
+            "$inlined_cte_cte_1");
 }
 
 TEST(RewriteUtilsTest, RemapCteNames_NestedShadowing) {
@@ -4207,30 +4780,28 @@ TEST(RewriteUtilsTest, RemapCteNames_NestedShadowing) {
                            .set_recursive(false)
                            .BuildMutable());
 
-  int cte_counter = 0;
-  GOOGLESQL_ASSERT_OK(RemapCteNames(outer_with_scan.get(), cte_counter));
+  CteQueryNameGenerator cte_name_generator;
+  GOOGLESQL_ASSERT_OK(outer_with_scan->Accept(&cte_name_generator));
+  GOOGLESQL_ASSERT_OK(RemapCteNames(outer_with_scan.get(), cte_name_generator));
 
-  // Both outer and inner CTEs were remapped
-  EXPECT_EQ(cte_counter, 2);
-
-  // Outer CTE definition is $inlined_cte_0_cte
+  // Outer CTE definition is $inlined_cte_cte
   EXPECT_EQ(outer_with_scan->with_entry_list(0)->with_query_name(),
-            "$inlined_cte_0_cte");
+            "$inlined_cte_cte");
 
   const auto* main_join = outer_with_scan->query()->GetAs<ResolvedJoinScan>();
   const auto* inner_scan = main_join->left_scan()->GetAs<ResolvedWithScan>();
 
-  // Inner CTE definition and reference are $inlined_cte_1_cte
+  // Inner CTE definition and reference are $inlined_cte_cte_1
   EXPECT_EQ(inner_scan->with_entry_list(0)->with_query_name(),
-            "$inlined_cte_1_cte");
+            "$inlined_cte_cte_1");
   EXPECT_EQ(
       inner_scan->query()->GetAs<ResolvedWithRefScan>()->with_query_name(),
-      "$inlined_cte_1_cte");
+      "$inlined_cte_cte_1");
 
-  // Outer CTE reference correctly resolves to $inlined_cte_0_cte (NOT inner!)
+  // Outer CTE reference correctly resolves to $inlined_cte_cte (NOT inner!)
   EXPECT_EQ(
       main_join->right_scan()->GetAs<ResolvedWithRefScan>()->with_query_name(),
-      "$inlined_cte_0_cte");
+      "$inlined_cte_cte");
 }
 
 }  // namespace

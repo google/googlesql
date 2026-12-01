@@ -298,7 +298,6 @@ CREATE PROCEDURE procedure_name(OUT param_a string(10))
 ==
 
 [language_features=MAXIMUM,+TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF,+PARAMETERIZED_TYPES]
-[no_java]
 CREATE PROCEDURE procedure_name(OUT param_a string(10))
 BEGIN
   DECLARE a int32;

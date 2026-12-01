@@ -105,13 +105,38 @@ message ValueProto {
     repeated string column_names = 1;
   }
 
-  // Container for VARIANT datatype
+  // Container for VARIANT datatype.
+  //
+  // Unlike other ValueProto fields whose types are statically known from the
+  // enclosing TypeProto, a VARIANT column/expression has static type
+  // TYPE_VARIANT while each instance holds a dynamically typed underlying
+  // value. Therefore, Variant carries both the type and value of the underlying
+  // element.
+  //
+  // A SQL NULL of type VARIANT (`Value::NullVariant()`) is represented at the
+  // outer ValueProto level with no oneof field set (`variant_value` is unset);
+  // top-level VARIANT values never wrap a typed SQL NULL (`Value::Variant()`
+  // canonicalizes any SQL NULL input to `Value::NullVariant()`). A Variant null
+  // (`Value::VariantNull()`) is represented with `serialized_inner_type`
+  // encoding a `TypeProto` with `type_kind = TYPE_JSON` and
+  // `inner_value.json_value` set to `"null"`.
+  //
+  // Whenever `variant_value` is set:
+  //   * `serialized_inner_type` must be populated with the serialized
+  //     `googlesql.TypeProto` bytes of the non-null underlying value.
+  //   * `inner_value` must be populated with the non-null underlying value
+  //     (with a oneof field set).
   message Variant {
-    // These fields are commented out for now and would be uncommented after
-    // the sdl files are updated and soak time is given and Variant is added to
-    // the oneof value.
-    // optional TypeProto inner_type = 1;
-    // optional ValueProto inner_value = 2;
+    // Required when `variant_value` is set. Stores a serialized
+    // `googlesql.TypeProto` representing the type of the non-null underlying
+    // value.
+    optional bytes serialized_inner_type = 3;
+    // Required when `variant_value` is set. Holds the non-null underlying value
+    // (must have a oneof field set).
+    optional ValueProto inner_value = 4;
+
+    // Dropped tag numbers from an earlier add/rollback cycle.
+    reserved 1, 2;
   }
 
   // Each non-null value will have exactly one of these fields specified.

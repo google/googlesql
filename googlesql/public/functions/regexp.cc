@@ -326,6 +326,28 @@ absl::StatusOr<const Type*> RegExp::ExtractGroupsResultStruct(
 
 absl::StatusOr<Value> RegExp::ExtractGroups(absl::string_view str,
                                             const Type* result_type) const {
+  return ExtractGroups(str, result_type, std::numeric_limits<int64_t>::max());
+}
+
+namespace {
+
+// Returns an error if a REGEXP_EXTRACT_GROUPS result of at least `byte_size`
+// bytes exceeds `max_byte_size`.
+absl::Status CheckExtractGroupsByteSize(uint64_t byte_size,
+                                        int64_t max_byte_size) {
+  if (max_byte_size < 0 || byte_size > static_cast<uint64_t>(max_byte_size)) {
+    return internal::CreateFunctionError(absl::StrCat(
+        "REGEXP_EXTRACT_GROUPS: result of at least ", byte_size,
+        " bytes exceeds the maximum value size of ", max_byte_size, " bytes"));
+  }
+  return absl::OkStatus();
+}
+
+}  // namespace
+
+absl::StatusOr<Value> RegExp::ExtractGroups(absl::string_view str,
+                                            const Type* result_type,
+                                            int64_t max_value_byte_size) const {
   if (!result_type->IsStruct()) {
     return absl::InternalError(
         "Output type for ExtractGroups must be a struct.");
@@ -354,19 +376,37 @@ absl::StatusOr<Value> RegExp::ExtractGroups(absl::string_view str,
     str = absl::string_view("", 0);
   }
 
+  GOOGLESQL_RET_CHECK_GE(max_value_byte_size, 0);
+
   // The groups vector contains the entire match at index 0, followed by the
   // groups in order. We do an unanchored match; if the user wants an anchored
   // match, they should include ^ and/or $ in the regexp.
   std::vector<absl::string_view> groups(num_groups + 1);
-  std::vector<Value> struct_fields(struct_type->num_fields());
   if (!re_->Match(str, 0, str.length(), RE2::UNANCHORED, groups.data(),
                   num_groups + 1)) {
     // The pattern did not match, so we return a NULL struct. This is distinct
     // from the case where the pattern matched but the groups did not capture
     // anything.
-    return Value::Null(result_type);
+    Value null_result = Value::Null(result_type);
+    GOOGLESQL_RETURN_IF_ERROR(CheckExtractGroupsByteSize(null_result.physical_byte_size(),
+                                               max_value_byte_size));
+    return null_result;
   }
 
+  // Reject oversized results before copying any of the matched groups. At this
+  // point the groups are still views into `str`, so the check itself does not
+  // allocate. Groups can be nested, so the result can be as large as
+  // `num_groups * str.size()`.
+  uint64_t result_byte_size = sizeof(Value);
+  for (int i = 0; i < num_groups; ++i) {
+    // Neither sum can overflow: there are at most `num_groups` terms, each
+    // bounded by sizeof(Value) + str.size().
+    result_byte_size += sizeof(Value) + groups[i + 1].size();
+  }
+  GOOGLESQL_RETURN_IF_ERROR(
+      CheckExtractGroupsByteSize(result_byte_size, max_value_byte_size));
+
+  std::vector<Value> struct_fields(struct_type->num_fields());
   for (int i = 0; i < num_groups; ++i) {
     const Type* field_type = struct_type->field(i).type;
     // We only want the groups, so skip the first element which is the entire
@@ -384,7 +424,14 @@ absl::StatusOr<Value> RegExp::ExtractGroups(absl::string_view str,
     struct_fields[i] = std::move(value);
   }
 
-  return Value::MakeStruct(struct_type, struct_fields);
+  GOOGLESQL_ASSIGN_OR_RETURN(Value result, Value::MakeStruct(struct_type, struct_fields));
+
+  // `result_byte_size` undercounts the size of the result: it omits the heap
+  // objects that the struct Value and each non-NULL field point to. This exact
+  // check covers the difference.
+  GOOGLESQL_RETURN_IF_ERROR(CheckExtractGroupsByteSize(result.physical_byte_size(),
+                                             max_value_byte_size));
+  return result;
 }
 
 bool RegExp::Instr(const InstrParams& options,

@@ -51,6 +51,7 @@ cc_library(
     hdrs = ["match_partition.h"],
     deps = [
         "//googlesql/public:value",
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:string_view",
     ],

@@ -217,6 +217,7 @@ cc_library(
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
     ],
 )
 
@@ -351,6 +352,29 @@ cc_test(
         "//googlesql/public/types:vector_value_codec",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+cc_library(
+    name = "string_search",
+    srcs = ["string_search.cc"],
+    hdrs = ["string_search.h"],
+    deps = [
+        "//googlesql/base:check",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+cc_test(
+    name = "string_search_test",
+    size = "medium",
+    srcs = ["string_search_test.cc"],
+    deps = [
+        ":string_search",
+        "//googlesql/base/testing:googlesql_gtest_main",
+        "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:string_view",
     ],
 )
@@ -1210,6 +1234,52 @@ cc_library(
 )
 
 cc_library(
+    name = "sql_function_utils",
+    srcs = ["sql_function_utils.cc"],
+    hdrs = ["sql_function_utils.h"],
+    deps = [
+        "//googlesql/base:ret_check",
+        "//googlesql/public:function_headers",
+        "//googlesql/public:sql_function",
+        "//googlesql/public:templated_sql_function",
+        "//googlesql/resolved_ast",
+        "//googlesql/resolved_ast:resolved_node_kind_cc_proto",
+        "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/status:statusor",
+    ],
+)
+
+cc_test(
+    name = "sql_function_utils_test",
+    size = "small",
+    srcs = ["sql_function_utils_test.cc"],
+    deps = [
+        ":sql_function_utils",
+        "//googlesql/base/testing:googlesql_gtest_main",
+        "//googlesql/base/testing:status_matchers",
+        "//googlesql/public:analyzer",
+        "//googlesql/public:analyzer_options",
+        "//googlesql/public:analyzer_output",
+        "//googlesql/public:builtin_function_options",
+        "//googlesql/public:function_headers",
+        "//googlesql/public:id_string",
+        "//googlesql/public:options_cc_proto",
+        "//googlesql/public:parse_resume_location",
+        "//googlesql/public:simple_catalog",
+        "//googlesql/public:sql_function",
+        "//googlesql/public:templated_sql_function",
+        "//googlesql/public:value",
+        "//googlesql/public/annotation:default_annotation",
+        "//googlesql/public/types",
+        "//googlesql/resolved_ast",
+        "//googlesql/resolved_ast:resolved_ast_builder",
+        "//googlesql/resolved_ast:resolved_node_kind_cc_proto",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+cc_library(
     name = "type_visitors",
     srcs = ["type_visitors.cc"],
     hdrs = ["type_visitors.h"],
@@ -1331,6 +1401,7 @@ cc_library(
         "//googlesql/public/functions:json",
         "//googlesql/public/types",
         "//googlesql/resolved_ast",
+        "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
@@ -1360,6 +1431,7 @@ cc_test(
         "//googlesql/testing:test_value",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/strings:string_view",
         "@com_google_absl//absl/types:span",
     ],
 )
