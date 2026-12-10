@@ -103,6 +103,7 @@ cc_test(
         "//googlesql/common/testing:testing_proto_util",
         "//googlesql/proto:function_cc_proto",
         "//googlesql/proto:simple_catalog_cc_proto",
+        "//googlesql/proto:simple_property_graph_cc_proto",
         "//googlesql/public:analyzer_options",
         "//googlesql/public:formatter_options_cc_proto",
         "//googlesql/public:parse_resume_location_cc_proto",

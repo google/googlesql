@@ -1,0 +1,243 @@
+//
+// Copyright 2019 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+// resolved_ast_descriptor.cc GENERATED FROM resolved_ast_descriptor.cc.template
+#include "googlesql/resolved_ast/resolved_ast_descriptor.h"
+
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include "googlesql/resolved_ast/resolved_ast.h"
+#include "googlesql/resolved_ast/resolved_node.h"
+#include "googlesql/resolved_ast/resolved_node_kind.pb.h"
+#include "absl/functional/function_ref.h"
+#include "absl/status/status.h"
+#include "googlesql/base/status_macros.h"
+#include "absl/status/statusor.h"
+#include "absl/types/span.h"
+#include "googlesql/base/ret_check.h"
+
+namespace googlesql {
+
+namespace resolved_ast_descriptor_internal {
+
+absl::Status NoOpForEachChildNode(
+    const ResolvedNode* node,
+    absl::FunctionRef<absl::Status(const ResolvedNode*)> /*fn*/) {
+  GOOGLESQL_RET_CHECK(node != nullptr);
+  return absl::OkStatus();
+}
+
+}  // namespace resolved_ast_descriptor_internal
+
+absl::StatusOr<const ResolvedNode*> ResolvedFieldDescriptor::GetChildNode(
+    const ResolvedNode* node) const {
+  GOOGLESQL_RET_CHECK(is_node_type && !is_vector)
+      << "Field " << (defining_node != nullptr ? defining_node->name : "")
+      << "::" << name << " is not a singular node field";
+  const ResolvedNode* child = nullptr;
+  GOOGLESQL_RETURN_IF_ERROR(for_each_child_node(node, [&child](const ResolvedNode* c) {
+    child = c;
+    return absl::OkStatus();
+  }));
+  return child;
+}
+
+absl::StatusOr<std::vector<const ResolvedNode*>>
+ResolvedFieldDescriptor::GetChildNodes(const ResolvedNode* node) const {
+  GOOGLESQL_RET_CHECK(is_node_type && is_vector)
+      << "Field " << (defining_node != nullptr ? defining_node->name : "")
+      << "::" << name << " is not a vector node field";
+  std::vector<const ResolvedNode*> children;
+  GOOGLESQL_RETURN_IF_ERROR(for_each_child_node(node, [&children](const ResolvedNode* c) {
+    children.push_back(c);
+    return absl::OkStatus();
+  }));
+  return children;
+}
+
+namespace {
+
+absl::Status CheckIsInstanceOf(const ResolvedNode* node,
+                               const ResolvedNodeDescriptor& expected) {
+  GOOGLESQL_RET_CHECK(node != nullptr);
+  for (const ResolvedNodeDescriptor* cur =
+           GetResolvedNodeDescriptor(node->node_kind());
+       cur != nullptr; cur = cur->parent) {
+    if (cur == &expected) {
+      return absl::OkStatus();
+    }
+  }
+  GOOGLESQL_RET_CHECK_FAIL() << "Expected " << expected.name << ", got "
+                   << node->node_kind_string();
+}
+
+absl::Status VisitChildren(
+    const ResolvedNode* child,
+    absl::FunctionRef<absl::Status(const ResolvedNode*)> fn) {
+  return child != nullptr ? fn(child) : absl::OkStatus();
+}
+
+template <typename NodeT>
+absl::Status VisitChildren(
+    const std::vector<std::unique_ptr<const NodeT>>& children,
+    absl::FunctionRef<absl::Status(const ResolvedNode*)> fn) {
+  for (const std::unique_ptr<const NodeT>& child : children) {
+    GOOGLESQL_RET_CHECK(child != nullptr);
+    GOOGLESQL_RETURN_IF_ERROR(fn(child.get()));
+  }
+  return absl::OkStatus();
+}
+
+extern const ResolvedNodeDescriptor k{{root_node_name}}Descriptor;
+# for node in nodes
+extern const ResolvedNodeDescriptor k{{node.name}}Descriptor;
+# endfor
+
+constinit const ResolvedNodeDescriptor* const k{{root_node_name}}Subclasses[] = {
+# for child in root_child_nodes
+    &k{{child.name}}Descriptor,
+# endfor
+};
+
+constinit const ResolvedNodeDescriptor k{{root_node_name}}Descriptor = {
+    .kind = std::nullopt,
+    .name = "{{root_node_name}}",
+    .parent = nullptr,
+    .subclasses = k{{root_node_name}}Subclasses,
+    .own_fields = {},
+    .all_fields = {},
+};
+
+# for node in nodes
+ # if node.fields
+constinit const ResolvedFieldDescriptor k{{node.name}}Fields[] = {
+  # for field in node.fields
+    {
+        .name = "{{field.name}}",
+        .defining_node = &k{{node.name}}Descriptor,
+        .tag_id = {{field.tag_id}},
+        .is_vector = {{"true" if field.is_vector else "false"}},
+        .is_node_type = {{"true" if (field.is_node_ptr or field.is_node_vector) else "false"}},
+   # if field.is_not_ignorable
+        .ignorability = FieldIgnorability::kNotIgnorable,
+   # elif field.is_ignorable_default
+        .ignorability = FieldIgnorability::kIgnorableDefault,
+   # else
+        .ignorability = FieldIgnorability::kIgnorable,
+   # endif
+   # if field.is_node_ptr or field.is_node_vector
+        .for_each_child_node =
+            [](const ResolvedNode* base,
+               absl::FunctionRef<absl::Status(const ResolvedNode*)> fn)
+                -> absl::Status {
+              GOOGLESQL_RETURN_IF_ERROR(CheckIsInstanceOf(base, k{{node.name}}Descriptor));
+              return VisitChildren(
+                  base->GetAs<{{node.name}}>()->{{field.name}}_untracked(
+                      /*mark_accessed=*/false),
+                  fn);
+            },
+   # else
+        .for_each_child_node =
+            &resolved_ast_descriptor_internal::NoOpForEachChildNode,
+   # endif
+    },
+  # endfor
+};
+ # endif
+ # if node.subclasses
+constinit const ResolvedNodeDescriptor* const k{{node.name}}Subclasses[] = {
+  # for child in node.subclasses
+    &k{{child.name}}Descriptor,
+  # endfor
+};
+ # endif
+ # set all_fields = node.inherited_fields + node.fields
+ # if all_fields
+constinit const ResolvedFieldDescriptor* const k{{node.name}}AllFields[] = {
+  # for field in all_fields
+   # set owner = defining_node(field)
+    &k{{owner.name}}Fields[{{owner.fields.index(field)}}],
+  # endfor
+};
+ # endif
+constinit const ResolvedNodeDescriptor k{{node.name}}Descriptor = {
+ # if not node.is_abstract
+    .kind = {{node.enum_name}},
+ # else
+    .kind = std::nullopt,
+ # endif
+    .name = "{{node.name}}",
+    .parent = &k{{node.parent}}Descriptor,
+ # if node.subclasses
+    .subclasses = k{{node.name}}Subclasses,
+ # else
+    .subclasses = {},
+ # endif
+ # if node.fields
+    .own_fields = k{{node.name}}Fields,
+ # else
+    .own_fields = {},
+ # endif
+ # if all_fields
+    .all_fields = k{{node.name}}AllFields,
+ # else
+    .all_fields = {},
+ # endif
+};
+# endfor
+
+constinit const ResolvedNodeDescriptor* const kAllResolvedNodeDescriptors[] = {
+    &k{{root_node_name}}Descriptor,
+# for node in nodes
+    &k{{node.name}}Descriptor,
+# endfor
+};
+
+}  // namespace
+
+const ResolvedNodeDescriptor* GetResolvedNodeDescriptor(ResolvedNodeKind kind) {
+  switch (kind) {
+# for node in nodes
+ # if not node.is_abstract
+    case {{node.enum_name}}:
+      return &k{{node.name}}Descriptor;
+ # endif
+# endfor
+    case __ResolvedNodeKind__switch_must_have_default__:
+      return nullptr;
+  }
+  return nullptr;
+}
+
+absl::Span<const ResolvedNodeDescriptor* const> GetAllResolvedNodeDescriptors() {
+  return kAllResolvedNodeDescriptors;
+}
+
+template <>
+const ResolvedNodeDescriptor* GetResolvedNodeDescriptor<{{root_node_name}}>() {
+  return &k{{root_node_name}}Descriptor;
+}
+
+# for node in nodes
+template <>
+const ResolvedNodeDescriptor* GetResolvedNodeDescriptor<{{node.name}}>() {
+  return &k{{node.name}}Descriptor;
+}
+
+# endfor
+}  // namespace googlesql

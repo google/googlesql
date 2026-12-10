@@ -184,11 +184,15 @@ public abstract class TypeFactory implements Serializable {
 
   /** Returns a new ArrayType with the given {@code elementType}. */
   public static ArrayType createArrayType(Type elementType) {
+    checkNotNestedColumnListSpec(elementType);
     return new ArrayType(elementType);
   }
 
   /** Returns a StructType that contains the given {@code fields}. */
   public static StructType createStructType(Collection<StructType.StructField> fields) {
+    for (StructType.StructField field : fields) {
+      checkNotNestedColumnListSpec(field.getType());
+    }
     return new StructType(fields);
   }
 
@@ -198,11 +202,14 @@ public abstract class TypeFactory implements Serializable {
 
   /** Returns a MapType that contains the given {@code keyType} and {@code valueType}. */
   public static MapType createMapType(Type keyType, Type valueType) {
+    checkNotNestedColumnListSpec(keyType);
+    checkNotNestedColumnListSpec(valueType);
     return new MapType(keyType, valueType);
   }
 
   /** Returns a MeasureType that produces the given {@code resultType} when aggregated. */
   public static MeasureType createMeasureType(Type resultType) {
+    checkNotNestedColumnListSpec(resultType);
     return new MeasureType(resultType);
   }
 
@@ -224,6 +231,7 @@ public abstract class TypeFactory implements Serializable {
     }
     Map<String, PropertyType> propertyTypeByName = new HashMap<>();
     for (PropertyType propertyType : propertyTypes) {
+      checkNotNestedColumnListSpec(propertyType.getType());
       String propertyTypeName = Ascii.toLowerCase(propertyType.getName());
       PropertyType existingPropertyType =
           propertyTypeByName.putIfAbsent(propertyTypeName, propertyType);
@@ -347,7 +355,7 @@ public abstract class TypeFactory implements Serializable {
           !descriptor.getDisplayName().isEmpty(), "displayName must not be empty");
       Type backingType = descriptor.getBackingType();
       Preconditions.checkNotNull(backingType, "backingType must not be null");
-
+      checkNotNestedColumnListSpec(backingType);
 
       DeclarativeType declarativeType = new DeclarativeType(descriptor);
 
@@ -657,6 +665,17 @@ public abstract class TypeFactory implements Serializable {
     } catch (ReflectiveOperationException e) {
       throw new IllegalArgumentException(e);
     }
+  }
+
+  /**
+   * COLUMN_LIST_SPEC cannot be a component of another type for now: nothing consumes a container of
+   * column lists. Every factory method that builds a type from component types (such as ARRAY,
+   * STRUCT, MAP, MEASURE, graph element and declarative types) must call this on each component.
+   * This mirrors the check in the C++ TypeFactory.
+   */
+  private static void checkNotNestedColumnListSpec(Type componentType) {
+    checkArgument(
+        !componentType.isColumnListSpec(), "COLUMN_LIST_SPEC cannot be nested in another type");
   }
 
   /** A {@link TypeFactory} which does *not* ensure uniquely named types. */

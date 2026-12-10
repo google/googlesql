@@ -4669,7 +4669,6 @@ QueryStmt
     |         +-input_scan=
     |           +-OrderByScan
     |             +-column_list=$distinct.[c#6, a#7]
-    |             +-is_ordered=TRUE
     |             +-input_scan=
     |             | +-AggregateScan
     |             |   +-column_list=$distinct.[c#6, a#7]

@@ -332,6 +332,24 @@ ERROR: Name non_existent not found in the current scope [at 1:59]
                                             ^
 ==
 
+# After GROUP BY, a name that is neither grouped nor aggregated gets the same
+# error as an explicit reference, naming the window clause.
+SELECT COUNT(*) OVER ({{PARTITION BY|ORDER BY}} **COLUMNS(['Value']))
+FROM KeyValue GROUP BY Key
+--
+ALTERNATION GROUP: PARTITION BY
+--
+ERROR: PARTITION BY expression references column Value which is neither grouped nor aggregated [at 1:38]
+SELECT COUNT(*) OVER (PARTITION BY **COLUMNS(['Value']))
+                                     ^
+--
+ALTERNATION GROUP: ORDER BY
+--
+ERROR: Window ORDER BY expression references column Value which is neither grouped nor aggregated [at 1:34]
+SELECT COUNT(*) OVER (ORDER BY **COLUMNS(['Value']))
+                                 ^
+==
+
 # Error: Partitioning by non-groupable column (standard)
 SELECT row_number() OVER (PARTITION BY **COLUMNS(['KitchenSink'])) FROM ComplexTypes
 --
@@ -878,7 +896,7 @@ SELECT LEAD(Key) OVER (ORDER BY **COLUMNS([])) FROM KeyValue
                        ^
 ==
 
-SELECT LEAD(Key) OVER W 
+SELECT LEAD(Key) OVER W
 FROM KeyValue
 WINDOW W AS (ORDER BY **COLUMNS([]))
 
@@ -1278,3 +1296,177 @@ ALTERNATION GROUPS:
 ERROR: Name k not found in the current scope [at 1:48]
 SELECT Key AS k, ROW_NUMBER() OVER (ORDER BY **COLUMNS(['k']))
                                                ^
+==
+
+# The same when the alias names a non-column expression, and when the alias is
+# duplicated in the SELECT list.
+[language_features=MAXIMUM,+COLUMN_LIST_SPEC,{{-|+}}LATERAL_COLUMN_REFERENCES]
+SELECT 1 AS a, {{|2 AS a,}} ROW_NUMBER() OVER (PARTITION BY **COLUMNS(['a']))
+FROM KeyValue
+--
+ALTERNATION GROUPS:
+    -,
+    +,
+--
+ERROR: Name a not found in the current scope [at 1:51]
+SELECT 1 AS a,  ROW_NUMBER() OVER (PARTITION BY **COLUMNS(['a']))
+                                                  ^
+--
+ALTERNATION GROUPS:
+    -,2 AS a,
+    +,2 AS a,
+--
+ERROR: Name a not found in the current scope [at 1:58]
+SELECT 1 AS a, 2 AS a, ROW_NUMBER() OVER (PARTITION BY **COLUMNS(['a']))
+                                                         ^
+==
+
+# The same when the alias has already been referenced laterally, so its
+# placeholder in the scope carries a precomputed column.
+[language_features=MAXIMUM,+COLUMN_LIST_SPEC,+LATERAL_COLUMN_REFERENCES]
+SELECT 1 AS a, a + 1, ROW_NUMBER() OVER (PARTITION BY **COLUMNS(['a']))
+FROM KeyValue
+--
+ERROR: Name a not found in the current scope [at 1:57]
+SELECT 1 AS a, a + 1, ROW_NUMBER() OVER (PARTITION BY **COLUMNS(['a']))
+                                                        ^
+==
+
+# The alias placeholder shadows a column of the outer query, so the name is
+# reported as not found.
+[language_features=MAXIMUM,+COLUMN_LIST_SPEC,{{-|+}}LATERAL_COLUMN_REFERENCES]
+SELECT (SELECT 1 AS Key, ROW_NUMBER() OVER (PARTITION BY **COLUMNS(['Key']))
+        FROM (SELECT 1 AS x))
+FROM KeyValue
+--
+ERROR: Name Key not found in the current scope [at 1:60]
+SELECT (SELECT 1 AS Key, ROW_NUMBER() OVER (PARTITION BY **COLUMNS(['Key']))
+                                                           ^
+==
+
+# An alias placeholder of an outer query shadows the queries further out too,
+# whether or not one of them has the name.
+[language_features=MAXIMUM,+COLUMN_LIST_SPEC,{{-|+}}LATERAL_COLUMN_REFERENCES]
+SELECT (
+  SELECT 1 AS Key,
+         (SELECT ROW_NUMBER() OVER (PARTITION BY **COLUMNS(['Key']))
+          FROM (SELECT 1 AS x))
+  FROM (SELECT 1 AS y))
+FROM {{KeyValue|(SELECT 1 AS z)}}
+--
+ERROR: Name Key not found in the current scope [at 3:52]
+         (SELECT ROW_NUMBER() OVER (PARTITION BY **COLUMNS(['Key']))
+                                                   ^
+==
+
+# A name that exists only in an outer query is an error, not a correlated
+# reference; a value table without fields is addressable by its alias.
+SELECT (SELECT ROW_NUMBER() OVER (PARTITION BY **COLUMNS(['Key']))
+        FROM (SELECT 1 AS x))
+FROM KeyValue
+--
+ERROR: Name Key provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 1:50]
+SELECT (SELECT ROW_NUMBER() OVER (PARTITION BY **COLUMNS(['Key']))
+                                                 ^
+==
+
+# A WITH expression resolves its body in a nested scope of the same query, so
+# FROM clause columns are still found.
+SELECT WITH(a AS 1, ROW_NUMBER() OVER (PARTITION BY **COLUMNS(['Key'])))
+FROM KeyValue
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#7 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#7]
+    +-expr_list=
+    | +-$col1#7 :=
+    |   +-WithExpr
+    |     +-type=INT64
+    |     +-assignment_list=
+    |     | +-a#5 := Literal(type=INT64, value=1)
+    |     +-expr=
+    |       +-ColumnRef(type=INT64, column=$analytic.$analytic1#6)
+    +-input_scan=
+      +-AnalyticScan
+        +-column_list=[KeyValue.Key#1, $analytic.$analytic1#6]
+        +-input_scan=
+        | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+        +-function_group_list=
+          +-AnalyticFunctionGroup
+            +-partition_by=
+            | +-WindowPartitioning
+            |   +-partition_by_list=
+            |     +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+            +-analytic_function_list=
+              +-$analytic1#6 := AnalyticFunctionCall(GoogleSQL:row_number() -> INT64)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  WITH(a_6 AS 1, analyticscan_4.a_3) AS a_5
+FROM
+  (
+    SELECT
+      keyvalue_2.a_1 AS a_1,
+      ROW_NUMBER() OVER (PARTITION BY keyvalue_2.a_1) AS a_3
+    FROM
+      (
+        SELECT
+          KeyValue.Key AS a_1
+        FROM
+          KeyValue
+      ) AS keyvalue_2
+  ) AS analyticscan_4;
+==
+
+SELECT ROW_NUMBER() OVER (PARTITION BY **COLUMNS(['e'])
+                          ORDER BY **COLUMNS(['o']))
+FROM UNNEST([1, 2]) AS e WITH OFFSET AS o
+--
+QueryStmt
++-output_column_list=
+| +-$analytic.$analytic1#4 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$analytic.$analytic1#4]
+    +-input_scan=
+      +-AnalyticScan
+        +-column_list=[$array.e#1, $array_offset.o#2, $analytic.$analytic1#4]
+        +-input_scan=
+        | +-ArrayScan
+        |   +-column_list=[$array.e#1, $array_offset.o#2]
+        |   +-array_expr_list=
+        |   | +-Literal(type=ARRAY<INT64>, value=[1, 2])
+        |   +-element_column_list=[$array.e#1]
+        |   +-array_offset_column=
+        |     +-ColumnHolder(column=$array_offset.o#2)
+        +-function_group_list=
+          +-AnalyticFunctionGroup
+            +-partition_by=
+            | +-WindowPartitioning
+            |   +-partition_by_list=
+            |     +-ColumnRef(type=INT64, column=$array.e#1)
+            +-order_by=
+            | +-WindowOrdering
+            |   +-order_by_item_list=
+            |     +-OrderByItem
+            |       +-column_ref=
+            |         +-ColumnRef(type=INT64, column=$array_offset.o#2)
+            +-analytic_function_list=
+              +-$analytic1#4 := AnalyticFunctionCall(GoogleSQL:row_number() -> INT64)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  analyticscan_4.a_3 AS a_3
+FROM
+  (
+    SELECT
+      a_1 AS a_1,
+      a_2 AS a_2,
+      ROW_NUMBER() OVER (PARTITION BY a_1
+        ORDER BY a_2) AS a_3
+    FROM
+      UNNEST(ARRAY< INT64 >[1, 2] AS a_1) WITH OFFSET AS a_2
+  ) AS analyticscan_4;

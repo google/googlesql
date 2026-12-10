@@ -848,21 +848,37 @@ bool FunctionArgumentType::IsConcrete() const {
   return true;
 }
 
-bool FunctionArgumentType::IsTemplated() const {
-  // It is templated if it is not a fixed scalar, it is not a fixed relation,
-  // and it is not a void argument. It is also templated if it is a lambda that
-  // has a templated argument or body, or if it is a Column List Spec.
+bool FunctionArgumentType::MakesFunctionTemplated() const {
+  // Everything that contains a templated type makes the function templated,
+  // and so does an analysis-only typed argument, directly or as a component
+  // of a lambda type: its type is fixed, but the body is resolved against its
+  // call-site value.
   if (kind_ == ARG_KIND_LAMBDA) {
     for (const FunctionArgumentType& arg_type : lambda().argument_types()) {
-      if (arg_type.IsTemplated()) {
+      if (arg_type.MakesFunctionTemplated()) {
         return true;
       }
     }
-    return lambda().body_type().IsTemplated();
+    return lambda().body_type().MakesFunctionTemplated();
   }
-  if (type_ != nullptr && type_->IsColumnListSpec()) {
+  if (type_ != nullptr && type_->IsAnalysisOnlyType()) {
     ABSL_DCHECK(kind_ == ARG_KIND_EXPR_FIXED);
     return true;
+  }
+  return ContainsTemplatedTypes();
+}
+
+bool FunctionArgumentType::ContainsTemplatedTypes() const {
+  // The type is templated if it is not a fixed scalar, not a fixed relation
+  // and not a void argument, or if it is a lambda with a templated argument or
+  // body type.
+  if (kind_ == ARG_KIND_LAMBDA) {
+    for (const FunctionArgumentType& arg_type : lambda().argument_types()) {
+      if (arg_type.ContainsTemplatedTypes()) {
+        return true;
+      }
+    }
+    return lambda().body_type().ContainsTemplatedTypes();
   }
   return kind_ != ARG_KIND_EXPR_FIXED && !IsFixedRelation() && !IsVoid();
 }
@@ -1686,7 +1702,7 @@ static inline bool TemplatedKindIsRelatedImpl(
 
 bool FunctionArgumentType::TemplatedKindIsRelated(
     SignatureArgumentKind kind) const {
-  if (!IsTemplated()) {
+  if (!ContainsTemplatedTypes()) {
     return false;
   }
   if (kind_ == ARG_KIND_EXPR_ARBITRARY || kind == ARG_KIND_EXPR_ARBITRARY) {
@@ -1779,7 +1795,7 @@ absl::Status FunctionSignature::IsValid(ProductMode product_mode) const {
   // For other templated result types (such as ANY_TYPE_1, ANY_PROTO, etc.)
   // the result's templated kind must match a templated kind from an argument
   // since the result type will be determined based on an argument type.
-  if (result_type_.IsTemplated() &&
+  if (result_type_.ContainsTemplatedTypes() &&
       result_type_.kind() != ARG_KIND_EXPR_ARBITRARY &&
       !result_type_.IsRelation()) {
     // Templated map type must match both templated key and value arguments.
@@ -1865,7 +1881,7 @@ absl::Status FunctionSignature::IsValid(ProductMode product_mode) const {
         bool has_templated_args = false;
         bool is_related_to_previous_function_arg = false;
         for (int j = 0; j < arg_index; j++) {
-          if (!lambda_arg_type.IsTemplated()) {
+          if (!lambda_arg_type.ContainsTemplatedTypes()) {
             continue;
           }
           templated_kind_used_by_lambda.insert(lambda_arg_type.kind());

@@ -2404,6 +2404,49 @@ std::vector<FunctionTestCall> GetFunctionTestsJaroWinklerSimilarity() {
       {"jarowinkler_similarity", {"ABC", "XYZ"}, 0.0, kDistanceFloatMargin},
       {"jarowinkler_similarity", {"A😀B", "A😁B"}, 0.8, kDistanceFloatMargin},
 
+      // Longer ASCII inputs (> 10 bytes, exercising cursor matching).
+      // 11 matches, 1 transposition ("LE" vs "EL"), 4-char prefix ("SHAC"):
+      // Jaro = (1 + 1 + 10/11) / 3 = 32/33; JW = 32/33 + 0.4 * (1/33) = 54/55.
+      {"jarowinkler_similarity",
+       {"SHACKLEFORD", "SHACKELFORD"},
+       54.0 / 55.0,
+       kDistanceFloatMargin},
+      // 30 matches, 15 transpositions (no common prefix):
+      // Jaro = (1 + 1 + 1/2) / 3 = 5/6.
+      {"jarowinkler_similarity",
+       {"abcabcabcabcabcabcabcabcabcabc", "bcabcabcabcabcabcabcabcabcabca"},
+       5.0 / 6.0,
+       kDistanceFloatMargin},
+      {"jarowinkler_similarity",
+       {"aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"},
+       0.0,
+       kDistanceFloatMargin},
+
+      // Longer non-ASCII and mixed inputs (> 24 code points, exercising queue
+      // matching).
+      // 30 matches, 15 transpositions (no common prefix): Jaro = 5/6.
+      {"jarowinkler_similarity",
+       {"é中😀é中😀é中😀é中😀é中😀é中😀é中😀é中😀é中😀é中😀",
+        "中😀é中😀é中😀é中😀é中😀é中😀é中😀é中😀é中😀é中😀é"},
+       5.0 / 6.0,
+       kDistanceFloatMargin},
+      {"jarowinkler_similarity",
+       {"éééééééééééééééééééééééééééééé",
+        "中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中"},
+       0.0,
+       kDistanceFloatMargin},
+      {"jarowinkler_similarity",
+       {"é中😀é中😀é中😀é中😀é中😀é中😀é中😀é中😀é中😀é中😀",
+        "é中😀é中😀é中😀é中😀é中😀é中😀é中😀é中😀é中😀é中😀"},
+       1.0,
+       kDistanceFloatMargin},
+      // 24 of 25 code points match, 0 transpositions, 4-char prefix:
+      // Jaro = (24/25 + 24/25 + 1) / 3 = 73/75; JW = 73/75 + 0.4 * (2/75).
+      {"jarowinkler_similarity",
+       {"aaaaaaaaaaaaaaaaaaaaaaaab", "aaaaaaaaaaaaaaaaaaaaaaaaé"},
+       0.984,
+       kDistanceFloatMargin},
+
       // Custom parameters: prefix_scaling_factor
       {"jarowinkler_similarity",
        {"MARHTA", "MARTHA", 0.2},
@@ -2531,6 +2574,32 @@ std::vector<FunctionTestCall> GetFunctionTestsJaroWinklerSimilarityBytes() {
         values::Bytes("A\xf0\x9f\x98\x81"
                       "B")},
        0.933333,
+       kDistanceFloatMargin},
+
+      // Longer BYTES inputs (> 10 bytes, exercising cursor matching including
+      // NUL and non-UTF-8 high bytes).
+      // 11 matches, 1 transposition ("LE" vs "EL"), 4-byte prefix ("SHAC"):
+      // Jaro = (1 + 1 + 10/11) / 3 = 32/33; JW = 32/33 + 0.4 * (1/33) = 54/55.
+      {"jarowinkler_similarity",
+       {values::Bytes("SHACKLEFORD"), values::Bytes("SHACKELFORD")},
+       54.0 / 55.0,
+       kDistanceFloatMargin},
+      // 30 matches, 15 transpositions (no common prefix): Jaro = 5/6.
+      {"jarowinkler_similarity",
+       {values::Bytes("abcabcabcabcabcabcabcabcabcabc"),
+        values::Bytes("bcabcabcabcabcabcabcabcabcabca")},
+       5.0 / 6.0,
+       kDistanceFloatMargin},
+      {"jarowinkler_similarity",
+       {values::Bytes("aaaaaaaaaaaaaaaa"), values::Bytes("bbbbbbbbbbbbbbbb")},
+       0.0,
+       kDistanceFloatMargin},
+      // 12 matches, 1 transposition (last two bytes swapped), 4-byte prefix:
+      // Jaro = 1 - 1 / (3 * 12); JW = 1 - 0.6 / (3 * 12) = 1 - 0.2 / 12.
+      {"jarowinkler_similarity",
+       {values::Bytes(std::string("abcd\x00\x80\xff\x81\x82\x83\xfe\xff", 12)),
+        values::Bytes(std::string("abcd\x00\x80\xff\x81\x82\x83\xff\xfe", 12))},
+       1.0 - 0.2 / 12.0,
        kDistanceFloatMargin},
 
       // Custom parameters: prefix_scaling_factor

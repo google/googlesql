@@ -26,6 +26,7 @@
 #include "googlesql/base/logging.h"
 #include "google/protobuf/descriptor.pb.h"
 #include "googlesql/common/evaluator_test_table.h"
+#include "googlesql/common/measure_analysis_utils.h"
 #include "googlesql/base/testing/status_matchers.h"
 #include "googlesql/public/analyzer.h"
 #include "googlesql/public/analyzer_output.h"
@@ -3250,6 +3251,122 @@ TEST(PreparedQuery, PrepareExecuteAllowUndeclaredQueryParametersResolvedStmt) {
       query.Execute({{"param", Value::Int64(6)}}),
       StatusIs(absl::StatusCode::kInternal,
                HasSubstr("Expected type not found for variable param")));
+}
+
+// Provides `MeasureTable(key, value, sum_value)` with rows (1, 10), (2, 20),
+// (3, 30), where `sum_value` is `MEASURE(SUM(value))` grain-locked on `key`.
+// The rows carry measure values so that measures can be evaluated directly,
+// without REWRITE_MEASURE_TYPE.
+class MeasureFromResolvedAstTest : public ::testing::Test {
+ protected:
+  MeasureFromResolvedAstTest()
+      : catalog_("TestCatalog", &type_factory_),
+        table_("MeasureTable",
+               {{"key", types::Int64Type()}, {"value", types::Int64Type()}}) {
+    language_options_.EnableMaximumLanguageFeaturesForDevelopment();
+    catalog_.AddBuiltinFunctions(BuiltinFunctionOptions(language_options_));
+  }
+
+  void SetUp() override { GOOGLESQL_CHECK_OK(InitMeasureTable()); }
+
+  // Analyzes `sql` with only `rewrites` enabled, then prepares a PreparedQuery
+  // from the resulting Resolved AST, so the evaluator has no AnalyzerOutput.
+  //
+  // Returns the output rows in iteration order.
+  absl::StatusOr<std::vector<std::vector<Value>>> ExecuteFromResolvedStmt(
+      absl::string_view sql, const AnalyzerOptions::ASTRewriteSet& rewrites) {
+    AnalyzerOptions analyzer_options(language_options_);
+    analyzer_options.set_enabled_rewrites(rewrites);
+    std::unique_ptr<const AnalyzerOutput> analyzer_output;
+    GOOGLESQL_RETURN_IF_ERROR(AnalyzeStatement(sql, analyzer_options, &catalog_,
+                                     &type_factory_, &analyzer_output));
+    GOOGLESQL_RET_CHECK(analyzer_output->resolved_statement()->Is<ResolvedQueryStmt>());
+
+    PreparedQuery query(
+        analyzer_output->resolved_statement()->GetAs<ResolvedQueryStmt>(),
+        EvaluatorOptions());
+    GOOGLESQL_RETURN_IF_ERROR(query.Prepare(analyzer_options, &catalog_));
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<EvaluatorTableIterator> iter,
+                     query.Execute());
+    std::vector<std::vector<Value>> rows;
+    while (iter->NextRow()) {
+      std::vector<Value> row;
+      for (int i = 0; i < iter->NumColumns(); ++i) {
+        row.push_back(iter->GetValue(i));
+      }
+      rows.push_back(std::move(row));
+    }
+    GOOGLESQL_RETURN_IF_ERROR(iter->Status());
+    return rows;
+  }
+
+  // Analyzes `sql` with only `rewrites` enabled, then prepares a
+  // PreparedExpression from the resulting ResolvedExpr, so the evaluator has no
+  // AnalyzerOutput.
+  absl::StatusOr<Value> ExecuteFromResolvedExpr(
+      absl::string_view sql, const AnalyzerOptions::ASTRewriteSet& rewrites) {
+    AnalyzerOptions analyzer_options(language_options_);
+    analyzer_options.set_enabled_rewrites(rewrites);
+    std::unique_ptr<const AnalyzerOutput> analyzer_output;
+    GOOGLESQL_RETURN_IF_ERROR(AnalyzeExpression(sql, analyzer_options, &catalog_,
+                                      &type_factory_, &analyzer_output));
+    GOOGLESQL_RET_CHECK(analyzer_output->resolved_expr() != nullptr);
+
+    PreparedExpression expr(analyzer_output->resolved_expr(),
+                            EvaluatorOptions());
+    GOOGLESQL_RETURN_IF_ERROR(expr.Prepare(analyzer_options, &catalog_));
+    return expr.ExecuteAfterPrepare();
+  }
+
+ private:
+  absl::Status InitMeasureTable() {
+    GOOGLESQL_RETURN_IF_ERROR(table_.SetRowIdentityColumns({0}));
+    const std::vector<MeasureColumnDef> measures = {
+        {.name = "sum_value", .expression = "SUM(value)"}};
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        measure_outputs_,
+        AddMeasureColumnsToTable(table_, measures, type_factory_, catalog_,
+                                 AnalyzerOptions(language_options_)));
+
+    const std::vector<std::vector<Value>> base_rows = {
+        {Int64(1), Int64(10)}, {Int64(2), Int64(20)}, {Int64(3), Int64(30)}};
+    GOOGLESQL_ASSIGN_OR_RETURN(std::vector<std::vector<Value>> rows,
+                     UpdateTableRowsWithMeasureValues(
+                         base_rows, &table_, measures,
+                         /*table_level_row_identity_columns=*/{0},
+                         &type_factory_, language_options_));
+    table_.SetContents(rows);
+    catalog_.AddTable(table_.Name(), &table_);
+    return absl::OkStatus();
+  }
+
+  TypeFactory type_factory_;
+  LanguageOptions language_options_;
+  SimpleCatalog catalog_;
+  SimpleTable table_;
+  // Owns the resolved measure expressions referenced by `table_`'s columns.
+  std::vector<std::unique_ptr<const AnalyzerOutput>> measure_outputs_;
+};
+
+// Tests that AGG over a measure is evaluated directly with all rewrites
+// disabled. The CROSS JOIN duplicates each row; grain locking keeps the sum at
+// 60.
+TEST_F(MeasureFromResolvedAstTest, AggWithoutRewrites) {
+  EXPECT_THAT(
+      ExecuteFromResolvedStmt(
+          "SELECT AGG(sum_value) FROM MeasureTable CROSS JOIN UNNEST([1, 2])",
+          /*rewrites=*/{}),
+      IsOkAndHolds(ElementsAre(ElementsAre(Int64(60)))));
+}
+
+// Tests that PreparedExpression prepared from a ResolvedExpr evaluates AGG over
+// a measure directly with all rewrites disabled.
+TEST_F(MeasureFromResolvedAstTest, PreparedExpressionAggWithoutRewrites) {
+  EXPECT_THAT(
+      ExecuteFromResolvedExpr("(SELECT AGG(sum_value) "
+                              " FROM MeasureTable CROSS JOIN UNNEST([1, 2]))",
+                              /*rewrites=*/{}),
+      IsOkAndHolds(Int64(60)));
 }
 
 TEST(PreparedQuery, PrepareExecuteMissingPositionalQueryParameter) {

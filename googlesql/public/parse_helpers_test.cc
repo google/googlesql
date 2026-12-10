@@ -388,6 +388,13 @@ std::vector<StatementPropertiesTestCase> GetStatementPropertiesTestCases() {
           {},
       },
       {
+          "SELECT * FROM GRAPH_TABLE (Fin, MATCH (a) RETURN a.id)",
+          RESOLVED_QUERY_STMT,
+          StatementProperties::SELECT,
+          false,
+          {},
+      },
+      {
           "CREATE TABLE T AS SELECT 1",
           RESOLVED_CREATE_TABLE_AS_SELECT_STMT,
           StatementProperties::DDL,
@@ -511,6 +518,8 @@ TEST(GetNextStatementPropertiesTest, BasicStatements) {
     EXPECT_EQ(test_case.is_create_temp_object,
               statement_properties.is_create_temporary_object)
         << test_case.sql;
+    EXPECT_FALSE(statement_properties.is_top_level_graph_statement)
+        << test_case.sql;
 
     // Create an ordered map for comparison.
     absl::btree_map<std::string, std::string> statement_properties_hint_map(
@@ -555,6 +564,7 @@ TEST(GetNextStatementKindTest, DefineMacroStmt) {
 struct GraphDmlTestCase {
   std::string sql;
   StatementProperties::StatementCategory expected_category;
+  ResolvedNodeKind expected_node_kind;
 };
 
 class GraphDmlStatementPropertiesTest : public TestWithParam<GraphDmlTestCase> {
@@ -570,39 +580,95 @@ TEST_P(GraphDmlStatementPropertiesTest, CheckCategory) {
             statement_properties.statement_category);
 }
 
+TEST_P(GraphDmlStatementPropertiesTest, CheckNodeKind) {
+  LanguageOptions language_options;
+  ParseResumeLocation parse_resume_location =
+      ParseResumeLocation::FromString(GetParam().sql);
+  StatementProperties statement_properties;
+  GOOGLESQL_ASSERT_OK(GetNextStatementProperties(parse_resume_location, language_options,
+                                       &statement_properties));
+  EXPECT_EQ(ResolvedNodeKind_Name(GetParam().expected_node_kind),
+            ResolvedNodeKind_Name(statement_properties.node_kind))
+      << GetParam().sql;
+  // Prefix-only GetNextStatementKind still returns RESOLVED_QUERY_STMT.
+  EXPECT_EQ(ResolvedNodeKind_Name(RESOLVED_QUERY_STMT),
+            ResolvedNodeKind_Name(
+                GetNextStatementKind(parse_resume_location, language_options)))
+      << GetParam().sql;
+}
+
+TEST_P(GraphDmlStatementPropertiesTest, CheckIsTopLevelGraphStatement) {
+  LanguageOptions language_options;
+  StatementProperties statement_properties;
+  GOOGLESQL_ASSERT_OK(GetNextStatementProperties(
+      ParseResumeLocation::FromString(GetParam().sql), language_options,
+      &statement_properties));
+  EXPECT_TRUE(statement_properties.is_top_level_graph_statement)
+      << GetParam().sql;
+}
+
 INSTANTIATE_TEST_SUITE_P(
     GraphDmlTests, GraphDmlStatementPropertiesTest,
-    Values(
-        GraphDmlTestCase{"GRAPH Fin MATCH (a) INSERT (a)-[:Edge]->(:Node)",
-                         StatementProperties::DML},
-        GraphDmlTestCase{
-            "GRAPH Fin MATCH (a) INSERT (a)-[:Edge]->(:Node) RETURN a.id",
-            StatementProperties::DML},
-        GraphDmlTestCase{"GRAPH Fin MATCH (a) SET a.prop = 1",
-                         StatementProperties::DML},
-        GraphDmlTestCase{"GRAPH Fin MATCH (a) REMOVE a.prop",
-                         StatementProperties::DML},
-        GraphDmlTestCase{"GRAPH Fin MATCH (a) DELETE a",
-                         StatementProperties::DML},
-        GraphDmlTestCase{"GRAPH Fin MATCH (a) NODETACH DELETE a",
-                         StatementProperties::DML},
-        GraphDmlTestCase{"GRAPH Fin MATCH (a) DETACH DELETE a",
-                         StatementProperties::DML},
-        GraphDmlTestCase{"GRAPH Fin MATCH (a) RETURN a",
-                         StatementProperties::SELECT},
-        // GQL with syntax errors are classified as SELECT, regardless of
-        // whether they have an INSERT, SET, REMOVE, or DELETE operator or not.
-        GraphDmlTestCase{
-            "GRAPH Fin INSERT (a:Node)-[:Edge]->(b:Node) MATCH (a) RETURN a",
-            StatementProperties::SELECT},
-        GraphDmlTestCase{"GRAPH Fin MATCH (a) RETURN a |> WHERE true",
-                         StatementProperties::SELECT},
-        GraphDmlTestCase{"GRAPH Fin MATCH (a) SET age = 30",
-                         StatementProperties::SELECT},
-        GraphDmlTestCase{"GRAPH Fin MATCH (a) REMOVE 1",
-                         StatementProperties::SELECT},
-        GraphDmlTestCase{"GRAPH Fin MATCH (a) DELETE 1",
-                         StatementProperties::SELECT}));
+    Values(GraphDmlTestCase{"GRAPH Fin MATCH (a) INSERT (a)-[:Edge]->(:Node)",
+                            StatementProperties::DML,
+                            RESOLVED_GENERALIZED_QUERY_STMT},
+           GraphDmlTestCase{
+               "@{a = 1} GRAPH Fin MATCH (a) INSERT (a)-[:Edge]->(:Node)",
+               StatementProperties::DML, RESOLVED_GENERALIZED_QUERY_STMT},
+           GraphDmlTestCase{
+               "GRAPH Fin MATCH (a) INSERT (a)-[:Edge]->(:Node) RETURN a.id",
+               StatementProperties::DML, RESOLVED_GENERALIZED_QUERY_STMT},
+           GraphDmlTestCase{"GRAPH Fin MATCH (a) SET a.prop = 1",
+                            StatementProperties::DML,
+                            RESOLVED_GENERALIZED_QUERY_STMT},
+           GraphDmlTestCase{"GRAPH Fin MATCH (a) REMOVE a.prop",
+                            StatementProperties::DML,
+                            RESOLVED_GENERALIZED_QUERY_STMT},
+           GraphDmlTestCase{"GRAPH Fin MATCH (a) DELETE a",
+                            StatementProperties::DML,
+                            RESOLVED_GENERALIZED_QUERY_STMT},
+           GraphDmlTestCase{"GRAPH Fin MATCH (a) DELETE a; SELECT 1",
+                            StatementProperties::DML,
+                            RESOLVED_GENERALIZED_QUERY_STMT},
+           GraphDmlTestCase{"GRAPH Fin MATCH (a) NODETACH DELETE a",
+                            StatementProperties::DML,
+                            RESOLVED_GENERALIZED_QUERY_STMT},
+           GraphDmlTestCase{"GRAPH Fin MATCH (a) DETACH DELETE a",
+                            StatementProperties::DML,
+                            RESOLVED_GENERALIZED_QUERY_STMT},
+           GraphDmlTestCase{"GRAPH Fin MATCH (a) RETURN a",
+                            StatementProperties::SELECT, RESOLVED_QUERY_STMT},
+           GraphDmlTestCase{
+               "GRAPH Fin MATCH (a) RETURN a; GRAPH Fin MATCH (a) DELETE a",
+               StatementProperties::SELECT, RESOLVED_QUERY_STMT},
+           // GQL with syntax errors are classified as SELECT /
+           // RESOLVED_QUERY_STMT, regardless of whether they have an INSERT,
+           // SET, REMOVE, or DELETE operator or not.
+           GraphDmlTestCase{
+               "GRAPH Fin INSERT (a:Node)-[:Edge]->(b:Node) MATCH (a) RETURN a",
+               StatementProperties::SELECT, RESOLVED_QUERY_STMT},
+           GraphDmlTestCase{"GRAPH Fin MATCH (a) RETURN a |> WHERE true",
+                            StatementProperties::SELECT, RESOLVED_QUERY_STMT},
+           GraphDmlTestCase{"GRAPH Fin MATCH (a) SET age = 30",
+                            StatementProperties::SELECT, RESOLVED_QUERY_STMT},
+           GraphDmlTestCase{"GRAPH Fin MATCH (a) REMOVE 1",
+                            StatementProperties::SELECT, RESOLVED_QUERY_STMT},
+           GraphDmlTestCase{"GRAPH Fin MATCH (a) DELETE 1",
+                            StatementProperties::SELECT, RESOLVED_QUERY_STMT}));
+
+TEST(GetNextStatementPropertiesTest, ResetsIsTopLevelGraphStatement) {
+  LanguageOptions language_options;
+  StatementProperties statement_properties;
+  GOOGLESQL_ASSERT_OK(GetNextStatementProperties(
+      ParseResumeLocation::FromString("GRAPH Fin MATCH (a) RETURN a"),
+      language_options, &statement_properties));
+  EXPECT_TRUE(statement_properties.is_top_level_graph_statement);
+
+  GOOGLESQL_ASSERT_OK(
+      GetNextStatementProperties(ParseResumeLocation::FromString("SELECT 1"),
+                                 language_options, &statement_properties));
+  EXPECT_FALSE(statement_properties.is_top_level_graph_statement);
+}
 
 struct GetTopLevelTableNameFromDDLStatementTestCase {
   // The SQL string to test

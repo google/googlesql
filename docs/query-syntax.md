@@ -7252,8 +7252,8 @@ SELECT Coordinate FROM Grid AS Coordinate;
 
 ## Table function calls
 
-To call a TVF, use the function call in place of the table name in a `FROM`
-clause.
+To call a [table-valued function (TVF)][tvf-concepts],
+use the function call in place of the table name in a `FROM` clause.
 
 There are two ways to pass a table as an argument to a TVF. You can use a
 subquery for the table argument, or you can use the name of a table, preceded by
@@ -7301,6 +7301,133 @@ FROM
 
 Note: For definitions for `CustomerRangeWithCustomerType` and
 `CustomerCreationTimeRange`, see [Specify TVF arguments][tvf-arguments].
+
+### Passthrough TVFs 
+<a id="passthrough_tvfs"></a>
+
+When you call a TVF, the result is usually a new table. You can reference only
+the columns of the output table, and you can't use the
+[table aliases][range-variables] of the input table after the call.
+
+A passthrough TVF is a TVF that preserves the columns and table aliases of its
+input table, similar to pipe operators such as `EXTEND` and `DROP`.
+
+The examples in this section use a table named `Bids` with the columns
+`bid_time`, `item`, and `price`. In the following example, `my_tvf` is a TVF
+that isn't a passthrough TVF, and `TUMBLE` is a passthrough TVF:
+
+```googlesql
+-- my_tvf isn't a passthrough TVF, so table alias Bids isn't available.
+SELECT Bids.item  -- Error
+FROM my_tvf(TABLE Bids);
+
+-- TUMBLE is a passthrough TVF, so table alias Bids is still available.
+SELECT Bids.item, window_start  -- Valid
+FROM TUMBLE(TABLE Bids, 'bid_time', INTERVAL 10 MINUTE);
+```
+
+Passthrough TVFs are built in or provided by the
+query engine. You can't create a
+passthrough TVF with the `CREATE TABLE FUNCTION` statement.
+
+#### Built-in passthrough TVFs 
+<a id="passthrough_tvf_list"></a>
+
+The following built-in functions are passthrough TVFs:
+
+<!-- mdlint off(WHITESPACE_LINE_LENGTH) -->
+
++   [`TUMBLE`][passthrough-tumble]:
+    Assigns each row of a table to a fixed-size, non-overlapping time window.
+    Adds the `WINDOW_START` and `WINDOW_END` columns.
++   [`HOP`][passthrough-hop]:
+    Assigns each row of a table to one or more fixed-size time windows, which
+    can overlap. Adds the `WINDOW_START` and `WINDOW_END` columns.
+
+<!-- mdlint on -->
+
+Before they add columns, these functions remove existing columns named
+`window_start` and `window_end`.
+
+#### Columns and table aliases after a passthrough TVF call 
+<a id="passthrough_tvf_names"></a>
+
+A passthrough TVF call changes the columns and table aliases of its input table
+in the following order:
+
+1.  It removes the columns that the function
+    specifies, like the
+    [`DROP` pipe operator][passthrough-drop-pipe-operator]. Unlike `DROP`,
+    removing a column that doesn't exist isn't an error.
+1.  It adds the function's columns after the columns of the input
+    table, like the
+    [`EXTEND` pipe operator][passthrough-extend-pipe-operator].
+
+All other columns, table aliases, and
+[pseudocolumns][passthrough-pseudocolumns]
+of the input table stay available after the call. Table aliases still refer to
+the original row values and don't include the added columns.
+
+If you pass the input table with the `TABLE` keyword, such as `TABLE Bids`, the
+table name is a table alias after the call, as if you wrote `FROM Bids`. If the
+table name is a path, such as `my_dataset.Bids`, the table alias is the last
+name in the path. If you pass a subquery, table aliases inside the subquery
+aren't available after the call.
+
+```googlesql
+SELECT
+  item,               -- Valid: columns of the input table are preserved
+  Bids.item,          -- Valid: table alias Bids is preserved
+  window_start,       -- Valid: TUMBLE adds this column
+  Bids.window_start   -- Error: added columns aren't part of Bids
+FROM TUMBLE(TABLE Bids, 'bid_time', INTERVAL 10 MINUTE);
+```
+
+##### Columns that a passthrough TVF removes 
+<a id="passthrough_tvf_removed_columns"></a>
+
+A passthrough TVF removes columns by name, and names are case-insensitive. When
+it removes a name, it also removes the table aliases
+and pseudocolumns with that name, and hides
+value table fields with that name. Table aliases that aren't removed
+still include the removed columns.
+
+For example, suppose `Bids` also has a column named `window_start`. `TUMBLE`
+removes it, so `window_start` refers to the column that `TUMBLE` adds. You can
+still access the original column through the table alias:
+
+```googlesql
+SELECT
+  window_start,       -- The column that TUMBLE adds
+  Bids.window_start   -- The original column
+FROM TUMBLE(TABLE Bids, 'bid_time', INTERVAL 10 MINUTE);
+```
+
+##### Passthrough TVFs and value tables 
+<a id="passthrough_tvf_value_tables"></a>
+
+If the input table is a [value table][value-tables] and the function adds
+columns, the output table is a regular table, like the output of the `EXTEND` pipe operator.
+The first column contains the row of the value table, and you can still refer
+to the fields of the row without a table alias.
+
+```googlesql
+-- BidStructs is a value table of STRUCT<bid_time TIMESTAMP, item STRING, price INT64>.
+SELECT item, BidStructs.price, window_start  -- Valid
+FROM TUMBLE(TABLE BidStructs, 'bid_time', INTERVAL 10 MINUTE);
+```
+
+#### Add a table alias to a passthrough TVF call 
+<a id="passthrough_tvf_alias"></a>
+
+If you add a table alias to a passthrough TVF call, the alias refers to the
+output of the call, including the columns that the function adds. The table
+aliases of the input table are no longer available.
+
+```googlesql
+SELECT w.item, w.window_start  -- Valid. Table alias Bids is no longer available.
+FROM TUMBLE(TABLE Bids, 'bid_time', INTERVAL 10 MINUTE) AS w;
+```
 
 ## Appendix A: examples with sample data 
 <a id="appendix_a_examples_with_sample_data"></a>
@@ -7703,6 +7830,16 @@ Results:
 [tvf-concepts]: https://github.com/google/googlesql/blob/master/docs/table-functions.md#tvfs
 
 [tvf-arguments]: https://github.com/google/googlesql/blob/master/docs/table-functions.md#tvf_arguments
+
+[passthrough-extend-pipe-operator]: https://github.com/google/googlesql/blob/master/docs/pipe-syntax.md#extend_pipe_operator
+
+[passthrough-drop-pipe-operator]: https://github.com/google/googlesql/blob/master/docs/pipe-syntax.md#drop_pipe_operator
+
+[passthrough-pseudocolumns]: https://github.com/google/googlesql/blob/master/docs/data-model.md#pseudo_columns
+
+[passthrough-tumble]: https://github.com/google/googlesql/blob/master/docs/time-series-functions.md#tumble
+
+[passthrough-hop]: https://github.com/google/googlesql/blob/master/docs/time-series-functions.md#hop
 
 [dp-concepts]: https://github.com/google/googlesql/blob/master/docs/differential-privacy.md
 

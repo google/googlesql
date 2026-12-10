@@ -16,15 +16,124 @@
 
 #include "googlesql/common/determinism.h"
 
+#include <utility>
+#include <vector>
+
 #include "googlesql/common/internal_value.h"
+#include "googlesql/public/type.pb.h"
 #include "googlesql/public/types/array_type.h"
 #include "googlesql/public/types/map_type.h"
 #include "googlesql/public/types/proto_type.h"
 #include "googlesql/public/types/struct_type.h"
 #include "googlesql/public/types/type.h"
 #include "googlesql/public/value.h"
+#include "googlesql/public/variant_value.h"
+#include "absl/status/statusor.h"
 
 namespace googlesql {
+
+namespace {
+
+bool ContainsVariantType(const Type* type) {
+  if (type->IsVariant()) {
+    return true;
+  }
+  for (const Type* component_type : type->ComponentTypes()) {
+    if (ContainsVariantType(component_type)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Requires ContainsVariantType(root.type()) to be true.
+bool HasFloatingPointInVariantValue(const Value& root) {
+  std::vector<Value> worklist;
+  worklist.push_back(root);
+  while (!worklist.empty()) {
+    Value val = std::move(worklist.back());
+    worklist.pop_back();
+    if (val.is_null()) {
+      continue;
+    }
+    switch (val.type_kind()) {
+      case TYPE_VARIANT: {
+        absl::StatusOr<VariantValueView> view = val.variant_value();
+        if (!view.ok() || view->is_null()) {
+          continue;
+        }
+        const Type* unprojected_type = view->GetUnprojectedType();
+        if (unprojected_type == nullptr || unprojected_type->IsJson()) {
+          continue;
+        }
+        if (HasFloatingPoint(unprojected_type)) {
+          return true;
+        }
+        if (!ContainsVariantType(unprojected_type)) {
+          continue;
+        }
+        absl::StatusOr<Value> inner = view->GetUnprojectedValue();
+        if (inner.ok()) {
+          worklist.push_back(std::move(*inner));
+        }
+        break;
+      }
+      case TYPE_ARRAY: {
+        for (int i = 0; i < val.num_elements(); ++i) {
+          worklist.push_back(val.element(i));
+        }
+        break;
+      }
+      case TYPE_STRUCT: {
+        for (const Value& field : val.fields()) {
+          if (ContainsVariantType(field.type())) {
+            worklist.push_back(field);
+          }
+        }
+        break;
+      }
+      case TYPE_MAP: {
+        const MapType* map_type = val.type()->AsMap();
+        const bool key_has_variant = ContainsVariantType(map_type->key_type());
+        const bool value_has_variant =
+            ContainsVariantType(map_type->value_type());
+        if (!key_has_variant && !value_has_variant) {
+          continue;
+        }
+        for (const auto& [key, value] : val.map_entries()) {
+          if (key_has_variant) {
+            worklist.push_back(key);
+          }
+          if (value_has_variant) {
+            worklist.push_back(value);
+          }
+        }
+        break;
+      }
+      case TYPE_GRAPH_ELEMENT: {
+        for (const Value& prop : val.property_values()) {
+          if (prop.is_valid() && ContainsVariantType(prop.type())) {
+            worklist.push_back(prop);
+          }
+        }
+        break;
+      }
+      case TYPE_GRAPH_PATH: {
+        for (const Value& element : val.graph_elements()) {
+          if (ContainsVariantType(element.type())) {
+            worklist.push_back(element);
+          }
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return false;
+}
+
+}  // namespace
 
 class ProtoTypeHasFloatingPointChecker {
  public:
@@ -43,6 +152,19 @@ bool HasFloatingPoint(const Type* type) {
     }
   }
   return type->IsFloatingPoint() || type->IsGeography();
+}
+
+bool HasFloatingPoint(const Value& value) {
+  if (!value.is_valid()) {
+    return false;
+  }
+  if (HasFloatingPoint(value.type())) {
+    return true;
+  }
+  if (!ContainsVariantType(value.type())) {
+    return false;
+  }
+  return HasFloatingPointInVariantValue(value);
 }
 
 bool CastHasPotentialNondeterminism(const Type* input_type,

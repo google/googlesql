@@ -166,15 +166,6 @@ class FunctionResolver {
       const FunctionSignature& concrete_signature,
       std::shared_ptr<ResolvedFunctionCallInfo>* function_call_info_out);
 
-  // Checks that a resolved lambda argument (an inline lambda or a function
-  // reference such as `FUNCTION p`) matches the concrete lambda signature of
-  // `concrete_argument`: argument count, argument types, and result type.
-  // Errors are reported at `arg_location`.
-  absl::Status CheckLambdaArgumentMatchesSignature(
-      const ResolvedFunctionArgument& argument,
-      const FunctionArgumentType& concrete_argument,
-      const ASTNode* arg_location) const;
-
   // Checks the closure-capture rule for an inline lambda passed to an
   // aggregate function `function` for a lambda parameter marked
   // NOT AGGREGATE. The lambda must be group-invariant, so it may not capture

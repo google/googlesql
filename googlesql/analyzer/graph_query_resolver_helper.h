@@ -65,9 +65,11 @@ struct GraphTableNamedVariables {
 struct GqlQueryContext {
   // True if this is the first statement in a top-level graph query.
   bool is_first_statement_in_graph_query = false;
-  // True if this query is nested inside a GRAPH_TABLE subquery or a GQL
-  // subquery (for example, CALL {...} or EXISTS {...}).
-  bool is_nested = false;
+  // True only for a standalone top-level graph statement. False for a
+  // GRAPH_TABLE TVF, a GQL subquery (for example, CALL {...} or EXISTS {...}),
+  // or a graph query embedded in a read-only statement (such as DDL `AS`
+  // queries, `EXPORT DATA`, or SQL TVF bodies).
+  bool is_standalone_statement = false;
   // True if this query appears inside a GQL set operation.
   bool is_set_op = false;
 };

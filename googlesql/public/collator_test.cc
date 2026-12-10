@@ -16,6 +16,7 @@
 
 #include "googlesql/public/collator.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -286,6 +287,209 @@ TEST_F(CollatorTest, LegacyUnicodeModes) {
        kNotBinary, kHasIcu, kCollatedCompare, kSortKeyOk);
 
   // clang-format on
+}
+
+TEST(CollatorInvalidUtf8Test, UnicodeCiReplacesIllFormedSequencesWithFffd) {
+  const std::vector<CollatorLegacyUnicodeMode> modes = {
+      CollatorLegacyUnicodeMode::kLegacyIcuOnly,
+  };
+  for (CollatorLegacyUnicodeMode mode : modes) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const GoogleSqlCollator> collator,
+                         MakeSqlCollator("unicode:ci", mode));
+    auto compare = [&](absl::string_view lhs, absl::string_view rhs) {
+      absl::Status status;
+      const int64_t cmp = collator->CompareUtf8(lhs, rhs, &status);
+      GOOGLESQL_EXPECT_OK(status) << "mode=" << static_cast<int>(mode);
+      return cmp;
+    };
+
+    // Short/truncated ill-formed UTF-8 sequences must not compare equal to the
+    // valid prefix before them.
+    EXPECT_EQ(compare("", "\xff"), -1);
+    EXPECT_EQ(compare("\xff", ""), 1);
+    EXPECT_EQ(compare("a", "a\xff"), -1);
+    EXPECT_EQ(compare("a\xff", "a"), 1);
+    EXPECT_EQ(compare("a", "a\xc3"), -1);
+    EXPECT_EQ(compare("a", "a\xe0\xac"), -1);
+    EXPECT_EQ(compare("a", "a\xf0\x90\x80"), -1);
+    EXPECT_EQ(compare("\xf0\x90\x80",
+                      "\xf0\x90\x80"
+                      "a"),
+              -1);
+
+    // Sequences with remaining length >= lead-byte length must not crash or
+    // read out of bounds, and trailing valid characters compare
+    // case-insensitively.
+    EXPECT_EQ(compare("\xff"
+                      "bcd",
+                      "\xff"
+                      "bce"),
+              -1);
+    EXPECT_EQ(compare("\xff"
+                      "bce",
+                      "\xff"
+                      "bcd"),
+              1);
+    EXPECT_EQ(compare("\xff"
+                      "BCD",
+                      "\xff"
+                      "bcd"),
+              0);
+    EXPECT_EQ(compare("\xc3"
+                      "a",
+                      "\xc3"
+                      "b"),
+              -1);
+    EXPECT_EQ(compare("\xc3"
+                      "A",
+                      "\xc3"
+                      "a"),
+              0);
+
+    // Maximal-subpart U+FFFD replacement semantics match ICU compareUTF8.
+    EXPECT_EQ(compare("\xff", "\uFFFD"), 0);
+    EXPECT_EQ(compare("\xff", "\xfe"), 0);
+    EXPECT_EQ(compare("a\xff", "a\uFFFD"), 0);
+    EXPECT_EQ(compare("a\xc3", "a\uFFFD"), 0);
+    EXPECT_EQ(compare("\xf0\x90\x80", "\uFFFD"), 0);
+    EXPECT_EQ(compare("\xf0\x90\x80"
+                      "z",
+                      "\uFFFD"
+                      "z"),
+              0);
+    EXPECT_EQ(compare("\xed\xa0\x80", "\uFFFD\uFFFD\uFFFD"), 0);
+    EXPECT_EQ(compare("\xc0\xaf", "\uFFFD\uFFFD"), 0);
+    EXPECT_EQ(compare("\xf4\x90\x80\x80", "\uFFFD\uFFFD\uFFFD\uFFFD"), 0);
+
+    // Embedded NUL bytes combined with ill-formed UTF-8.
+    EXPECT_EQ(
+        compare(absl::string_view("a\0", 2), absl::string_view("a\0\xff", 3)),
+        -1);
+    EXPECT_EQ(compare(absl::string_view("a\0\xff", 3),
+                      absl::string_view("a\0\uFFFD", 5)),
+              0);
+
+    // ASCII ordering relative to replaced sequences.
+    EXPECT_EQ(compare("a", "b"), -1);
+    EXPECT_EQ(compare("b", "\xff"), -1);
+    EXPECT_EQ(compare("a", "\xff"), -1);
+
+    // Identical slices (valid and ill-formed) compare equal.
+    const std::string invalid_slice =
+        "\xff"
+        "abc";
+    EXPECT_EQ(compare(invalid_slice, invalid_slice), 0);
+    const std::string ascii_slice = "AbCd";
+    EXPECT_EQ(compare(ascii_slice, ascii_slice), 0);
+
+    // Non-ASCII characters that fold to ASCII (U+212A Kelvin sign 'K' -> 'k'
+    // in all modes; U+0130 'İ' -> 'i' in legacy UTF8CompareIgnoreCase, while
+    // ICU secondary strength treats 'İ' as 'i' + combining dot above > 'i')
+    // must not be bypassed by the ASCII fast path.
+    EXPECT_EQ(compare("\u212A", "k"), 0);
+    EXPECT_EQ(compare("k", "\u212A"), 0);
+    EXPECT_EQ(compare("\u212A"
+                      "a",
+                      "KA"),
+              0);
+    if (mode == CollatorLegacyUnicodeMode::kLegacyIcuOnly) {
+      EXPECT_EQ(compare("\u0130", "i"), 1);
+      EXPECT_EQ(compare("i", "\u0130"), -1);
+      EXPECT_EQ(compare("\u0130"
+                        "A",
+                        "ia"),
+                1);
+    } else {
+      EXPECT_EQ(compare("\u0130", "i"), 0);
+      EXPECT_EQ(compare("i", "\u0130"), 0);
+      EXPECT_EQ(compare("\u0130"
+                        "A",
+                        "ia"),
+                0);
+    }
+
+    // Early mismatch before an ill-formed suffix stops at the differing ASCII
+    // prefix without error or mis-ordering.
+    EXPECT_EQ(compare("a\xff"
+                      "bcd",
+                      "B\xff"
+                      "abc"),
+              -1);
+    EXPECT_EQ(compare("B\xff"
+                      "abc",
+                      "a\xff"
+                      "bcd"),
+              1);
+  }
+}
+
+TEST(CollatorInvalidUtf8Test, UnicodeCiPreservesStrictWeakOrdering) {
+  const std::vector<CollatorLegacyUnicodeMode> modes = {
+      CollatorLegacyUnicodeMode::kLegacyIcuOnly,
+  };
+  const std::vector<absl::string_view> inputs = {
+      "",
+      "a",
+      "A",
+      "b",
+      "B",
+      "i",
+      "I",
+      "\u0130",
+      "k",
+      "K",
+      "\u212A",
+      "z",
+      "ä",
+      "Ä",
+      "a\xc3",
+      "a\xff",
+      "a\uFFFD",
+      "\x80",
+      "\xc0\xaf",
+      "\xed\xa0\x80",
+      "\xf0\x90\x80",
+      "\xf4\x90\x80\x80",
+      "\xfe",
+      "\xff",
+      "\uFFFD",
+      "\xff"
+      "bcd",
+      "\xff"
+      "BCD",
+      "\xff"
+      "bce",
+  };
+
+  for (CollatorLegacyUnicodeMode mode : modes) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const GoogleSqlCollator> collator,
+                         MakeSqlCollator("unicode:ci", mode));
+    const size_t n = inputs.size();
+    std::vector<std::vector<int64_t>> matrix(n, std::vector<int64_t>(n));
+    for (size_t i = 0; i < n; ++i) {
+      for (size_t j = 0; j < n; ++j) {
+        absl::Status status;
+        matrix[i][j] = collator->CompareUtf8(inputs[i], inputs[j], &status);
+        GOOGLESQL_ASSERT_OK(status);
+        EXPECT_TRUE(matrix[i][j] == -1 || matrix[i][j] == 0 ||
+                    matrix[i][j] == 1);
+      }
+    }
+    for (size_t i = 0; i < n; ++i) {
+      EXPECT_EQ(matrix[i][i], 0);
+      for (size_t j = 0; j < n; ++j) {
+        EXPECT_EQ(matrix[i][j], -matrix[j][i]);
+        for (size_t k = 0; k < n; ++k) {
+          if (matrix[i][j] < 0 && matrix[j][k] < 0) {
+            EXPECT_LT(matrix[i][k], 0);
+          }
+          if (matrix[i][j] == 0 && matrix[j][k] == 0) {
+            EXPECT_EQ(matrix[i][k], 0);
+          }
+        }
+      }
+    }
+  }
 }
 
 }  // namespace googlesql

@@ -41,7 +41,10 @@ namespace googlesql {
 namespace functions {
 
 using ::testing::_;
+using ::testing::ElementsAre;
+using ::testing::ElementsAreArray;
 using testing::HasSubstr;
+using ::testing::IsEmpty;
 using absl_testing::StatusIs;
 
 namespace {
@@ -1877,6 +1880,255 @@ TEST(SubstringSearchExpectedValuesTest, SearcherIsReusable) {
   GOOGLESQL_ASSERT_OK(
       SplitSubstrWithSearcher(short_haystack, searcher, 2, &split_substr));
   EXPECT_EQ(split_substr, "y");
+}
+
+TEST(SplitMaxElementsTest, ExactBoundaryAndExceeded) {
+  auto expect_ok_and_fail = [](absl::string_view input,
+                               absl::string_view delimiter,
+                               const std::vector<std::string>& expected_utf8,
+                               const std::vector<std::string>& expected_bytes) {
+    SCOPED_TRACE(
+        absl::Substitute("input='$0' delimiter='$1'", input, delimiter));
+    const int64_t exact_utf8 = static_cast<int64_t>(expected_utf8.size());
+    const int64_t exact_bytes = static_cast<int64_t>(expected_bytes.size());
+
+    // Exact boundary succeeds and exact - 1 fails with RESOURCE_EXHAUSTED for
+    // string/string_view and direct/WithSearcher overloads.
+    auto check_split = [](auto split_fn, auto& out, int64_t exact,
+                          const std::vector<std::string>& expected) {
+      absl::Status error;
+      out = {"stale"};
+      EXPECT_TRUE(split_fn(exact, &out, &error));
+      GOOGLESQL_EXPECT_OK(error);
+      EXPECT_THAT(out, ElementsAreArray(expected));
+
+      error = absl::OkStatus();
+      out = {"stale"};
+      EXPECT_FALSE(split_fn(exact - 1, &out, &error));
+      EXPECT_THAT(error, StatusIs(absl::StatusCode::kResourceExhausted,
+                                  HasSubstr("exceeds the maximum allowed")));
+      EXPECT_THAT(out, IsEmpty());
+    };
+
+    const SubstringSearcher searcher(delimiter);
+    std::vector<std::string> str_out;
+    std::vector<absl::string_view> view_out;
+    auto check_utf8 = [&](auto& out) {
+      check_split(
+          [&](int64_t max_elements, auto* dst, absl::Status* err) {
+            return SplitUtf8(input, delimiter, max_elements, dst, err);
+          },
+          out, exact_utf8, expected_utf8);
+      check_split(
+          [&](int64_t max_elements, auto* dst, absl::Status* err) {
+            return SplitUtf8WithSearcher(input, searcher, max_elements, dst,
+                                         err);
+          },
+          out, exact_utf8, expected_utf8);
+    };
+    auto check_bytes = [&](auto& out) {
+      check_split(
+          [&](int64_t max_elements, auto* dst, absl::Status* err) {
+            return SplitBytes(input, delimiter, max_elements, dst, err);
+          },
+          out, exact_bytes, expected_bytes);
+      check_split(
+          [&](int64_t max_elements, auto* dst, absl::Status* err) {
+            return SplitBytesWithSearcher(input, searcher, max_elements, dst,
+                                          err);
+          },
+          out, exact_bytes, expected_bytes);
+    };
+    check_utf8(str_out);
+    check_utf8(view_out);
+    check_bytes(str_out);
+    check_bytes(view_out);
+  };
+
+  expect_ok_and_fail("", ",", {""}, {""});
+  expect_ok_and_fail(absl::string_view(), ",", {""}, {""});
+  expect_ok_and_fail("", "", {""}, {""});
+  expect_ok_and_fail("a", ",", {"a"}, {"a"});
+  expect_ok_and_fail("a,b,c", ",", {"a", "b", "c"}, {"a", "b", "c"});
+  expect_ok_and_fail("a,", ",", {"a", ""}, {"a", ""});
+  expect_ok_and_fail(",,,", ",", {"", "", "", ""}, {"", "", "", ""});
+  expect_ok_and_fail("abcd", "", {"a", "b", "c", "d"}, {"a", "b", "c", "d"});
+  expect_ok_and_fail(absl::StrCat(kTwoByteChar, "x"), "",
+                     {std::string(kTwoByteChar), "x"}, {"\xC3", "\xA9", "x"});
+  // 4-byte UTF-8 characters (str.size() % 4 == 0) exercise the exact min_chars
+  // boundary for empty delimiters.
+  expect_ok_and_fail("\xF0\x9F\x98\x80", "", {"\xF0\x9F\x98\x80"},
+                     {"\xF0", "\x9F", "\x98", "\x80"});
+  expect_ok_and_fail(
+      "\xF0\x9F\x98\x80\xF0\x9F\x98\x80", "",
+      {"\xF0\x9F\x98\x80", "\xF0\x9F\x98\x80"},
+      {"\xF0", "\x9F", "\x98", "\x80", "\xF0", "\x9F", "\x98", "\x80"});
+  expect_ok_and_fail(LongNeedleHaystack(), LongNeedle(),
+                     {Filler(), Filler(), "x"}, {Filler(), Filler(), "x"});
+}
+
+TEST(SplitMaxElementsTest, ErrorsAndCapacityHandling) {
+  std::vector<absl::string_view> views;
+  std::vector<std::string> strings;
+  absl::Status error;
+
+  // Negative max_elements returns INTERNAL error and clears out.
+  views = {"stale"};
+  EXPECT_FALSE(SplitUtf8("a,b", ",", -1, &views, &error));
+  EXPECT_THAT(error, StatusIs(absl::StatusCode::kInternal,
+                              HasSubstr("must be non-negative")));
+  EXPECT_THAT(views, IsEmpty());
+
+  strings = {"stale"};
+  error = absl::OkStatus();
+  EXPECT_FALSE(SplitBytes("a,b", ",", -1, &strings, &error));
+  EXPECT_THAT(error, StatusIs(absl::StatusCode::kInternal,
+                              HasSubstr("must be non-negative")));
+  EXPECT_THAT(strings, IsEmpty());
+
+  // Invalid UTF-8 delimiter still reports invalid delimiter even with limit 0
+  // and clears out.
+  views = {"stale"};
+  error = absl::OkStatus();
+  EXPECT_FALSE(SplitUtf8("abc", "\xA4", 0, &views, &error));
+  EXPECT_THAT(
+      error,
+      StatusIs(absl::StatusCode::kOutOfRange,
+               HasSubstr(
+                   "Delimiter in SPLIT function is not a valid UTF-8 string")));
+  EXPECT_THAT(views, IsEmpty());
+
+  // Invalid UTF-8 input with empty delimiter reports bad UTF-8 and clears out.
+  views = {"stale"};
+  error = absl::OkStatus();
+  EXPECT_FALSE(SplitUtf8("a\xFF", "", 10, &views, &error));
+  EXPECT_THAT(error, StatusIs(absl::StatusCode::kOutOfRange,
+                              HasSubstr("not valid UTF-8")));
+  EXPECT_THAT(views, IsEmpty());
+
+  // Large empty-delimiter input exceeding max_elements rejects before
+  // allocating any elements.
+  const std::string large_input(10000, 'a');
+  std::vector<absl::string_view> fresh_views;
+  error = absl::OkStatus();
+  EXPECT_FALSE(SplitUtf8(large_input, "", 100, &fresh_views, &error));
+  EXPECT_THAT(error, StatusIs(absl::StatusCode::kResourceExhausted,
+                              HasSubstr("exceeds the maximum allowed")));
+  EXPECT_THAT(fresh_views, IsEmpty());
+  EXPECT_EQ(fresh_views.capacity(), 0);
+
+  error = absl::OkStatus();
+  EXPECT_FALSE(SplitBytes(large_input, "", 100, &fresh_views, &error));
+  EXPECT_THAT(error, StatusIs(absl::StatusCode::kResourceExhausted,
+                              HasSubstr("exceeds the maximum allowed")));
+  EXPECT_THAT(fresh_views, IsEmpty());
+  EXPECT_EQ(fresh_views.capacity(), 0);
+
+  // Exceeding a limit above the retained capacity threshold releases capacity.
+  const std::string many_commas(6000, ',');
+  error = absl::OkStatus();
+  EXPECT_FALSE(SplitUtf8(many_commas, ",", 5000, &views, &error));
+  EXPECT_THAT(error, StatusIs(absl::StatusCode::kResourceExhausted,
+                              HasSubstr("exceeds the maximum allowed")));
+  EXPECT_THAT(views, IsEmpty());
+  EXPECT_EQ(views.capacity(), 0);
+
+  // An outlier successful split releases oversized capacity on the next call
+  // across both 5-argument and 4-argument SplitUtf8/SplitBytes variants.
+  auto expect_capacity_released = [&](auto large_split, auto small_split) {
+    std::vector<absl::string_view> buf;
+    absl::Status status;
+    EXPECT_TRUE(large_split(&buf, &status));
+    GOOGLESQL_EXPECT_OK(status);
+    EXPECT_EQ(buf.size(), 6001);
+    EXPECT_GT(buf.capacity(), 4096);
+
+    EXPECT_TRUE(small_split(&buf, &status));
+    GOOGLESQL_EXPECT_OK(status);
+    EXPECT_THAT(buf, ElementsAre("a", "b"));
+    EXPECT_LE(buf.capacity(), 4096);
+  };
+
+  expect_capacity_released(
+      [&](auto* out, absl::Status* err) {
+        return SplitUtf8(many_commas, ",", 7000, out, err);
+      },
+      [](auto* out, absl::Status* err) {
+        return SplitUtf8("a,b", ",", 10, out, err);
+      });
+  expect_capacity_released(
+      [&](auto* out, absl::Status* err) {
+        return SplitBytes(many_commas, ",", 7000, out, err);
+      },
+      [](auto* out, absl::Status* err) {
+        return SplitBytes("a,b", ",", 10, out, err);
+      });
+  expect_capacity_released(
+      [&](auto* out, absl::Status* err) {
+        return SplitUtf8(many_commas, ",", out, err);
+      },
+      [](auto* out, absl::Status* err) {
+        return SplitUtf8("a,b", ",", out, err);
+      });
+  expect_capacity_released(
+      [&](auto* out, absl::Status* err) {
+        return SplitBytes(many_commas, ",", out, err);
+      },
+      [](auto* out, absl::Status* err) {
+        return SplitBytes("a,b", ",", out, err);
+      });
+  const SubstringSearcher comma_searcher(",");
+  expect_capacity_released(
+      [&](auto* out, absl::Status* err) {
+        return SplitUtf8WithSearcher(many_commas, comma_searcher, out, err);
+      },
+      [&](auto* out, absl::Status* err) {
+        return SplitUtf8WithSearcher("a,b", comma_searcher, out, err);
+      });
+  expect_capacity_released(
+      [&](auto* out, absl::Status* err) {
+        return SplitBytesWithSearcher(many_commas, comma_searcher, out, err);
+      },
+      [&](auto* out, absl::Status* err) {
+        return SplitBytesWithSearcher("a,b", comma_searcher, out, err);
+      });
+
+  // 4-argument overloads also clear stale elements on error.
+  views = {"stale"};
+  error = absl::OkStatus();
+  EXPECT_FALSE(SplitUtf8("abc", "\xA4", &views, &error));
+  EXPECT_THAT(
+      error,
+      StatusIs(absl::StatusCode::kOutOfRange,
+               HasSubstr(
+                   "Delimiter in SPLIT function is not a valid UTF-8 string")));
+  EXPECT_THAT(views, IsEmpty());
+
+  views = {"stale"};
+  error = absl::OkStatus();
+  EXPECT_FALSE(SplitUtf8("a\xFF", "", &views, &error));
+  EXPECT_THAT(error, StatusIs(absl::StatusCode::kOutOfRange,
+                              HasSubstr("not valid UTF-8")));
+  EXPECT_THAT(views, IsEmpty());
+
+  views = {"stale"};
+  error = absl::OkStatus();
+  EXPECT_FALSE(
+      SplitUtf8WithSearcher("abc", SubstringSearcher("\xA4"), &views, &error));
+  EXPECT_THAT(
+      error,
+      StatusIs(absl::StatusCode::kOutOfRange,
+               HasSubstr(
+                   "Delimiter in SPLIT function is not a valid UTF-8 string")));
+  EXPECT_THAT(views, IsEmpty());
+
+  views = {"stale"};
+  error = absl::OkStatus();
+  EXPECT_FALSE(
+      SplitUtf8WithSearcher("a\xFF", SubstringSearcher(""), &views, &error));
+  EXPECT_THAT(error, StatusIs(absl::StatusCode::kOutOfRange,
+                              HasSubstr("not valid UTF-8")));
+  EXPECT_THAT(views, IsEmpty());
 }
 
 }  // anonymous namespace

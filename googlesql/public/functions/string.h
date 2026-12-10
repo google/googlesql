@@ -395,18 +395,40 @@ bool ReverseUtf8(absl::string_view input, std::string* out,
                  absl::Status* error);
 
 // SPLIT(STRING, STRING) -> ARRAY<STRING>
+// Clears `*out` on error and releases retained capacity above 4096 elements on
+// reuse.
 bool SplitUtf8(absl::string_view str, absl::string_view delimiter,
                std::vector<std::string>* out, absl::Status* error);
 bool SplitUtf8(absl::string_view str, absl::string_view delimiter,
                std::vector<absl::string_view>* out, absl::Status* error);
+// Same as above, but fails with RESOURCE_EXHAUSTED if the result would contain
+// more than `max_elements` elements, or INTERNAL if `max_elements` is negative.
+bool SplitUtf8(absl::string_view str, absl::string_view delimiter,
+               int64_t max_elements, std::vector<std::string>* out,
+               absl::Status* error);
+bool SplitUtf8(absl::string_view str, absl::string_view delimiter,
+               int64_t max_elements, std::vector<absl::string_view>* out,
+               absl::Status* error);
 
 // SPLIT(BYTES, BYTES) -> ARRAY<BYTES>
+// Clears `*out` on error and releases retained capacity above 4096 elements on
+// reuse.
 bool SplitBytes(absl::string_view str, absl::string_view delimiter,
                 std::vector<std::string>* out, absl::Status* error);
 bool SplitBytes(absl::string_view str, absl::string_view delimiter,
                 std::vector<absl::string_view>* out, absl::Status* error);
+// Same as above, but fails with RESOURCE_EXHAUSTED if the result would contain
+// more than `max_elements` elements, or INTERNAL if `max_elements` is negative.
+bool SplitBytes(absl::string_view str, absl::string_view delimiter,
+                int64_t max_elements, std::vector<std::string>* out,
+                absl::Status* error);
+bool SplitBytes(absl::string_view str, absl::string_view delimiter,
+                int64_t max_elements, std::vector<absl::string_view>* out,
+                absl::Status* error);
 
 // SPLIT with a prebuilt searcher for `delimiter`.
+// Clears `*out` on error and releases retained capacity above 4096 elements on
+// reuse.
 bool SplitUtf8WithSearcher(absl::string_view str,
                            const SubstringSearcher& delimiter,
                            std::vector<std::string>* out, absl::Status* error);
@@ -414,11 +436,33 @@ bool SplitUtf8WithSearcher(absl::string_view str,
                            const SubstringSearcher& delimiter,
                            std::vector<absl::string_view>* out,
                            absl::Status* error);
+// Same as above, but fails with RESOURCE_EXHAUSTED if the result would contain
+// more than `max_elements` elements, or INTERNAL if `max_elements` is negative.
+bool SplitUtf8WithSearcher(absl::string_view str,
+                           const SubstringSearcher& delimiter,
+                           int64_t max_elements, std::vector<std::string>* out,
+                           absl::Status* error);
+bool SplitUtf8WithSearcher(absl::string_view str,
+                           const SubstringSearcher& delimiter,
+                           int64_t max_elements,
+                           std::vector<absl::string_view>* out,
+                           absl::Status* error);
 bool SplitBytesWithSearcher(absl::string_view str,
                             const SubstringSearcher& delimiter,
                             std::vector<std::string>* out, absl::Status* error);
 bool SplitBytesWithSearcher(absl::string_view str,
                             const SubstringSearcher& delimiter,
+                            std::vector<absl::string_view>* out,
+                            absl::Status* error);
+// Same as above, but fails with RESOURCE_EXHAUSTED if the result would contain
+// more than `max_elements` elements, or INTERNAL if `max_elements` is negative.
+bool SplitBytesWithSearcher(absl::string_view str,
+                            const SubstringSearcher& delimiter,
+                            int64_t max_elements, std::vector<std::string>* out,
+                            absl::Status* error);
+bool SplitBytesWithSearcher(absl::string_view str,
+                            const SubstringSearcher& delimiter,
+                            int64_t max_elements,
                             std::vector<absl::string_view>* out,
                             absl::Status* error);
 

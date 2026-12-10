@@ -66,6 +66,10 @@ class ReferenceDriver : public TestDriver {
   // Options for ExecuteStatement.
   struct ExecuteStatementOptions {
     PrimaryKeyMode primary_key_mode = PrimaryKeyMode::DEFAULT;
+    // If true, CREATE TABLE statements insert the created table into
+    // TestDatabase::lazy_tables (registered with Table::ColumnListMode::LAZY)
+    // instead of TestDatabase::tables.
+    bool create_lazy_resolution_table = false;
   };
 
   explicit ReferenceDriver()

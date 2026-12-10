@@ -584,6 +584,7 @@ cc_test(
         ":parser",
         ":parser_mode",
         ":token",
+        ":token_stream",
         ":token_with_location",
         ":tokenizer",
         "//googlesql/base:arena",
@@ -599,6 +600,7 @@ cc_test(
         "//googlesql/public:parse_location",
         "//googlesql/public:parse_resume_location",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
     ],
 )

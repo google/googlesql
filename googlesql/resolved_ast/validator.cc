@@ -33,7 +33,6 @@
 #include "googlesql/base/varsetter.h"
 #include "googlesql/analyzer/expr_matching_helpers.h"
 #include "googlesql/analyzer/filter_fields_path_validator.h"
-#include "googlesql/common/constant_utils.h"
 #include "googlesql/common/graph_element_utils.h"
 #include "googlesql/common/measure_utils.h"
 #include "googlesql/common/thread_stack.h"
@@ -121,14 +120,6 @@ ABSL_FLAG(
     "visible, using the column visibility annotations in "
     "gen_resolved_ast.py.");
 
-ABSL_FLAG(bool, googlesql_validate_resolved_ast_compare_column_visibility,
-          false,
-          "Default for ValidatorOptions::compare_column_visibility. For tests "
-          "only. If true, along with "
-          "--googlesql_validate_resolved_ast_column_visibility, the validator "
-          "compares its hand-written column sets with the ones computed from "
-          "the column visibility annotations.");
-
 namespace googlesql {
 
 #ifndef __EMSCRIPTEN__
@@ -209,17 +200,6 @@ class ValidateResolvedColumnsVisitor : public ResolvedASTVisitor {
 };
 
 }  // namespace
-
-// Prefer `AddColumnsFromComputedColumnList` over this function.
-template <typename ResolvedComputedColumnType>
-static void AddColumnsFromComputedColumnListWithoutValidation(
-    absl::Span<const std::unique_ptr<const ResolvedComputedColumnType>>
-        computed_column_list,
-    std::set<ResolvedColumn>& visible_columns) {
-  for (const auto& computed_column : computed_column_list) {
-    visible_columns.insert(computed_column->column());
-  }
-}
 
 Validator::Validator(const LanguageOptions& language_options,
                      ValidatorOptions validator_options)
@@ -317,12 +297,12 @@ absl::Status Validator::CheckColumnIsPresentInColumnSet(
 }
 
 absl::Status Validator::CheckColumnList(
-    const ResolvedScan* scan, const std::set<ResolvedColumn>& visible_columns) {
+    const ResolvedScan* scan,
+    const absl::flat_hash_set<ResolvedColumn>& visible_columns) {
   PushErrorContext push(this, scan);
   VALIDATOR_RET_CHECK(nullptr != scan);
-  GOOGLESQL_RETURN_IF_ERROR(CompareColumnListScope(scan, visible_columns));
   for (const ResolvedColumn& column : scan->column_list()) {
-    if (!googlesql_base::ContainsKey(visible_columns, column)) {
+    if (!visible_columns.contains(column)) {
       return InternalErrorBuilder()
              << "Column list contains column " << column.DebugString()
              << " not visible in scan node\n"
@@ -337,46 +317,35 @@ Validator::Validator() = default;
 Validator::~Validator() = default;
 
 absl::Status Validator::ValidateResolvedExprList(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     absl::Span<const std::unique_ptr<const ResolvedExpr>> expr_list) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   for (const auto& expr_iter : expr_list) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         expr_iter.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(expr_iter.get()));
   }
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedFunctionArgumentList(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     absl::Span<const std::unique_ptr<const ResolvedFunctionArgument>>
         expr_list) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   for (const auto& expr_iter : expr_list) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedFunctionArgument(
-        visible_columns, visible_parameters, expr_iter.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedFunctionArgument(expr_iter.get()));
   }
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedCast(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedCast* resolved_cast) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, resolved_cast);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       resolved_cast->expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(resolved_cast->expr()));
   if (resolved_cast->format() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         resolved_cast->format()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(resolved_cast->format()));
     VALIDATOR_RET_CHECK(resolved_cast->format()->type()->IsString());
   }
   if (resolved_cast->time_zone() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         resolved_cast->time_zone()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(resolved_cast->time_zone()));
     VALIDATOR_RET_CHECK(resolved_cast->time_zone()->type()->IsString());
   }
   const TypeParameters& type_params =
@@ -411,8 +380,6 @@ absl::Status Validator::ValidateResolvedCast(
 }
 
 absl::Status Validator::ValidateResolvedConstant(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedConstant* resolved_constant) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, resolved_constant);
@@ -516,12 +483,9 @@ absl::Status Validator::ValidateGenericArgumentsAgainstConcreteArguments(
 }
 
 absl::Status Validator::ValidateResolvedFilterField(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedFilterField* filter_field) {
   PushErrorContext push(this, filter_field);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       filter_field->expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(filter_field->expr()));
 
   const auto& expr_type = filter_field->expr()->type();
   VALIDATOR_RET_CHECK(expr_type->IsProto());
@@ -585,22 +549,22 @@ absl::Status Validator::ValidateTemplatedSqlFunctionCall(
       templated_info.expr()->type()->Equals(signature.result_type().type()));
 
   // For non-aggregates, no columns are visible.  For aggregates, columns
-  // created by the aggregate expressions are visible.
-  std::set<ResolvedColumn> visible_columns;
+  // created by the aggregate expressions (including side-effect columns of
+  // ResolvedDeferredComputedColumns) are visible.
+  ColumnVisibilityChecker::ColumnSet visible_columns;
   GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(
       templated_info.aggregate_expression_list(), &visible_columns));
 
   // The body of a templated function can only refer to its own
   // arguments, not external columns.
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-      visible_columns, /*visible_parameters=*/{}, templated_info.expr()));
+  GOOGLESQL_RETURN_IF_ERROR(
+      CheckColumnVisibility(templated_info.expr(), &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(templated_info.expr()));
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedFunctionCallBase(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedFunctionCallBase* resolved_function_call) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, resolved_function_call);
@@ -625,11 +589,9 @@ absl::Status Validator::ValidateResolvedFunctionCallBase(
       << resolved_function_call->DebugString();
 
   GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedExprList(visible_columns, visible_parameters,
-                               resolved_function_call->argument_list()));
+      ValidateResolvedExprList(resolved_function_call->argument_list()));
 
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedFunctionArgumentList(
-      visible_columns, visible_parameters,
       resolved_function_call->generic_argument_list()));
 
   const FunctionSignature& signature = resolved_function_call->signature();
@@ -731,8 +693,6 @@ absl::Status Validator::ValidateFinalState(bool in_multi_stmt) {
   VALIDATOR_RET_CHECK(unconsumed_side_effect_columns_.empty())
       << "Unconsumed side effect columns: "
       << absl::StrJoin(unconsumed_side_effect_columns_, ", ");
-  // Every ScopedSkipColumnVisibilityComparison must have ended.
-  VALIDATOR_RET_CHECK_EQ(skip_column_visibility_comparison_, 0);
   return absl::OkStatus();
 }
 
@@ -741,8 +701,7 @@ absl::Status Validator::ValidateStandaloneResolvedExpr(
   Reset();
   absl::Status status = CheckColumnVisibility(expr);
   if (status.ok()) {
-    status = ValidateResolvedExpr(
-        /*visible_columns=*/{}, /*visible_parameters=*/{}, expr);
+    status = ValidateResolvedExpr(expr);
   }
 
   if (status.ok()) {
@@ -785,148 +744,28 @@ absl::Status Validator::MakeValidationFailedError(const ResolvedNode* root,
                 {{error_context_, "(validation failed here)"}}, false});
 }
 
-absl::Status Validator::CheckColumnVisibility(const ResolvedNode* root) {
+absl::Status Validator::CheckColumnVisibility(
+    const ResolvedNode* root,
+    const absl::flat_hash_set<ResolvedColumn>* visible_columns) {
   if (!options_.validate_column_visibility) {
     return absl::OkStatus();
   }
-  if (column_visibility_checker_ == nullptr) {
-    column_visibility_checker_ = std::make_unique<ColumnVisibilityChecker>(
-        ColumnVisibilityChecker::Options{
-            .record_environments = options_.compare_column_visibility});
-  }
-  absl::Status status = column_visibility_checker_->CheckRoot(root);
-  if (!status.ok() && column_visibility_checker_->error_node() != nullptr) {
-    error_context_ = column_visibility_checker_->error_node();
+  ColumnVisibilityChecker checker;
+  absl::Status status = checker.CheckRoot(root, visible_columns);
+  if (!status.ok()) {
+    RecordContext();
+    if (checker.error_node() != nullptr) {
+      error_context_ = checker.error_node();
+    }
   }
   return status;
 }
 
-// Returns a string describing the columns in `a` that aren't in `b`. A null
-// `b` is the empty set.
-static std::string ColumnSetDifference(
-    const std::set<ResolvedColumn>& a,
-    const ColumnVisibilityChecker::ColumnSet* b) {
-  std::vector<std::string> names;
-  for (const ResolvedColumn& column : a) {
-    if (b == nullptr || !b->contains(column)) {
-      names.push_back(column.DebugString());
-    }
-  }
-  return absl::StrCat("[", absl::StrJoin(names, ", "), "]");
-}
-
-// A null `a` is the empty set.
-static std::string ColumnSetDifference(
-    const ColumnVisibilityChecker::ColumnSet* a,
-    const std::set<ResolvedColumn>& b) {
-  std::vector<ResolvedColumn> columns;
-  if (a != nullptr) {
-    for (const ResolvedColumn& column : *a) {
-      if (!b.contains(column)) {
-        columns.push_back(column);
-      }
-    }
-  }
-  std::sort(columns.begin(), columns.end());
-  std::vector<std::string> names;
-  names.reserve(columns.size());
-  for (const ResolvedColumn& column : columns) {
-    names.push_back(column.DebugString());
-  }
-  return absl::StrCat("[", absl::StrJoin(names, ", "), "]");
-}
-
-absl::Status Validator::CompareColumnSet(
-    absl::string_view what, absl::string_view set_name,
-    const std::set<ResolvedColumn>& hand_written,
-    const ColumnVisibilityChecker::ColumnSet* computed) {
-  const size_t computed_size = computed == nullptr ? 0 : computed->size();
-  bool equal = hand_written.size() == computed_size;
-  if (equal && computed_size > 0) {
-    for (const ResolvedColumn& column : hand_written) {
-      if (!computed->contains(column)) {
-        equal = false;
-        break;
-      }
-    }
-  }
-  if (equal) {
-    return absl::OkStatus();
-  }
-  return absl::InternalError(absl::StrCat(
-      "Column visibility comparison failed in ", what, ": ", set_name,
-      " differs from the set computed from the column visibility annotations. "
-      "Only in the validator: ",
-      ColumnSetDifference(hand_written, computed),
-      "; only in the annotations: ",
-      ColumnSetDifference(computed, hand_written),
-      ". See Validator::CompareColumnVisibility."));
-}
-
-absl::Status Validator::CompareColumnVisibility(
-    const ResolvedNode* node, const std::set<ResolvedColumn>* visible_columns,
-    const std::set<ResolvedColumn>* visible_parameters,
-    absl::string_view what) {
-  if (!options_.compare_column_visibility ||
-      column_visibility_checker_ == nullptr ||
-      skip_column_visibility_comparison_ > 0) {
-    return absl::OkStatus();
-  }
-  const ColumnVisibilityChecker::RecordedEnv* recorded =
-      column_visibility_checker_->GetRecordedEnv(node);
-  if (recorded == nullptr) {
-    // Not part of the checked tree, e.g. a templated function body.
-    return absl::OkStatus();
-  }
-  absl::Status status;
-  if (visible_columns != nullptr) {
-    status = CompareColumnSet(what, "visible_columns (VISIBLE)",
-                              *visible_columns, recorded->env.visible);
-  }
-  if (status.ok() && visible_parameters != nullptr) {
-    status = CompareColumnSet(what, "visible_parameters (OUTER)",
-                              *visible_parameters, recorded->env.outer);
-  }
-  if (!status.ok()) {
-    PushErrorContext push(this, node);
-    return InternalErrorBuilder() << status.message();
-  }
-  return absl::OkStatus();
-}
-
-absl::Status Validator::CompareColumnListScope(
-    const ResolvedScan* scan,
-    const std::set<ResolvedColumn>& column_list_scope) {
-  if (!options_.compare_column_visibility ||
-      column_visibility_checker_ == nullptr ||
-      skip_column_visibility_comparison_ > 0) {
-    return absl::OkStatus();
-  }
-  const ColumnVisibilityChecker::RecordedEnv* recorded =
-      column_visibility_checker_->GetRecordedEnv(scan);
-  if (recorded == nullptr || !recorded->has_column_list_scope) {
-    return absl::OkStatus();
-  }
-  absl::Status status =
-      CompareColumnSet("CheckColumnList", "column_list_scope",
-                       column_list_scope, recorded->column_list_scope);
-  if (!status.ok()) {
-    PushErrorContext push(this, scan);
-    return InternalErrorBuilder() << status.message();
-  }
-  return absl::OkStatus();
-}
-
-absl::Status Validator::ValidateResolvedExpr(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
-    const ResolvedExpr* expr) {
+absl::Status Validator::ValidateResolvedExpr(const ResolvedExpr* expr) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, expr);
 
   VALIDATOR_RET_CHECK(nullptr != expr);
-  GOOGLESQL_RETURN_IF_ERROR(CompareColumnVisibility(
-      expr, &visible_columns, &visible_parameters, "ValidateResolvedExpr"));
   VALIDATOR_RET_CHECK(expr->type() != nullptr)
       << "ResolvedExpr does not have a Type:\n"
       << expr->DebugString();
@@ -942,7 +781,7 @@ absl::Status Validator::ValidateResolvedExpr(
 
   // This will fail if more child types are added. Add them to the switch below
   // before updating this.
-  static_assert(ResolvedExpr::NUM_DESCENDANT_LEAF_TYPES == 36,
+  static_assert(ResolvedExpr::NUM_DESCENDANT_LEAF_TYPES == 35,
                 "Missing case in switch on ResolvedExpr descendants");
 
   // Do not add new checks inline here because they increase stack space used in
@@ -983,53 +822,43 @@ absl::Status Validator::ValidateResolvedExpr(
               column_ref->column().column_id())) {
         unconsumed_side_effect_columns_.erase(column_ref->column().column_id());
       }
-      return CheckColumnIsPresentInColumnSet(
-          column_ref->column(),
-          column_ref->is_correlated() ? visible_parameters : visible_columns);
+      column_ref->is_correlated();  // Mark field as visited.
+      break;
     }
     case RESOLVED_ARGUMENT_REF:
       return ValidateResolvedArgumentRef(expr->GetAs<ResolvedArgumentRef>());
     case RESOLVED_CAST:
-      return ValidateResolvedCast(visible_columns, visible_parameters,
-                                  expr->GetAs<ResolvedCast>());
+      return ValidateResolvedCast(expr->GetAs<ResolvedCast>());
     case RESOLVED_CONSTANT:
-      return ValidateResolvedConstant(visible_columns, visible_parameters,
-                                      expr->GetAs<ResolvedConstant>());
+      return ValidateResolvedConstant(expr->GetAs<ResolvedConstant>());
     case RESOLVED_FUNCTION_CALL: {
       return ValidateResolvedFunctionCallBase(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedFunctionCall>());
     }
     case RESOLVED_AGGREGATE_FUNCTION_CALL: {
       return ValidateResolvedAggregateFunctionCall(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedAggregateFunctionCall>());
     }
     case RESOLVED_ANALYTIC_FUNCTION_CALL: {
       return ValidateResolvedAnalyticFunctionCall(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedAnalyticFunctionCall>());
     }
     case RESOLVED_ESTIMATOR_FUNCTION_CALL: {
       return ValidateResolvedEstimatorFunctionCall(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedEstimatorFunctionCall>());
     }
     case RESOLVED_MAKE_STRUCT: {
-      return ValidateResolvedMakeStruct(visible_columns, visible_parameters,
-                                        expr->GetAs<ResolvedMakeStruct>());
+      return ValidateResolvedMakeStruct(expr->GetAs<ResolvedMakeStruct>());
     }
     case RESOLVED_MAKE_MAP: {
-      return ValidateResolvedMakeMap(visible_columns, visible_parameters,
-                                     expr->GetAs<ResolvedMakeMap>());
+      return ValidateResolvedMakeMap(expr->GetAs<ResolvedMakeMap>());
     }
     case RESOLVED_MAKE_PROTO: {
       for (const auto& resolved_make_proto_field :
            expr->GetAs<ResolvedMakeProto>()->field_list()) {
         VALIDATOR_RET_CHECK(nullptr != resolved_make_proto_field);
         GOOGLESQL_RETURN_IF_ERROR(
-            ValidateResolvedExpr(visible_columns, visible_parameters,
-                                 resolved_make_proto_field->expr()));
+            ValidateResolvedExpr(resolved_make_proto_field->expr()));
         resolved_make_proto_field->field_descriptor();  // Mark visited.
         resolved_make_proto_field->format();            // Mark visited.
       }
@@ -1038,8 +867,7 @@ absl::Status Validator::ValidateResolvedExpr(
     case RESOLVED_GET_STRUCT_FIELD: {
       const ResolvedGetStructField* get_struct_field =
           expr->GetAs<ResolvedGetStructField>();
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                           get_struct_field->expr()));
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(get_struct_field->expr()));
       VALIDATOR_RET_CHECK(get_struct_field->expr()->type()->IsStruct());
       VALIDATOR_RET_CHECK_GE(get_struct_field->field_idx(), 0);
       VALIDATOR_RET_CHECK_LT(
@@ -1049,70 +877,50 @@ absl::Status Validator::ValidateResolvedExpr(
     }
     case RESOLVED_GET_PROTO_FIELD:
       return ValidateResolvedGetProtoFieldExpr(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedGetProtoField>());
     case RESOLVED_GET_JSON_FIELD:
       return ValidateResolvedGetJsonFieldExpr(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedGetJsonField>());
     case RESOLVED_GET_VARIANT_FIELD:
       return ValidateResolvedGetVariantFieldExpr(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedGetVariantField>());
     case RESOLVED_GET_ROW_FIELD:
       return ValidateResolvedGetRowFieldExpr(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedGetRowField>());
     case RESOLVED_FLATTEN:
-      return ValidateResolvedFlatten(visible_columns, visible_parameters,
-                                     expr->GetAs<ResolvedFlatten>());
+      return ValidateResolvedFlatten(expr->GetAs<ResolvedFlatten>());
     case RESOLVED_FLATTENED_ARG:
       return ValidateResolvedFlattenedArg(expr->GetAs<ResolvedFlattenedArg>());
 
     case RESOLVED_GET_PROTO_ONEOF:
       return ValidateResolvedGetProtoOneof(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedGetProtoOneof>());
     case RESOLVED_SUBQUERY_EXPR:
-      return ValidateResolvedSubqueryExpr(visible_columns, visible_parameters,
-                                          expr->GetAs<ResolvedSubqueryExpr>());
+      return ValidateResolvedSubqueryExpr(expr->GetAs<ResolvedSubqueryExpr>());
     case RESOLVED_WITH_EXPR:
-      return ValidateResolvedWithExpr(visible_columns, visible_parameters,
-                                      expr->GetAs<ResolvedWithExpr>());
+      return ValidateResolvedWithExpr(expr->GetAs<ResolvedWithExpr>());
     case RESOLVED_REPLACE_FIELD:
-      return ValidateResolvedReplaceField(visible_columns, visible_parameters,
-                                          expr->GetAs<ResolvedReplaceField>());
+      return ValidateResolvedReplaceField(expr->GetAs<ResolvedReplaceField>());
     case RESOLVED_FILTER_FIELD:
-      return ValidateResolvedFilterField(visible_columns, visible_parameters,
-                                         expr->GetAs<ResolvedFilterField>());
+      return ValidateResolvedFilterField(expr->GetAs<ResolvedFilterField>());
     case RESOLVED_GRAPH_GET_ELEMENT_PROPERTY:
       return ValidateResolvedGraphGetElementProperty(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedGraphGetElementProperty>());
     case RESOLVED_GRAPH_MAKE_ELEMENT:
       return ValidateResolvedGraphMakeElement(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedGraphMakeElement>());
     case RESOLVED_GRAPH_IS_LABELED_PREDICATE:
       return ValidateResolvedGraphIsLabeledPredicate(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedGraphIsLabeledPredicate>());
     case RESOLVED_GRAPH_INSERT_ELEMENT:
       return ValidateResolvedGraphInsertElement(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedGraphInsertElement>());
     case RESOLVED_ARRAY_AGGREGATE:
       return ValidateResolvedArrayAggregate(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedArrayAggregate>());
     case RESOLVED_UPDATE_CONSTRUCTOR:
       return ValidateResolvedUpdateConstructor(
-          visible_columns, visible_parameters,
           expr->GetAs<ResolvedUpdateConstructor>());
-    case RESOLVED_MAKE_COLUMN_LIST_SPEC:
-      return ValidateResolvedMakeColumnListSpec(
-          visible_columns, visible_parameters,
-          expr->GetAs<ResolvedMakeColumnListSpec>());
     default:
       return ::googlesql_base::InternalErrorBuilder()
              << "Unhandled node kind: " << expr->node_kind_string()
@@ -1131,8 +939,7 @@ static bool IsFirstOrLast(const Function* function) {
 }
 
 absl::Status Validator::ValidateOrderByAndLimitClausesOfAggregateFunctionCall(
-    const std::set<ResolvedColumn>& input_scan_visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
+    const std::set<ResolvedColumn>* input_scan_visible_columns,
     const ResolvedAggregateFunctionCall* aggregate_function_call) {
   PushErrorContext push(this, aggregate_function_call);
   const Function* aggregate_function = aggregate_function_call->function();
@@ -1166,21 +973,8 @@ absl::Status Validator::ValidateOrderByAndLimitClausesOfAggregateFunctionCall(
                                   << aggregate_function->DebugString();
   }
 
-  std::optional<std::set<ResolvedColumn>> order_by_visible_columns;
   const bool is_multi_level_aggregate_function =
       !aggregate_function_call->group_by_list().empty();
-  if (is_multi_level_aggregate_function) {
-    order_by_visible_columns.emplace();
-    // `group_by_list` and `group_by_aggregate_list` columns are already seen
-    // and validated in `ValidateResolvedAggregateFunctionCall`, so add them
-    // to `order_by_visible_columns` without validation.
-    AddColumnsFromComputedColumnListWithoutValidation<ResolvedComputedColumn>(
-        aggregate_function_call->group_by_list(), *order_by_visible_columns);
-    AddColumnsFromComputedColumnListWithoutValidation<
-        ResolvedComputedColumnBase>(
-        aggregate_function_call->group_by_aggregate_list(),
-        *order_by_visible_columns);
-  }
 
   googlesql_base::VarSetter<bool> disallow_aggregate_resolved_arg_refs_setter(
       &disallow_aggregate_resolved_arg_refs_,
@@ -1189,10 +983,13 @@ absl::Status Validator::ValidateOrderByAndLimitClausesOfAggregateFunctionCall(
       &disallow_expression_columns_, is_multi_level_aggregate_function);
   for (const auto& order_by_item :
        aggregate_function_call->order_by_item_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOrderByItem(
-        order_by_visible_columns.has_value() ? *order_by_visible_columns
-                                             : input_scan_visible_columns,
-        visible_parameters, order_by_item.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOrderByItem(order_by_item.get()));
+    if (input_scan_visible_columns != nullptr &&
+        !is_multi_level_aggregate_function &&
+        !order_by_item->column_ref()->is_correlated()) {
+      GOOGLESQL_RETURN_IF_ERROR(CheckColumnIsPresentInColumnSet(
+          order_by_item->column_ref()->column(), *input_scan_visible_columns));
+    }
   }
 
   if (aggregate_function_call->limit() != nullptr) {
@@ -1393,8 +1190,6 @@ absl::Status Validator::ValidateGroupingSetList(
 }
 
 absl::Status Validator::ValidateResolvedAggregateFunctionCall(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedAggregateFunctionCall* aggregate_function_call) {
   PushErrorContext push(this, aggregate_function_call);
   // `generic_argument_list` (used for lambda arguments to SQL aggregate
@@ -1421,12 +1216,7 @@ absl::Status Validator::ValidateResolvedAggregateFunctionCall(
         language_options_.LanguageFeatureEnabled(FEATURE_AGGREGATE_FILTERING))
         << "Aggregate functions can only have a where_expr when "
            "FEATURE_AGGREGATE_FILTERING is enabled";
-    // Validate the WHERE expression against the current visible columns and
-    // parameters. Since the WHERE expression operates on the pre-grouping
-    // input, we do not need to consider columns provided by the `group_by_list`
-    // or `group_by_aggregate_list`.
-    GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(visible_columns, visible_parameters,
-                                     aggregate_function_call->where_expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(aggregate_function_call->where_expr()));
   }
 
   if (aggregate_function_call->having_expr() != nullptr) {
@@ -1439,8 +1229,6 @@ absl::Status Validator::ValidateResolvedAggregateFunctionCall(
            "group_by_list";
   }
 
-  std::set<ResolvedColumn> multi_level_aggregation_columns;
-  const std::set<ResolvedColumn>* function_visible_columns = &visible_columns;
   bool is_multi_level_aggregate_function = false;
   if (!aggregate_function_call->group_by_list().empty()) {
     is_multi_level_aggregate_function = true;
@@ -1450,9 +1238,7 @@ absl::Status Validator::ValidateResolvedAggregateFunctionCall(
     // Validate the `group_by_list`.
     for (const auto& new_grouping_column :
          aggregate_function_call->group_by_list()) {
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(*function_visible_columns,
-                                           visible_parameters,
-                                           new_grouping_column->expr()));
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(new_grouping_column->expr()));
     }
     // Validate the `group_by_aggregate_list`.
     for (const auto& aggregate_computed_column :
@@ -1461,9 +1247,7 @@ absl::Status Validator::ValidateResolvedAggregateFunctionCall(
       // recursively validate it.
       VALIDATOR_RET_CHECK(aggregate_computed_column->expr()
                               ->Is<ResolvedAggregateFunctionCall>());
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(*function_visible_columns,
-                                           visible_parameters,
-                                           aggregate_computed_column->expr()));
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(aggregate_computed_column->expr()));
       std::set<ResolvedColumn> available_side_effect_columns;
       if (aggregate_computed_column->Is<ResolvedDeferredComputedColumn>()) {
         available_side_effect_columns.insert(
@@ -1473,28 +1257,16 @@ absl::Status Validator::ValidateResolvedAggregateFunctionCall(
       GOOGLESQL_RET_CHECK(aggregate_computed_column->Is<ResolvedComputedColumnImpl>());
       GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateComputedColumn(
           aggregate_computed_column->GetAs<ResolvedComputedColumnImpl>(),
-          *function_visible_columns, visible_parameters,
+          /*input_scan_visible_columns=*/nullptr,
           available_side_effect_columns));
     }
-    // The set of visible columns for any arguments to the multi-level aggregate
-    // function is the union of the columns produced by the `group_by_list` and
-    // the `group_by_aggregate_list`.
     GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(
-        aggregate_function_call->group_by_list(),
-        &multi_level_aggregation_columns));
+        aggregate_function_call->group_by_list()));
     GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(
-        aggregate_function_call->group_by_aggregate_list(),
-        &multi_level_aggregation_columns));
-    function_visible_columns = &multi_level_aggregation_columns;
+        aggregate_function_call->group_by_aggregate_list()));
 
-    // Validate the having_expr if present using the updated
-    // `function_visible_columns`. The having_expr operates on the post-grouping
-    // input, so it should only see the columns produced by the `group_by_list`
-    // and `group_by_aggregate_list`.
     if (aggregate_function_call->having_expr() != nullptr) {
-      GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(*function_visible_columns,
-                                       visible_parameters,
-                                       aggregate_function_call->having_expr()));
+      GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(aggregate_function_call->having_expr()));
     }
   }
 
@@ -1503,8 +1275,7 @@ absl::Status Validator::ValidateResolvedAggregateFunctionCall(
       is_multi_level_aggregate_function);
   googlesql_base::VarSetter<bool> disallow_expression_columns_setter(
       &disallow_expression_columns_, is_multi_level_aggregate_function);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedFunctionCallBase(
-      *function_visible_columns, visible_parameters, aggregate_function_call));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedFunctionCallBase(aggregate_function_call));
 
   // Mark fields as visited.
   aggregate_function_call->distinct();
@@ -1517,9 +1288,7 @@ absl::Status Validator::ValidateResolvedAggregateFunctionCall(
     VALIDATOR_RET_CHECK_EQ(aggregate_function_call->group_by_list_size(), 0)
         << "Multi-level aggregation does not support HAVING modifier";
     auto* having_modifier = aggregate_function_call->having_modifier();
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(*function_visible_columns,
-                                         visible_parameters,
-                                         having_modifier->having_expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(having_modifier->having_expr()));
 
     having_modifier->kind();  // Mark visited.
   }
@@ -1530,20 +1299,16 @@ absl::Status Validator::ValidateResolvedAggregateFunctionCall(
 }
 
 absl::Status Validator::ValidateResolvedAnalyticFunctionCall(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedAnalyticFunctionCall* call) {
   PushErrorContext push(this, call);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedFunctionCallBase(visible_columns,
-                                                   visible_parameters, call));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedFunctionCallBase(call));
 
   if (call->where_expr() != nullptr) {
     VALIDATOR_RET_CHECK(
         language_options_.LanguageFeatureEnabled(FEATURE_AGGREGATE_FILTERING))
         << "Analytic functions can only have a where_expr when "
            "FEATURE_AGGREGATE_FILTERING is enabled";
-    GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(visible_columns, visible_parameters,
-                                     call->where_expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(call->where_expr()));
   }
 
   // Mark fields as visited.
@@ -1591,21 +1356,17 @@ static bool IsExplicitTimestampBound(
 }
 
 absl::Status Validator::ValidateResolvedEstimatorFunctionCall(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedEstimatorFunctionCall* call) {
   PushErrorContext push(this, call);
   VALIDATOR_RET_CHECK(
       language_options_.LanguageFeatureEnabled(FEATURE_ALIGN_OPERATOR))
       << "Estimator functions are not supported";
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedFunctionCallBase(visible_columns,
-                                                   visible_parameters, call));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedFunctionCallBase(call));
   VALIDATOR_RET_CHECK(call->function()->SupportsWithinClause());
 
   VALIDATOR_RET_CHECK(call->within_bounds() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedWithinBounds(call->within_bounds(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWithinBounds(call->within_bounds()));
   const ResolvedWithinBoundExpr* lower_bound =
       call->within_bounds()->lower_bound();
   const ResolvedWithinBoundExpr* upper_bound =
@@ -1632,12 +1393,9 @@ absl::Status Validator::ValidateResolvedEstimatorFunctionCall(
 }
 
 absl::Status Validator::ValidateResolvedMakeStruct(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedMakeStruct* expr) {
   PushErrorContext push(this, expr);
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExprList(
-      visible_columns, visible_parameters,
       expr->GetAs<ResolvedMakeStruct>()->field_list()));
   VALIDATOR_RET_CHECK(expr->type()->IsStruct());
   const StructType* struct_type = expr->type()->AsStruct();
@@ -1651,10 +1409,7 @@ absl::Status Validator::ValidateResolvedMakeStruct(
   return absl::OkStatus();
 }
 
-absl::Status Validator::ValidateResolvedMakeMap(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
-    const ResolvedMakeMap* expr) {
+absl::Status Validator::ValidateResolvedMakeMap(const ResolvedMakeMap* expr) {
   PushErrorContext push(this, expr);
   VALIDATOR_RET_CHECK(expr->type()->IsMap());
   if (expr->type_annotation_map() != nullptr) {
@@ -1666,10 +1421,8 @@ absl::Status Validator::ValidateResolvedMakeMap(
   const MapType* map_type = expr->type()->AsMap();
   for (const auto& entry : expr->entry_list()) {
     VALIDATOR_RET_CHECK(nullptr != entry);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         entry->key()));
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         entry->value()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(entry->key()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(entry->value()));
     VALIDATOR_RET_CHECK(entry->key()->type()->Equals(map_type->key_type()))
         << "Key type mismatch; expected: "
         << map_type->key_type()->DebugString() << " but found "
@@ -1683,12 +1436,9 @@ absl::Status Validator::ValidateResolvedMakeMap(
 }
 
 absl::Status Validator::ValidateResolvedGetProtoFieldExpr(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedGetProtoField* get_proto_field) {
   PushErrorContext push(this, get_proto_field);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       get_proto_field->expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(get_proto_field->expr()));
   VALIDATOR_RET_CHECK(get_proto_field->expr()->type()->IsProto());
   // Match proto full_name rather than using pointer equality because
   // the FieldDescriptor is allowed to be an extension, which may
@@ -1722,24 +1472,18 @@ absl::Status Validator::ValidateResolvedGetProtoFieldExpr(
 }
 
 absl::Status Validator::ValidateResolvedGetJsonFieldExpr(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedGetJsonField* get_json_field) {
   PushErrorContext push(this, get_json_field);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       get_json_field->expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(get_json_field->expr()));
   VALIDATOR_RET_CHECK(get_json_field->expr()->type()->IsJson());
   VALIDATOR_RET_CHECK(!get_json_field->field_name().empty());
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedGetVariantFieldExpr(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedGetVariantField* get_variant_field) {
   PushErrorContext push(this, get_variant_field);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       get_variant_field->expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(get_variant_field->expr()));
   VALIDATOR_RET_CHECK(get_variant_field->expr()->type()->IsVariant());
   VALIDATOR_RET_CHECK(get_variant_field->type()->IsVariant());
   // ResolvedGetVariantField represents dot-notation field access (v.field),
@@ -1750,12 +1494,9 @@ absl::Status Validator::ValidateResolvedGetVariantFieldExpr(
 }
 
 absl::Status Validator::ValidateResolvedGetRowFieldExpr(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedGetRowField* get_row_field) {
   PushErrorContext push(this, get_row_field);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       get_row_field->expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(get_row_field->expr()));
   const Type* parent_type = get_row_field->expr()->type();
   VALIDATOR_RET_CHECK(parent_type->IsRowLike());
   const Type* column_type = get_row_field->column()->GetType();
@@ -1796,12 +1537,9 @@ absl::Status Validator::ValidateResolvedGetRowFieldExpr(
 }
 
 absl::Status Validator::ValidateResolvedFlatten(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedFlatten* flatten) {
   PushErrorContext push(this, flatten);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       flatten->expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(flatten->expr()));
   GOOGLESQL_ASSIGN_OR_RETURN(const Type* scalar_type,
                    flatten->expr()->type()->GetElementType());
 
@@ -1852,8 +1590,7 @@ absl::Status Validator::ValidateResolvedFlatten(
   bool seen_json = scalar_type->IsJson();
   bool seen_graph_element = scalar_type->IsGraphElement();
   for (const auto& get_field_expr : flatten->get_field_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         get_field_expr.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(get_field_expr.get()));
     auto validate_get_field = [&](const ResolvedExpr& expr) -> absl::Status {
       if (expr.node_kind() == RESOLVED_GET_STRUCT_FIELD) {
         VALIDATOR_RET_CHECK(!seen_proto);
@@ -1927,17 +1664,13 @@ absl::Status Validator::ValidateResolvedFlattenedArg(
 }
 
 absl::Status Validator::ValidateResolvedReplaceField(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedReplaceField* replace_field) {
   PushErrorContext push(this, replace_field);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       replace_field->expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(replace_field->expr()));
 
   for (const std::unique_ptr<const ResolvedReplaceFieldItem>&
            replace_field_item : replace_field->replace_field_item_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         replace_field_item->expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(replace_field_item->expr()));
 
     VALIDATOR_RET_CHECK(!replace_field_item->struct_index_path().empty() ||
                         !replace_field_item->proto_field_path().empty());
@@ -1970,12 +1703,9 @@ absl::Status Validator::ValidateResolvedReplaceField(
 }
 
 absl::Status Validator::ValidateResolvedGetProtoOneof(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedGetProtoOneof* get_proto_oneof) {
   PushErrorContext push(this, get_proto_oneof);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       get_proto_oneof->expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(get_proto_oneof->expr()));
   VALIDATOR_RET_CHECK(get_proto_oneof->expr()->type()->IsProto());
   VALIDATOR_RET_CHECK(get_proto_oneof->type()->IsString());
   VALIDATOR_RET_CHECK_EQ(
@@ -1992,32 +1722,20 @@ absl::Status Validator::ValidateResolvedGetProtoOneof(
 }
 
 absl::Status Validator::ValidateResolvedInlineLambda(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedInlineLambda* resolved_lambda) {
   PushErrorContext push(this, resolved_lambda);
-  // Build column set from argument list of lambda.
-  std::set<ResolvedColumn> argument_columns;
   for (const ResolvedColumn& argument : resolved_lambda->argument_list()) {
-    argument_columns.insert(argument);
+    VALIDATOR_RET_CHECK(argument.IsInitialized());
   }
-
-  // Build column set from parameter list of lambda.
-  std::set<ResolvedColumn> body_visible_parameters;
   for (const std::unique_ptr<const ResolvedColumnRef>& column_ref :
        resolved_lambda->parameter_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         column_ref.get()));
-    body_visible_parameters.insert(column_ref->column());
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(column_ref.get()));
   }
 
-  return ValidateResolvedExpr(argument_columns, body_visible_parameters,
-                              resolved_lambda->body());
+  return ValidateResolvedExpr(resolved_lambda->body());
 }
 
 absl::Status Validator::ValidateResolvedSubqueryExpr(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedSubqueryExpr* resolved_subquery_expr) {
   PushErrorContext push(this, resolved_subquery_expr);
   ResolvedSubqueryExpr::SubqueryType type =
@@ -2051,8 +1769,7 @@ absl::Status Validator::ValidateResolvedSubqueryExpr(
   }
 
   if (resolved_subquery_expr->in_expr() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         resolved_subquery_expr->in_expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(resolved_subquery_expr->in_expr()));
   }
 
   if (!resolved_subquery_expr->in_collation().Empty()) {
@@ -2087,15 +1804,11 @@ absl::Status Validator::ValidateResolvedSubqueryExpr(
   std::set<ResolvedColumn> subquery_parameters;
   for (const std::unique_ptr<const ResolvedColumnRef>& column_ref :
        resolved_subquery_expr->parameter_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         column_ref.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(column_ref.get()));
     VALIDATOR_RET_CHECK(
         subquery_parameters.insert(column_ref->column()).second);
   }
-  // The subquery sees only its own parameters, not the
-  // visible_parameters that were passed in.
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(resolved_subquery_expr->subquery(),
-                                       subquery_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(resolved_subquery_expr->subquery()));
 
   if (options_.validate_no_unreferenced_subquery_params) {
     // Validate that the subquery does not include parameters that are
@@ -2197,23 +1910,15 @@ absl::Status Validator::ValidateResolvedSubqueryExpr(
 }
 
 absl::Status Validator::ValidateResolvedWithExpr(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedWithExpr* resolved_with_expr) {
-  std::set<ResolvedColumn> local_visible_columns = visible_columns;
   for (const auto& assignment : resolved_with_expr->assignment_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        local_visible_columns, visible_parameters, assignment->expr()));
-    GOOGLESQL_RETURN_IF_ERROR(
-        AddColumnFromComputedColumn(assignment.get(), &local_visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(assignment->expr()));
+    GOOGLESQL_RETURN_IF_ERROR(AddColumnFromComputedColumn(assignment.get()));
   }
-  return ValidateResolvedExpr(local_visible_columns, visible_parameters,
-                              resolved_with_expr->expr());
+  return ValidateResolvedExpr(resolved_with_expr->expr());
 }
 
 absl::Status Validator::ValidateResolvedComputedColumn(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedComputedColumnBase* computed_column) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   VALIDATOR_RET_CHECK(nullptr != computed_column);
@@ -2224,8 +1929,7 @@ absl::Status Validator::ValidateResolvedComputedColumn(
 
   const ResolvedExpr* expr = computed_col->expr();
   VALIDATOR_RET_CHECK(nullptr != expr);
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedExpr(visible_columns, visible_parameters, expr));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(expr));
   VALIDATOR_RET_CHECK(computed_col->column().type()->Equals(expr->type()))
       << computed_col->DebugString()  // includes newline
       << "column: " << computed_col->column().DebugString() << " with type "
@@ -2273,7 +1977,7 @@ absl::Status Validator::ValidateResolvedComputedColumn(
 
   if (expr->Is<ResolvedAggregateFunctionCall>()) {
     return ValidateResolvedAggregateComputedColumn(
-        computed_col, visible_columns, visible_parameters,
+        computed_col, /*input_scan_visible_columns=*/nullptr,
         available_side_effect_columns);
   }
 
@@ -2281,41 +1985,33 @@ absl::Status Validator::ValidateResolvedComputedColumn(
 }
 
 absl::Status Validator::ValidateResolvedComputedColumnList(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     absl::Span<const std::unique_ptr<const ResolvedComputedColumn>>
         computed_column_list) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   for (const auto& computed_column : computed_column_list) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumn(
-        visible_columns, visible_parameters, computed_column.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumn(computed_column.get()));
   }
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedComputedColumnList(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     absl::Span<const std::unique_ptr<const ResolvedComputedColumnBase>>
         computed_column_list) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   for (const auto& computed_column : computed_column_list) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumn(
-        visible_columns, visible_parameters, computed_column.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumn(computed_column.get()));
   }
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateGroupingFunctionCallList(
-    const std::set<ResolvedColumn>& visible_columns,
     absl::Span<const std::unique_ptr<const ResolvedGroupingCall>>
         grouping_call_list,
     const std::set<ResolvedColumn>& group_by_columns) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   for (const auto& grouping_call : grouping_call_list) {
+    GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(grouping_call->output_column()));
     VALIDATOR_RET_CHECK(grouping_call->output_column().type()->IsInt64());
-    GOOGLESQL_RETURN_IF_ERROR(CheckColumnIsPresentInColumnSet(
-        grouping_call->output_column(), visible_columns));
     GOOGLESQL_RETURN_IF_ERROR(CheckColumnIsPresentInColumnSet(
         grouping_call->group_by_column()->column(), group_by_columns));
   }
@@ -2323,29 +2019,23 @@ absl::Status Validator::ValidateGroupingFunctionCallList(
 }
 
 absl::Status Validator::ValidateResolvedOutputColumn(
-    const std::set<ResolvedColumn>& visible_columns,
     const ResolvedOutputColumn* output_column) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   VALIDATOR_RET_CHECK(nullptr != output_column);
   PushErrorContext push(this, output_column);
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnIsPresentInColumnSet(output_column->column(),
-                                                  visible_columns));
+  VALIDATOR_RET_CHECK(output_column->column().IsInitialized());
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedOutputColumnList(
-    absl::Span<const ResolvedColumn> visible_columns,
     absl::Span<const std::unique_ptr<const ResolvedOutputColumn>>
         output_column_list,
     bool is_value_table) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   VALIDATOR_RET_CHECK(!output_column_list.empty())
       << "Statement must produce at least one output column";
-  const std::set<ResolvedColumn> visible_columns_set(visible_columns.begin(),
-                                                     visible_columns.end());
   for (const auto& output_column : output_column_list) {
-    GOOGLESQL_RETURN_IF_ERROR(
-        ValidateResolvedOutputColumn(visible_columns_set, output_column.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumn(output_column.get()));
   }
   if (is_value_table) {
     if (output_column_list.size() != 1) {
@@ -2366,10 +2056,8 @@ absl::Status Validator::ValidateResolvedOutputColumnList(
 }
 
 absl::Status Validator::ValidateResolvedOutputSchema(
-    absl::Span<const ResolvedColumn> visible_columns,
     const ResolvedOutputSchema* output_schema) {
-  return ValidateResolvedOutputColumnList(visible_columns,
-                                          output_schema->output_column_list(),
+  return ValidateResolvedOutputColumnList(output_schema->output_column_list(),
                                           output_schema->is_value_table());
 }
 
@@ -2397,12 +2085,16 @@ absl::Status Validator::AddColumnList(
 
 absl::Status Validator::AddColumnFromComputedColumn(
     const ResolvedComputedColumnBase* computed_column,
-    std::set<ResolvedColumn>* visible_columns) {
-  VALIDATOR_RET_CHECK(nullptr != visible_columns && nullptr != computed_column);
+    absl::flat_hash_set<ResolvedColumn>* visible_columns) {
+  VALIDATOR_RET_CHECK(nullptr != computed_column);
   PushErrorContext push(this, computed_column);
+  VALIDATOR_RET_CHECK(computed_column->Is<ResolvedComputedColumnImpl>());
   auto computed_col = computed_column->GetAs<ResolvedComputedColumnImpl>();
+  VALIDATOR_RET_CHECK(computed_col->column().IsInitialized());
   GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(computed_col->column()));
-  visible_columns->insert(computed_col->column());
+  if (visible_columns != nullptr) {
+    visible_columns->insert(computed_col->column());
+  }
   if (computed_column->Is<ResolvedDeferredComputedColumn>()) {
     // This should have been already checked before, but repeating here for
     // future-proofing, in case someone calls this without calling
@@ -2415,28 +2107,21 @@ absl::Status Validator::AddColumnFromComputedColumn(
     const ResolvedColumn& side_effect_column =
         computed_column->GetAs<ResolvedDeferredComputedColumn>()
             ->side_effect_column();
+    VALIDATOR_RET_CHECK(side_effect_column.IsInitialized());
     VALIDATOR_RET_CHECK(side_effect_column.type()->IsBytes());
     GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(side_effect_column));
-    visible_columns->insert(side_effect_column);
+    if (visible_columns != nullptr) {
+      visible_columns->insert(side_effect_column);
+    }
     unconsumed_side_effect_columns_.insert(side_effect_column.column_id());
   }
-  return absl::OkStatus();
-}
-
-absl::Status Validator::AddGroupingFunctionCallColumn(
-    const ResolvedColumn grouping_call_column,
-    std::set<ResolvedColumn>* visible_columns) {
-  VALIDATOR_RET_CHECK(nullptr != visible_columns);
-  GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(grouping_call_column));
-  visible_columns->insert(grouping_call_column);
   return absl::OkStatus();
 }
 
 absl::Status Validator::AddColumnsFromComputedColumnList(
     absl::Span<const std::unique_ptr<const ResolvedComputedColumn>>
         computed_column_list,
-    std::set<ResolvedColumn>* visible_columns) {
-  VALIDATOR_RET_CHECK(nullptr != visible_columns);
+    absl::flat_hash_set<ResolvedColumn>* visible_columns) {
   for (const auto& computed_column : computed_column_list) {
     GOOGLESQL_RETURN_IF_ERROR(
         AddColumnFromComputedColumn(computed_column.get(), visible_columns));
@@ -2447,23 +2132,10 @@ absl::Status Validator::AddColumnsFromComputedColumnList(
 absl::Status Validator::AddColumnsFromComputedColumnList(
     absl::Span<const std::unique_ptr<const ResolvedComputedColumnBase>>
         computed_column_list,
-    std::set<ResolvedColumn>* visible_columns) {
-  VALIDATOR_RET_CHECK(nullptr != visible_columns);
+    absl::flat_hash_set<ResolvedColumn>* visible_columns) {
   for (const auto& computed_column : computed_column_list) {
     GOOGLESQL_RETURN_IF_ERROR(
         AddColumnFromComputedColumn(computed_column.get(), visible_columns));
-  }
-  return absl::OkStatus();
-}
-
-absl::Status Validator::AddColumnsFromGroupingCallList(
-    absl::Span<const std::unique_ptr<const ResolvedGroupingCall>>
-        grouping_call_list,
-    std::set<ResolvedColumn>* visible_columns) {
-  VALIDATOR_RET_CHECK(nullptr != visible_columns);
-  for (const auto& grouping_call : grouping_call_list) {
-    GOOGLESQL_RETURN_IF_ERROR(AddGroupingFunctionCallColumn(
-        grouping_call->output_column(), visible_columns));
   }
   return absl::OkStatus();
 }
@@ -2528,8 +2200,7 @@ absl::Status Validator::ValidateMeasureColumns(const ResolvedScan* scan,
 }
 
 absl::Status Validator::ValidateResolvedTableScan(
-    const ResolvedTableScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedTableScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
@@ -2543,9 +2214,7 @@ absl::Status Validator::ValidateResolvedTableScan(
          "FEATURE_STRING_LITERAL_TABLE_REFERENCES";
 
   if (scan->for_system_time_expr() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(/*visible_columns=*/{},
-                                         /*visible_parameters=*/{},
-                                         scan->for_system_time_expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(scan->for_system_time_expr()));
     VALIDATOR_RET_CHECK(scan->for_system_time_expr()->type()->IsTimestamp())
         << "TableScan has for_system_type_expr with non-TIMESTAMP type: "
         << scan->for_system_time_expr()->type()->DebugString();
@@ -2648,14 +2317,12 @@ absl::Status Validator::ValidateResolvedTableScan(
   return absl::OkStatus();
 }
 
-absl::Status Validator::ValidateResolvedJoinScan(
-    const ResolvedJoinScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+absl::Status Validator::ValidateResolvedJoinScan(const ResolvedJoinScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
   VALIDATOR_RET_CHECK(nullptr != scan->left_scan());
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->left_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->left_scan()));
 
   scan->join_type();  // Mark field as visited.
 
@@ -2663,12 +2330,11 @@ absl::Status Validator::ValidateResolvedJoinScan(
   GOOGLESQL_RETURN_IF_ERROR(
       AddColumnList(scan->left_scan()->column_list(), &left_visible_columns));
 
-  std::set<ResolvedColumn> visible_paramerters_for_rhs;
   if (!scan->is_lateral()) {
     VALIDATOR_RET_CHECK(scan->parameter_list().empty());
-    visible_paramerters_for_rhs = visible_parameters;
   } else {
     for (const auto& col_ref : scan->parameter_list()) {
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(col_ref.get()));
       if (!col_ref->is_correlated()) {
         // If the ref is not already correlated, it must be available from the
         // left scan.
@@ -2681,16 +2347,11 @@ absl::Status Validator::ValidateResolvedJoinScan(
             !googlesql_base::ContainsKey(left_visible_columns, col_ref->column()))
             << "Column cannot come from the left scan";
       }
-      visible_paramerters_for_rhs.insert(col_ref->column());
     }
   }
 
   VALIDATOR_RET_CHECK(nullptr != scan->right_scan());
-
-  // For LATERAL joins, the RHS sees only the lateral list, not the outside
-  // parameters.
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedScan(scan->right_scan(), visible_paramerters_for_rhs));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->right_scan()));
 
   std::set<ResolvedColumn> right_visible_columns;
   GOOGLESQL_RETURN_IF_ERROR(
@@ -2700,12 +2361,8 @@ absl::Status Validator::ValidateResolvedJoinScan(
   VALIDATOR_RET_CHECK(!googlesql_base::SortedContainersHaveIntersection(
       left_visible_columns, right_visible_columns));
 
-  const std::set<ResolvedColumn> visible_columns =
-      googlesql_base::STLSetUnion(left_visible_columns, right_visible_columns);
-
   if (nullptr != scan->join_expr()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         scan->join_expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(scan->join_expr()));
     VALIDATOR_RET_CHECK(scan->join_expr()->type()->IsBool())
         << "JoinScan has join_expr with non-BOOL type: "
         << scan->join_expr()->type()->DebugString();
@@ -2715,8 +2372,6 @@ absl::Status Validator::ValidateResolvedJoinScan(
           << "LEFT JOIN can omit the condition only if it is LATERAL";
     }
   }
-
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
 
   return absl::OkStatus();
 }
@@ -2746,8 +2401,7 @@ absl::Status Validator::ValidateTableNameArrayPathArrayScan(
 }
 
 absl::Status Validator::ValidateResolvedArrayScan(
-    const ResolvedArrayScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedArrayScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
@@ -2755,29 +2409,21 @@ absl::Status Validator::ValidateResolvedArrayScan(
     GOOGLESQL_RETURN_IF_ERROR(ValidateTableNameArrayPathArrayScan(scan));
   }
 
-  std::set<ResolvedColumn> visible_columns;
   if (nullptr != scan->input_scan()) {
-    GOOGLESQL_RETURN_IF_ERROR(
-        ValidateResolvedScan(scan->input_scan(), visible_parameters));
-    GOOGLESQL_RETURN_IF_ERROR(
-        AddColumnList(scan->input_scan()->column_list(), &visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
   }
 
   // Validate named argument `mode`.
   if (scan->array_zip_mode() != nullptr) {
     VALIDATOR_RET_CHECK(scan->array_zip_mode()->type()->IsEnum());
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         scan->array_zip_mode()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(scan->array_zip_mode()));
   }
 
   VALIDATOR_RET_CHECK_EQ(scan->array_expr_list_size(),
                          scan->element_column_list_size());
-  // Each array expression sees only the input columns, not the element
-  // columns of other arrays in the same scan. Those are added afterwards.
   for (int i = 0; i < scan->array_expr_list_size(); ++i) {
     VALIDATOR_RET_CHECK(scan->array_expr_list(i) != nullptr);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         scan->array_expr_list(i)));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(scan->array_expr_list(i)));
     const Type* expr_type = scan->array_expr_list(i)->type();
     const Type* element_type = nullptr;
     if (expr_type->IsArray()) {
@@ -2799,42 +2445,31 @@ absl::Status Validator::ValidateResolvedArrayScan(
 
     GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(element_column));
   }
-  visible_columns.insert(scan->element_column_list().begin(),
-                         scan->element_column_list().end());
 
   if (nullptr != scan->array_offset_column()) {
     GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(scan->array_offset_column()->column()));
-    visible_columns.insert(scan->array_offset_column()->column());
   }
   if (nullptr != scan->join_expr()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         scan->join_expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(scan->join_expr()));
     VALIDATOR_RET_CHECK(scan->join_expr()->type()->IsBool())
         << "ArrayScan has join_expr with non-BOOL type: "
         << scan->join_expr()->type()->DebugString();
   }
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
   scan->is_outer();  // Mark field as visited.
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedFilterScan(
-    const ResolvedFilterScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedFilterScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
   VALIDATOR_RET_CHECK(nullptr != scan->input_scan());
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
   VALIDATOR_RET_CHECK(nullptr != scan->filter_expr());
-  GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(visible_columns, visible_parameters,
-                                   scan->filter_expr()));
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(scan->filter_expr()));
 
   return absl::OkStatus();
 }
@@ -2846,8 +2481,7 @@ static bool Contains(const std::set<T> set, const T& element) {
 
 absl::Status Validator::ValidateResolvedAggregateComputedColumn(
     const ResolvedComputedColumnImpl* computed_column,
-    const std::set<ResolvedColumn>& input_scan_visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
+    const std::set<ResolvedColumn>* input_scan_visible_columns,
     const std::set<ResolvedColumn>& available_side_effect_columns) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, computed_column);
@@ -2874,30 +2508,29 @@ absl::Status Validator::ValidateResolvedAggregateComputedColumn(
   const ResolvedAggregateFunctionCall* aggregate_function_call =
       computed_column->expr()->GetAs<ResolvedAggregateFunctionCall>();
 
-  // Intended difference: the annotations are deliberately looser here. They
-  // give the whole aggregate (including ORDER BY and LIMIT) the group-by
-  // columns too, because multi-level aggregates need them and the annotations
-  // can't give them to only some parts of the call. This check enforces the
-  // stricter rule, that ORDER BY and LIMIT see only the input columns.
-  ScopedSkipColumnVisibilityComparison skip_comparison(this);
+  // The column visibility annotations are looser than the actual requirement
+  // here: because multi-level aggregates need `group_by_list` and the
+  // annotations cannot exclude it from just `order_by_item_list` on
+  // non-multi-level calls, they would allow `order_by_item_list` to reference
+  // `group_by_list` columns as well. This check enforces the stricter rule that
+  // `order_by_item_list` may only reference `input_scan` columns (`limit` is
+  // already restricted to constant expressions by `expr_must_be_constant`).
   return ValidateOrderByAndLimitClausesOfAggregateFunctionCall(
-      input_scan_visible_columns, visible_parameters, aggregate_function_call);
+      input_scan_visible_columns, aggregate_function_call);
 }
 
 absl::Status Validator::ValidateResolvedAggregateScanBase(
-    const ResolvedAggregateScanBase* scan,
-    const std::set<ResolvedColumn>& visible_parameters,
-    std::set<ResolvedColumn>* input_scan_visible_columns) {
+    const ResolvedAggregateScanBase* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
   VALIDATOR_RET_CHECK(nullptr != scan->input_scan());
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
+  std::set<ResolvedColumn> input_scan_visible_columns;
   GOOGLESQL_RETURN_IF_ERROR(AddColumnList(scan->input_scan()->column_list(),
-                                input_scan_visible_columns));
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(
-      *input_scan_visible_columns, visible_parameters, scan->group_by_list()));
+                                &input_scan_visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(scan->group_by_list()));
 
   if (language_options_.LanguageFeatureEnabled(FEATURE_COLLATION_SUPPORT)) {
     if (scan->collation_list_size() != 0) {
@@ -2913,25 +2546,7 @@ absl::Status Validator::ValidateResolvedAggregateScanBase(
     GOOGLESQL_RET_CHECK_EQ(scan->collation_list_size(), 0);
   }
 
-  // Capture aggregation input columns to validate group rows scan later.
-  // We add to input_columns_for_group_rows_ rather than replacing it so that
-  // outer aggregation columns remain visible for nested GROUP ROWS references.
-  std::set<ResolvedColumn> previous_input_columns_for_group_rows =
-      input_columns_for_group_rows_;
-  input_columns_for_group_rows_.insert(input_scan_visible_columns->begin(),
-                                       input_scan_visible_columns->end());
-  absl::Cleanup cleanup = [this, previous_input_columns_for_group_rows]() {
-    input_columns_for_group_rows_ = previous_input_columns_for_group_rows;
-  };
-
-  // Make aggregate group by columns visible to the aggregate list.
-  std::set<ResolvedColumn> aggregate_visible_columns =
-      *input_scan_visible_columns;
-  AddColumnsFromComputedColumnListWithoutValidation<ResolvedComputedColumn>(
-      scan->group_by_list(), aggregate_visible_columns);
-
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(
-      aggregate_visible_columns, visible_parameters, scan->aggregate_list()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(scan->aggregate_list()));
 
   std::set<ResolvedColumn> generated_side_effect_columns;
   for (const auto& computed_column : scan->aggregate_list()) {
@@ -2949,8 +2564,7 @@ absl::Status Validator::ValidateResolvedAggregateScanBase(
         RESOLVED_AGGREGATE_FUNCTION_CALL) {
       GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateComputedColumn(
           computed_column->GetAs<ResolvedComputedColumnImpl>(),
-          *input_scan_visible_columns, visible_parameters,
-          generated_side_effect_columns));
+          &input_scan_visible_columns, generated_side_effect_columns));
     } else if (computed_column->expr()->node_kind() == RESOLVED_SUBQUERY_EXPR) {
       const ResolvedSubqueryExpr* subquery_expr =
           computed_column->expr()->GetAs<ResolvedSubqueryExpr>();
@@ -2996,35 +2610,24 @@ absl::Status Validator::ValidateResolvedAggregateScanBase(
 }
 
 absl::Status Validator::ValidateResolvedAggregateScan(
-    const ResolvedAggregateScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedAggregateScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
-  std::set<ResolvedColumn> input_scan_visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateScanBase(
-      scan, visible_parameters, &input_scan_visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateScanBase(scan));
 
   std::set<ResolvedColumn> group_by_columns;
   for (const auto& group_by_column : scan->group_by_list()) {
     group_by_columns.insert(group_by_column->column());
   }
 
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->aggregate_list(),
-                                                   &visible_columns));
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->group_by_list(),
-                                                   &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->aggregate_list()));
+  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->group_by_list()));
 
-  // Validate grouping_call_list after adding the group_by_list to visible
-  // columns.
   if (!scan->grouping_call_list().empty()) {
-    GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromGroupingCallList(scan->grouping_call_list(),
-                                                   &visible_columns));
-    GOOGLESQL_RETURN_IF_ERROR(ValidateGroupingFunctionCallList(
-        visible_columns, scan->grouping_call_list(), group_by_columns));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateGroupingFunctionCallList(scan->grouping_call_list(),
+                                                     group_by_columns));
   }
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
 
   return absl::OkStatus();
 }
@@ -3032,8 +2635,6 @@ absl::Status Validator::ValidateResolvedAggregateScan(
 absl::Status
 Validator::ValidateGroupSelectionThresholdExprWithMinPrivacyUnitsPerGroup(
     const ResolvedExpr* group_threshold_expr,
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const std::unique_ptr<const ResolvedOption>&
         min_privacy_units_per_group_option,
     absl::string_view expression_name) {
@@ -3051,8 +2652,7 @@ Validator::ValidateGroupSelectionThresholdExprWithMinPrivacyUnitsPerGroup(
           ->value()
           .is_null()) {
     return ValidateGroupSelectionThresholdExprWithoutMinPrivacyUnitsPerGroup(
-        group_threshold_expr, visible_columns, visible_parameters,
-        expression_name);
+        group_threshold_expr, expression_name);
   }
 
   // Check that the statement is an if condition and obtain the parameter
@@ -3083,10 +2683,6 @@ Validator::ValidateGroupSelectionThresholdExprWithMinPrivacyUnitsPerGroup(
 
   VALIDATOR_RET_CHECK(
       exact_count_distinct_privacy_units_col->Is<ResolvedColumnRef>());
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnIsPresentInColumnSet(
-      exact_count_distinct_privacy_units_col->GetAs<ResolvedColumnRef>()
-          ->column(),
-      visible_columns));
   VALIDATOR_RET_CHECK(min_privacy_units_per_group_expr->Is<ResolvedLiteral>());
 
   // The then expression should be noisy_count_distinct_privacy_units -
@@ -3106,8 +2702,7 @@ Validator::ValidateGroupSelectionThresholdExprWithMinPrivacyUnitsPerGroup(
 
   GOOGLESQL_RETURN_IF_ERROR(
       ValidateGroupSelectionThresholdExprWithoutMinPrivacyUnitsPerGroup(
-          noisy_count_distinct_privacy_units, visible_columns,
-          visible_parameters, expression_name));
+          noisy_count_distinct_privacy_units, expression_name));
   VALIDATOR_RET_CHECK(decrease_threshold_by_expr->Is<ResolvedLiteral>());
   const Value& decrease_threshold_value =
       decrease_threshold_by_expr->GetAs<ResolvedLiteral>()->value();
@@ -3136,16 +2731,12 @@ Validator::ValidateGroupSelectionThresholdExprWithMinPrivacyUnitsPerGroup(
 absl::Status
 Validator::ValidateGroupSelectionThresholdExprWithoutMinPrivacyUnitsPerGroup(
     const ResolvedExpr* group_threshold_expr,
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     absl::string_view expression_name) {
   VALIDATOR_RET_CHECK(group_threshold_expr != nullptr);
   VALIDATOR_RET_CHECK(group_threshold_expr->type()->IsNumerical());
 
   if (group_threshold_expr->Is<ResolvedColumnRef>()) {
-    GOOGLESQL_RETURN_IF_ERROR(CheckColumnIsPresentInColumnSet(
-        group_threshold_expr->GetAs<ResolvedColumnRef>()->column(),
-        visible_columns));
+    // Validated by ValidateResolvedExpr and ColumnVisibilityChecker.
   } else if (group_threshold_expr->Is<ResolvedGetProtoField>()) {
     // We expect group_threshold_expr be exactly of the following structure:
     // ResolvedGetProtoField -> ResolvedGetProtoField -> ResolvedColumnRef.
@@ -3161,14 +2752,6 @@ Validator::ValidateGroupSelectionThresholdExprWithoutMinPrivacyUnitsPerGroup(
                             ->GetAs<ResolvedGetProtoField>()
                             ->expr()
                             ->Is<ResolvedColumnRef>());
-    GOOGLESQL_RETURN_IF_ERROR(CheckColumnIsPresentInColumnSet(
-        group_threshold_expr->GetAs<ResolvedGetProtoField>()
-            ->expr()
-            ->GetAs<ResolvedGetProtoField>()
-            ->expr()
-            ->GetAs<ResolvedColumnRef>()
-            ->column(),
-        visible_columns));
   } else if (group_threshold_expr->Is<ResolvedFunctionCall>()) {
     // We expect group_threshold_expr have exactly the following structure:
     // ResolvedFunctionCall -> ResolvedFunctionCall  -> ResolvedColumnRef.
@@ -3184,14 +2767,6 @@ Validator::ValidateGroupSelectionThresholdExprWithoutMinPrivacyUnitsPerGroup(
                             ->GetAs<ResolvedFunctionCall>()
                             ->argument_list(0)
                             ->Is<ResolvedColumnRef>());
-    GOOGLESQL_RETURN_IF_ERROR(CheckColumnIsPresentInColumnSet(
-        group_threshold_expr->GetAs<ResolvedFunctionCall>()
-            ->argument_list(0)
-            ->GetAs<ResolvedFunctionCall>()
-            ->argument_list(0)
-            ->GetAs<ResolvedColumnRef>()
-            ->column(),
-        visible_columns));
   } else {
     VALIDATOR_RET_CHECK_FAIL()
         << "Unexpected expression type for " << expression_name << ": "
@@ -3202,8 +2777,6 @@ Validator::ValidateGroupSelectionThresholdExprWithoutMinPrivacyUnitsPerGroup(
 
 absl::Status Validator::ValidateGroupSelectionThresholdExpr(
     const ResolvedExpr* group_threshold_expr,
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     absl::Span<const std::unique_ptr<const ResolvedOption>> scan_options,
     absl::string_view expression_name) {
   if (group_threshold_expr == nullptr) {
@@ -3211,8 +2784,7 @@ absl::Status Validator::ValidateGroupSelectionThresholdExpr(
   }
   // The group threshold expression has a special form, which we validate below.
   // First and foremost, it has to be a valid expression, though.
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       group_threshold_expr));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(group_threshold_expr));
   if (language_options_.LanguageFeatureEnabled(
           FEATURE_DIFFERENTIAL_PRIVACY_MIN_PRIVACY_UNITS_PER_GROUP)) {
     auto is_min_privacy_units_per_group =
@@ -3225,13 +2797,11 @@ absl::Status Validator::ValidateGroupSelectionThresholdExpr(
         it != scan_options.end()) {
       // Found the `min_privacy_units_per_group` option.
       return ValidateGroupSelectionThresholdExprWithMinPrivacyUnitsPerGroup(
-          group_threshold_expr, visible_columns, visible_parameters, *it,
-          expression_name);
+          group_threshold_expr, *it, expression_name);
     }
   }
   return ValidateGroupSelectionThresholdExprWithoutMinPrivacyUnitsPerGroup(
-      group_threshold_expr, visible_columns, visible_parameters,
-      expression_name);
+      group_threshold_expr, expression_name);
 }
 
 // Validates that the aggregate scan has no multi-level aggregates.
@@ -3278,17 +2848,14 @@ absl::Status Validator::ValidateFeatureIsEnabledForWithModifier(
 }
 
 absl::Status Validator::ValidateResolvedAnonymizedAggregateScan(
-    const ResolvedAnonymizedAggregateScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedAnonymizedAggregateScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
   GOOGLESQL_RETURN_IF_ERROR(ValidateFeatureIsEnabledForWithModifier(
       FEATURE_ANONYMIZATION, WithModifierMode::ANONYMIZATION));
 
-  std::set<ResolvedColumn> input_scan_visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateScanBase(
-      scan, visible_parameters, &input_scan_visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateScanBase(scan));
 
   // Multi-level aggregation is currently not supported for Anonymized aggregate
   // scans.
@@ -3296,15 +2863,11 @@ absl::Status Validator::ValidateResolvedAnonymizedAggregateScan(
   // `AGG` function calls are not supported for Anonymized aggregate scans.
   GOOGLESQL_RETURN_IF_ERROR(ValidateAggregateScanHasNoAggFunctionCall(scan));
 
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->aggregate_list(),
-                                                   &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->aggregate_list()));
   GOOGLESQL_RETURN_IF_ERROR(ValidateGroupSelectionThresholdExpr(
-      scan->k_threshold_expr(), visible_columns, visible_parameters,
-      scan->anonymization_option_list(), "k_threshold_expr"));
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->group_by_list(),
-                                                   &visible_columns));
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
+      scan->k_threshold_expr(), scan->anonymization_option_list(),
+      "k_threshold_expr"));
+  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->group_by_list()));
 
   GOOGLESQL_RETURN_IF_ERROR(ValidateGroupingSetListAreEmpty(scan->grouping_set_list(),
                                                   scan->rollup_column_list()));
@@ -3312,21 +2875,18 @@ absl::Status Validator::ValidateResolvedAnonymizedAggregateScan(
   return ValidateOptionsList(
       scan->anonymization_option_list(),
       options_.allowed_hints_and_options.anonymization_options_lower,
-      /*visible_columns=*/{}, "anonymization");
+      "anonymization");
 }
 
 absl::Status Validator::ValidateResolvedDifferentialPrivacyAggregateScan(
-    const ResolvedDifferentialPrivacyAggregateScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedDifferentialPrivacyAggregateScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
   GOOGLESQL_RETURN_IF_ERROR(ValidateFeatureIsEnabledForWithModifier(
       FEATURE_DIFFERENTIAL_PRIVACY, WithModifierMode::DIFFERENTIAL_PRIVACY));
 
-  std::set<ResolvedColumn> input_scan_visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateScanBase(
-      scan, visible_parameters, &input_scan_visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateScanBase(scan));
 
   // Multi-level aggregation is currently not supported for Differential Privacy
   // aggregate scans.
@@ -3335,16 +2895,11 @@ absl::Status Validator::ValidateResolvedDifferentialPrivacyAggregateScan(
   // scans.
   GOOGLESQL_RETURN_IF_ERROR(ValidateAggregateScanHasNoAggFunctionCall(scan));
 
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->aggregate_list(),
-                                                   &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->aggregate_list()));
   GOOGLESQL_RETURN_IF_ERROR(ValidateGroupSelectionThresholdExpr(
-      scan->group_selection_threshold_expr(), visible_columns,
-      visible_parameters, scan->option_list(),
+      scan->group_selection_threshold_expr(), scan->option_list(),
       "group_selection_threshold_expr"));
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->group_by_list(),
-                                                   &visible_columns));
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->group_by_list()));
 
   GOOGLESQL_RETURN_IF_ERROR(ValidateGroupingSetListAreEmpty(scan->grouping_set_list(),
                                                   scan->rollup_column_list()));
@@ -3352,20 +2907,17 @@ absl::Status Validator::ValidateResolvedDifferentialPrivacyAggregateScan(
   return ValidateOptionsList(
       scan->option_list(),
       options_.allowed_hints_and_options.differential_privacy_options_lower,
-      input_scan_visible_columns, "differential privacy");
+      "differential privacy");
 }
 
 absl::Status Validator::ValidateResolvedAggregationThresholdAggregateScan(
-    const ResolvedAggregationThresholdAggregateScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedAggregationThresholdAggregateScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
   GOOGLESQL_RETURN_IF_ERROR(ValidateFeatureIsEnabledForWithModifier(
       FEATURE_AGGREGATION_THRESHOLD, WithModifierMode::AGGREGATION_THRESHOLD));
 
-  std::set<ResolvedColumn> input_scan_visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateScanBase(
-      scan, visible_parameters, &input_scan_visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateScanBase(scan));
 
   // Multi-level aggregation is currently not supported for Aggregation
   // Threshold aggregate scans.
@@ -3374,23 +2926,18 @@ absl::Status Validator::ValidateResolvedAggregationThresholdAggregateScan(
   // scans.
   GOOGLESQL_RETURN_IF_ERROR(ValidateAggregateScanHasNoAggFunctionCall(scan));
 
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->aggregate_list(),
-                                                   &visible_columns));
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->group_by_list(),
-                                                   &visible_columns));
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->aggregate_list()));
+  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->group_by_list()));
 
-  return ValidateOptionsList(
-      scan->option_list(), GetAllowedAggregationThresholdOptions(),
-      input_scan_visible_columns, "aggregation_threshold");
+  return ValidateOptionsList(scan->option_list(),
+                             GetAllowedAggregationThresholdOptions(),
+                             "aggregation_threshold");
 }
 
 absl::Status Validator::ValidatePercentArgument(const ResolvedExpr* expr) {
   VALIDATOR_RET_CHECK(expr != nullptr);
   PushErrorContext push(this, expr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-      /*visible_columns=*/{}, /*visible_parameters=*/{}, expr));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(expr));
   VALIDATOR_RET_CHECK(expr->node_kind() == RESOLVED_LITERAL ||
                       expr->node_kind() == RESOLVED_PARAMETER)
       << "PERCENT argument is of incorrect kind: " << expr->node_kind_string();
@@ -3419,13 +2966,12 @@ absl::Status Validator::ValidatePercentArgument(const ResolvedExpr* expr) {
 }
 
 absl::Status Validator::ValidateResolvedSampleScan(
-    const ResolvedSampleScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedSampleScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
   VALIDATOR_RET_CHECK(nullptr != scan->input_scan());
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   VALIDATOR_RET_CHECK(!scan->method().empty());
   VALIDATOR_RET_CHECK(nullptr != scan->size());
@@ -3447,26 +2993,17 @@ absl::Status Validator::ValidateResolvedSampleScan(
         /*context_msg=*/"Sample repeatable argument"));
   }
 
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
-
   if (!scan->partition_by_list().empty()) {
     VALIDATOR_RET_CHECK_EQ(ResolvedSampleScan::ROWS, unit);
     VALIDATOR_RET_CHECK_EQ("RESERVOIR", absl::AsciiStrToUpper(scan->method()));
-    // PARTITION BY is evaluated on the input rows, so it can't see the
-    // weight column, which is computed by the sampling.
     for (const auto& partition_by_expr : scan->partition_by_list()) {
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-          visible_columns, /*visible_parameters=*/{}, partition_by_expr.get()));
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(partition_by_expr.get()));
     }
   }
 
   if (nullptr != scan->weight_column()) {
     GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(scan->weight_column()->column()));
-    visible_columns.insert(scan->weight_column()->column());
   }
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
 
   return absl::OkStatus();
 }
@@ -3484,8 +3021,7 @@ absl::Status Validator::ValidateResolvedUnsetArgumentScan(
 }
 
 absl::Status Validator::ValidateResolvedAlignScan(
-    const ResolvedAlignScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedAlignScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
   VALIDATOR_RET_CHECK(
@@ -3494,35 +3030,26 @@ absl::Status Validator::ValidateResolvedAlignScan(
 
   // Validate input_scan
   VALIDATOR_RET_CHECK(scan->input_scan() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
-
-  std::set<ResolvedColumn> input_scan_visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnList(scan->input_scan()->column_list(),
-                                &input_scan_visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   // Validate timestamp_column
   VALIDATOR_RET_CHECK(scan->timestamp_column() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(input_scan_visible_columns,
-                                       visible_parameters,
-                                       scan->timestamp_column()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(scan->timestamp_column()));
   VALIDATOR_RET_CHECK(scan->timestamp_column()->type()->IsTimestamp());
 
   // Validate period
   VALIDATOR_RET_CHECK(scan->period() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(/*visible_columns=*/{},
-                                       visible_parameters, scan->period()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(scan->period()));
   VALIDATOR_RET_CHECK(scan->period()->type()->IsInterval());
 
   // Validate origin
   if (scan->origin() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(/*visible_columns=*/{},
-                                         visible_parameters, scan->origin()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(scan->origin()));
     VALIDATOR_RET_CHECK(scan->origin()->type()->IsTimestamp());
   }
 
   if (scan->output_within() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWithinBounds(scan->output_within(),
-                                                 visible_parameters));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWithinBounds(scan->output_within()));
     const ResolvedWithinBoundExpr* lower_bound =
         scan->output_within()->lower_bound();
     const ResolvedWithinBoundExpr* upper_bound =
@@ -3546,16 +3073,13 @@ absl::Status Validator::ValidateResolvedAlignScan(
     }
   }
 
-  std::set<ResolvedColumn> estimator_visible_columns;
   // Partitioning columns can never be duplicates nor correlated, and must
   // come from the input scan directly.
   absl::flat_hash_set<ResolvedColumn> partitioning_columns_seen;
   // Validate partition_by_list
   for (const auto& partition_by_col : scan->partition_by_list()) {
     VALIDATOR_RET_CHECK(partition_by_col != nullptr);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(input_scan_visible_columns,
-                                         visible_parameters,
-                                         partition_by_col.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(partition_by_col.get()));
 
     std::string type_description;
     if (!partition_by_col->type()->SupportsPartitioning(language_options_,
@@ -3571,7 +3095,6 @@ absl::Status Validator::ValidateResolvedAlignScan(
     VALIDATOR_RET_CHECK(
         partitioning_columns_seen.insert(partition_by_col->column()).second)
         << "Duplicate partitioning column " << partition_by_col->DebugString();
-    estimator_visible_columns.insert(partition_by_col->column());
   }
   for (const auto& computed_column : scan->estimator_function_list()) {
     GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(computed_column->column()));
@@ -3588,12 +3111,8 @@ absl::Status Validator::ValidateResolvedAlignScan(
            "not support a WITHIN clause";
   }
 
-  estimator_visible_columns.insert(scan->aligned_timestamp_column());
-  estimator_visible_columns.insert(input_scan_visible_columns.begin(),
-                                   input_scan_visible_columns.end());
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(
-      estimator_visible_columns, visible_parameters,
-      scan->estimator_function_list()));
+  GOOGLESQL_RETURN_IF_ERROR(
+      ValidateResolvedComputedColumnList(scan->estimator_function_list()));
 
   GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(scan->aligned_timestamp_column()));
   VALIDATOR_RET_CHECK(scan->aligned_timestamp_column().type()->IsTimestamp());
@@ -3626,8 +3145,7 @@ absl::Status Validator::ValidateResolvedAlignScan(
 }
 
 absl::Status Validator::ValidateResolvedWithinBoundExpr(
-    const ResolvedWithinBoundExpr* within_bound_expr,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedWithinBoundExpr* within_bound_expr) {
   VALIDATOR_RET_CHECK(within_bound_expr != nullptr);
   PushErrorContext push(this, within_bound_expr);
 
@@ -3653,9 +3171,7 @@ absl::Status Validator::ValidateResolvedWithinBoundExpr(
           << within_bound_expr->GetBoundKindString()
           << " must specify a bound expression of type INT64 or DOUBLE\n"
           << within_bound_expr->DebugString();
-      return ValidateResolvedExpr(
-          /*visible_columns=*/{}, visible_parameters,
-          within_bound_expr->expr());
+      return ValidateResolvedExpr(within_bound_expr->expr());
     case ResolvedWithinBoundExpr::INTERVAL_PRECEDING:
     case ResolvedWithinBoundExpr::INTERVAL_FOLLOWING:
       VALIDATOR_RET_CHECK(within_bound_expr->expr() != nullptr &&
@@ -3664,9 +3180,7 @@ absl::Status Validator::ValidateResolvedWithinBoundExpr(
           << within_bound_expr->GetBoundKindString()
           << " must specify a bound expression of type INTERVAL\n"
           << within_bound_expr->DebugString();
-      return ValidateResolvedExpr(
-          /*visible_columns=*/{}, visible_parameters,
-          within_bound_expr->expr());
+      return ValidateResolvedExpr(within_bound_expr->expr());
     case ResolvedWithinBoundExpr::TIMESTAMP:
       VALIDATOR_RET_CHECK(within_bound_expr->expr() != nullptr &&
                           within_bound_expr->expr()->type()->IsTimestamp())
@@ -3674,23 +3188,20 @@ absl::Status Validator::ValidateResolvedWithinBoundExpr(
           << within_bound_expr->GetBoundKindString()
           << " must specify a bound expression of type TIMESTAMP\n"
           << within_bound_expr->DebugString();
-      return ValidateResolvedExpr(
-          /*visible_columns=*/{}, visible_parameters,
-          within_bound_expr->expr());
+      return ValidateResolvedExpr(within_bound_expr->expr());
   }
 }
 
 absl::Status Validator::ValidateResolvedWithinBounds(
-    const ResolvedWithinBounds* within_bounds,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedWithinBounds* within_bounds) {
   VALIDATOR_RET_CHECK(within_bounds != nullptr);
   PushErrorContext push(this, within_bounds);
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWithinBoundExpr(within_bounds->lower_bound(),
-                                                  visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(
+      ValidateResolvedWithinBoundExpr(within_bounds->lower_bound()));
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWithinBoundExpr(within_bounds->upper_bound(),
-                                                  visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(
+      ValidateResolvedWithinBoundExpr(within_bounds->upper_bound()));
 
   const ResolvedWithinBoundExpr* lower_bound = within_bounds->lower_bound();
   const ResolvedWithinBoundExpr* upper_bound = within_bounds->upper_bound();
@@ -3749,38 +3260,29 @@ absl::Status Validator::CheckColumnIdWasCreated(const ResolvedColumn& column) {
 }
 
 absl::Status Validator::ValidateResolvedAnalyticScan(
-    const ResolvedAnalyticScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedAnalyticScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
   VALIDATOR_RET_CHECK(nullptr != scan->input_scan());
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
-
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   for (const std::unique_ptr<const ResolvedAnalyticFunctionGroup>& group :
        scan->function_group_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAnalyticFunctionGroup(
-        group.get(), visible_columns, visible_parameters));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAnalyticFunctionGroup(group.get()));
   }
 
   for (const std::unique_ptr<const ResolvedAnalyticFunctionGroup>& group :
        scan->function_group_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(
-        group->analytic_function_list(), &visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(
+        AddColumnsFromComputedColumnList(group->analytic_function_list()));
   }
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedAnalyticFunctionGroup(
-    const ResolvedAnalyticFunctionGroup* group,
-    const std::set<ResolvedColumn>& input_visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedAnalyticFunctionGroup* group) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, group);
 
@@ -3788,8 +3290,7 @@ absl::Status Validator::ValidateResolvedAnalyticFunctionGroup(
     VALIDATOR_RET_CHECK(computed_column->Is<ResolvedComputedColumn>());
     const ResolvedAnalyticFunctionCall* analytic_function_call =
         computed_column->expr()->GetAs<ResolvedAnalyticFunctionCall>();
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        input_visible_columns, visible_parameters, analytic_function_call));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(analytic_function_call));
 
     const Function* analytic_function = analytic_function_call->function();
     const std::string function_name = analytic_function->Name();
@@ -3862,28 +3363,23 @@ absl::Status Validator::ValidateResolvedAnalyticFunctionGroup(
 
     if (analytic_function_call->window_frame() != nullptr) {
       GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWindowFrame(
-          input_visible_columns, visible_parameters, group->order_by(),
-          analytic_function_call->window_frame()));
+          group->order_by(), analytic_function_call->window_frame()));
     }
   }
 
   if (group->partition_by() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWindowPartitioning(
-        group->partition_by(), input_visible_columns, visible_parameters));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWindowPartitioning(group->partition_by()));
   }
 
   if (group->order_by() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWindowOrdering(
-        group->order_by(), input_visible_columns, visible_parameters));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWindowOrdering(group->order_by()));
   }
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedWindowPartitioning(
-    const ResolvedWindowPartitioning* partition_by,
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedWindowPartitioning* partition_by) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   GOOGLESQL_RETURN_IF_ERROR(ValidateHintList(partition_by->hint_list()));
 
@@ -3896,8 +3392,7 @@ absl::Status Validator::ValidateResolvedWindowPartitioning(
              << " does not support partitioning:\n"
              << column_ref->DebugString();
     }
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         column_ref.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(column_ref.get()));
   }
   if (language_options_.LanguageFeatureEnabled(FEATURE_COLLATION_SUPPORT)) {
     if (!partition_by->collation_list().empty()) {
@@ -3918,9 +3413,7 @@ absl::Status Validator::ValidateResolvedWindowPartitioning(
 }
 
 absl::Status Validator::ValidateResolvedWindowOrdering(
-    const ResolvedWindowOrdering* order_by,
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedWindowOrdering* order_by) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   GOOGLESQL_RETURN_IF_ERROR(ValidateHintList(order_by->hint_list()));
 
@@ -3933,15 +3426,12 @@ absl::Status Validator::ValidateResolvedWindowOrdering(
              << " does not support ordering:\n"
              << order_by_item->column_ref()->DebugString();
     }
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOrderByItem(
-        visible_columns, visible_parameters, order_by_item.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOrderByItem(order_by_item.get()));
   }
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedWindowFrame(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedWindowOrdering* window_ordering,
     const ResolvedWindowFrame* window_frame) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
@@ -3958,11 +3448,9 @@ absl::Status Validator::ValidateResolvedWindowFrame(
       << window_frame->DebugString();
 
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWindowFrameExpr(
-      visible_columns, visible_parameters, window_ordering,
-      window_frame->frame_unit(), window_frame->start_expr()));
+      window_ordering, window_frame->frame_unit(), window_frame->start_expr()));
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWindowFrameExpr(
-      visible_columns, visible_parameters, window_ordering,
-      window_frame->frame_unit(), window_frame->end_expr()));
+      window_ordering, window_frame->frame_unit(), window_frame->end_expr()));
 
   if (IsEmptyWindowFrame(*window_frame)) {
     return InternalErrorBuilder() << "Window frame must be non-empty";
@@ -3972,8 +3460,6 @@ absl::Status Validator::ValidateResolvedWindowFrame(
 }
 
 absl::Status Validator::ValidateResolvedWindowFrameExpr(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedWindowOrdering* window_ordering,
     const ResolvedWindowFrame::FrameUnit& frame_unit,
     const ResolvedWindowFrameExpr* window_frame_expr) {
@@ -3999,9 +3485,7 @@ absl::Status Validator::ValidateResolvedWindowFrameExpr(
                << " must specify an offset expression:\n"
                << window_frame_expr->DebugString();
       }
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(/*visible_columns=*/{},
-                                           visible_parameters,
-                                           window_frame_expr->expression()));
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(window_frame_expr->expression()));
 
       const ResolvedExpr* order_expr = nullptr;
       if (frame_unit == ResolvedWindowFrame::RANGE) {
@@ -4071,14 +3555,10 @@ absl::Status Validator::ValidateResolvedWindowFrameExprType(
 
 absl::Status Validator::ValidateResolvedSetOperationItem(
     const ResolvedSetOperationItem* input_item,
-    const ResolvedColumnList& output_column_list,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedColumnList& output_column_list) {
   PushErrorContext push(this, input_item);
   const ResolvedScan* input_scan = input_item->scan();
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(input_scan, visible_parameters));
-
-  const std::set<ResolvedColumn> produced_columns(
-      input_scan->column_list().begin(), input_scan->column_list().end());
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(input_scan));
 
   // <output_column_list>, which corresponds with the column list of the
   // enclosing set operation, matches 1:1 with the <output_column_list> from the
@@ -4096,25 +3576,19 @@ absl::Status Validator::ValidateResolvedSetOperationItem(
         << " with type: " << input_column.type()->DebugString()
         << " Output column " << output_column_list.at(i).DebugString()
         << " with type: " << output_column_list.at(i).type()->DebugString();
-
-    VALIDATOR_RET_CHECK(googlesql_base::ContainsKey(produced_columns, input_column))
-        << "SetOperation input scan does not produce column referenced in "
-           "output_column_list: "
-        << input_column.DebugString();
   }
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedSetOperationScan(
-    const ResolvedSetOperationScan* set_op_scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedSetOperationScan* set_op_scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, set_op_scan);
   VALIDATOR_RET_CHECK_GE(set_op_scan->input_item_list_size(), 2);
 
   for (const auto& input_item : set_op_scan->input_item_list()) {
     GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedSetOperationItem(
-        input_item.get(), set_op_scan->column_list(), visible_parameters));
+        input_item.get(), set_op_scan->column_list()));
   }
 
   set_op_scan->op_type();  // Mark field as visited.
@@ -4159,8 +3633,7 @@ absl::Status Validator::ValidateArgumentIsInt64(
     absl::string_view context_msg) {
   VALIDATOR_RET_CHECK(expr != nullptr);
   PushErrorContext push(this, expr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-      /*visible_columns=*/{}, /*visible_parameters=*/{}, expr));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(expr));
 
   VALIDATOR_RET_CHECK(expr->type()->IsInt64())
       << context_msg << " must take INT64";
@@ -4194,8 +3667,7 @@ absl::Status Validator::ValidateTableValuedFunction(
 }
 
 absl::Status Validator::ValidateResolvedLimitOffsetScan(
-    const ResolvedLimitOffsetScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedLimitOffsetScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
@@ -4221,34 +3693,26 @@ absl::Status Validator::ValidateResolvedLimitOffsetScan(
         scan->offset(), validate_constant_nonnegative, kClauseName));
   }
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedProjectScan(
-    const ResolvedProjectScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedProjectScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
   VALIDATOR_RET_CHECK(nullptr != scan->input_scan());
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(
-      visible_columns, visible_parameters, scan->expr_list()));
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnsFromComputedColumnList(scan->expr_list(), &visible_columns));
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(scan->expr_list()));
+  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->expr_list()));
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedTVFScan(
-    const ResolvedTVFScan* resolved_tvf_scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedTVFScan* resolved_tvf_scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, resolved_tvf_scan);
 
@@ -4273,9 +3737,9 @@ absl::Status Validator::ValidateResolvedTVFScan(
     const ResolvedFunctionArgument* resolved_arg =
         resolved_tvf_scan->argument_list(arg_idx);
 
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedFunctionArgument(
-        /*visible_columns=*/{}, visible_parameters, resolved_arg,
-        /*allow_unset_argument_scan=*/true));
+    GOOGLESQL_RETURN_IF_ERROR(
+        ValidateResolvedFunctionArgument(resolved_arg,
+                                         /*allow_unset_argument_scan=*/true));
 
     if (resolved_arg->scan() != nullptr) {
       table_argument_offsets.push_back(arg_idx);
@@ -4575,6 +4039,8 @@ absl::Status Validator::ValidateResolvedTVFScan(
     PushTemplatedCall push_templated(
         this, resolved_tvf_scan->tvf(), resolved_tvf_scan->signature().get(),
         templated_tvf_signature->resolved_templated_query());
+    GOOGLESQL_RETURN_IF_ERROR(CheckColumnVisibility(
+        templated_tvf_signature->resolved_templated_query()));
     GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedQueryStmt(
         templated_tvf_signature->resolved_templated_query()));
   }
@@ -4585,13 +4051,12 @@ absl::Status Validator::ValidateResolvedTVFScan(
 }
 
 absl::Status Validator::ValidateResolvedExecuteAsRoleScan(
-    const ResolvedExecuteAsRoleScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedExecuteAsRoleScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
   VALIDATOR_RET_CHECK(scan->input_scan() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   VALIDATOR_RET_CHECK_EQ(scan->column_list_size(),
                          scan->input_scan()->column_list().size());
@@ -4633,8 +4098,7 @@ absl::Status Validator::ValidateResolvedExecuteAsRoleScan(
 }
 
 absl::Status Validator::ValidateResolvedRelationArgumentScan(
-    const ResolvedRelationArgumentScan* arg_ref,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedRelationArgumentScan* arg_ref) {
   PushErrorContext push(this, arg_ref);
 
   // If we're currently validating a ResolvedCreateTableFunctionStmt, find the
@@ -4657,9 +4121,7 @@ absl::Status Validator::ValidateResolvedRelationArgumentScan(
   return absl::OkStatus();
 }
 
-absl::Status Validator::ValidateResolvedWithScan(
-    const ResolvedWithScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+absl::Status Validator::ValidateResolvedWithScan(const ResolvedWithScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
@@ -4669,25 +4131,18 @@ absl::Status Validator::ValidateResolvedWithScan(
 
   for (const auto& with_entry : scan->with_entry_list()) {
     VALIDATOR_RET_CHECK(nullptr != with_entry);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(with_entry->with_subquery(),
-                                         /*visible_parameters=*/{}));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(with_entry->with_subquery()));
     with_entry->with_query_name();  // Mark visited.
 
     visible_with_entries_.push_back(with_entry.get());
   }
 
-  // The main query can be correlated. The aliased subqueries cannot.
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->query(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->query()));
 
   // Remove added WithEntries. They aren't visible after this scan.
   GOOGLESQL_RET_CHECK_EQ(visible_with_entries_.size(),
                old_num_visible_with_entries + scan->with_entry_list().size());
   visible_with_entries_.resize(old_num_visible_with_entries);
-
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->query()->column_list(), &visible_columns));
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
 
   return absl::OkStatus();
 }
@@ -4737,18 +4192,14 @@ absl::Status Validator::ValidateResolvedWithRefScan(
 }
 
 absl::Status Validator::ValidateResolvedReturningClause(
-    const ResolvedReturningClause* returning,
-    std::set<ResolvedColumn>& visible_columns) {
+    const ResolvedReturningClause* returning) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, returning);
 
   for (const auto& computed_column : returning->expr_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns,
-                                         /*visible_parameters=*/{},
-                                         computed_column->expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(computed_column->expr()));
   }
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(returning->expr_list(),
-                                                   &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(returning->expr_list()));
   int output_size = returning->output_column_list_size();
   if (returning->action_column() != nullptr) {
     VALIDATOR_RET_CHECK_GE(output_size, 1);
@@ -4762,11 +4213,20 @@ absl::Status Validator::ValidateResolvedReturningClause(
     output_size -= 1;
   }
 
-  // Checks output columns other than the generated action column
+  // Checks output columns other than the generated action column. The column
+  // visibility annotations allow `action_column` in any slot of
+  // `output_column_list`, so enforce here that `action_column` may only appear
+  // as the last output column.
   for (int i = 0; i < output_size; i++) {
     const auto& resolved_output_column = returning->output_column_list().at(i);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumn(visible_columns,
-                                                 resolved_output_column.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumn(resolved_output_column.get()));
+    if (returning->action_column() != nullptr) {
+      VALIDATOR_RET_CHECK(resolved_output_column->column() !=
+                          returning->action_column()->column())
+          << "RETURNING action_column must only appear as the last output "
+             "column: "
+          << returning->action_column()->column().DebugString();
+    }
   }
   return absl::OkStatus();
 }
@@ -4783,7 +4243,7 @@ void Validator::Reset(bool in_multi_stmt) {
   inner_templated_body_node_ = nullptr;
   templated_call_stack_.clear();
   unconsumed_side_effect_columns_.clear();
-  current_input_scan_in_graph_linear_scan_stack_.clear();
+  has_graph_ref_input_ = false;
 
   // These don't get reset between statements in a ResolvedMultiStmt, since
   // this state carries over across sub-statements.
@@ -5209,25 +4669,18 @@ absl::Status Validator::ValidateResolvedIndexStmt(
   GOOGLESQL_RETURN_IF_ERROR(ValidateOptionsList(stmt->option_list()));
 
   VALIDATOR_RET_CHECK(stmt->table_scan() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedTableScan(stmt->table_scan(), /*visible_parameters=*/{}));
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(stmt->table_scan()->column_list(), &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedTableScan(stmt->table_scan()));
 
   for (const auto& index_unnest_column : stmt->unnest_expressions_list()) {
     VALIDATOR_RET_CHECK(index_unnest_column->array_expr() != nullptr);
     VALIDATOR_RET_CHECK(index_unnest_column->array_expr()->type()->IsArray())
         << "CREATE INDEX Unnest non-ARRAY type: "
         << index_unnest_column->array_expr()->type()->DebugString();
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns,
-                                         /*visible_parameters=*/{},
-                                         index_unnest_column->array_expr()));
-
-    visible_columns.insert(index_unnest_column->element_column());
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(index_unnest_column->array_expr()));
+    VALIDATOR_RET_CHECK(index_unnest_column->element_column().IsInitialized());
     if (index_unnest_column->array_offset_column() != nullptr) {
-      visible_columns.insert(
-          index_unnest_column->array_offset_column()->column());
+      VALIDATOR_RET_CHECK(
+          index_unnest_column->array_offset_column()->column().IsInitialized());
     }
   }
 
@@ -5235,11 +4688,10 @@ absl::Status Validator::ValidateResolvedIndexStmt(
   VALIDATOR_RET_CHECK((stmt->is_search() + stmt->is_vector() + stmt->is_ai()) <=
                       1);
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(
-      visible_columns,
-      /*visible_parameters=*/{}, stmt->computed_columns_list()));
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(
-      stmt->computed_columns_list(), &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(
+      ValidateResolvedComputedColumnList(stmt->computed_columns_list()));
+  GOOGLESQL_RETURN_IF_ERROR(
+      AddColumnsFromComputedColumnList(stmt->computed_columns_list()));
 
   if (stmt->index_all_columns()) {
     VALIDATOR_RET_CHECK(stmt->is_search());
@@ -5257,16 +4709,11 @@ absl::Status Validator::ValidateResolvedIndexStmt(
   }
 
   for (const auto& item : stmt->index_item_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(CheckColumnIsPresentInColumnSet(
-        item->column_ref()->column(), visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(item->column_ref()));
   }
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExprList(visible_columns,
-                                           /*visible_parameters=*/{},
-                                           stmt->storing_expression_list()));
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExprList(visible_columns,
-                                           /*visible_parameters=*/{},
-                                           stmt->partition_by_list()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExprList(stmt->storing_expression_list()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExprList(stmt->partition_by_list()));
   return absl::OkStatus();
 }
 
@@ -5407,8 +4854,8 @@ absl::Status Validator::ValidateColumnDefinitions(
     VALIDATOR_RET_CHECK(column_definition->type() != nullptr);
     if (column_definition->generated_column_info() != nullptr) {
       VALIDATOR_RET_CHECK(column_definition->default_value() == nullptr);
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGeneratedColumnInfo(
-          column_definition.get(), *visible_columns));
+      GOOGLESQL_RETURN_IF_ERROR(
+          ValidateResolvedGeneratedColumnInfo(column_definition.get()));
     }
 
     if (column_definition->default_value() != nullptr) {
@@ -5490,9 +4937,7 @@ absl::Status Validator::ValidateResolvedCreateTableStmtBase(
         << "CHECK constraint expects a boolean expression; got "
         << check_constraint->expression()->type()->ShortTypeName(
                language_options_.product_mode());
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(*visible_columns,
-                                         /*visible_parameters=*/{},
-                                         check_constraint->expression()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(check_constraint->expression()));
   }
 
   // Validate collation.
@@ -5527,12 +4972,10 @@ absl::Status Validator::ValidateResolvedCreateTableStmt(
   std::set<ResolvedColumn> visible_columns;
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedCreateTableStmtBase(stmt, &visible_columns));
   for (const auto& partition_by_expr : stmt->partition_by_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        visible_columns, /*visible_parameters=*/{}, partition_by_expr.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(partition_by_expr.get()));
   }
   for (const auto& cluster_by_expr : stmt->cluster_by_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        visible_columns, /*visible_parameters=*/{}, cluster_by_expr.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(cluster_by_expr.get()));
   }
   return absl::OkStatus();
 }
@@ -5587,8 +5030,7 @@ absl::Status Validator::ValidateResolvedIdentityColumnInfo(
 }
 
 absl::Status Validator::ValidateResolvedGeneratedColumnInfo(
-    const ResolvedColumnDefinition* column_definition,
-    const std::set<ResolvedColumn>& visible_columns) {
+    const ResolvedColumnDefinition* column_definition) {
   PushErrorContext push(this, column_definition);
   const ResolvedGeneratedColumnInfo* generated_column_info =
       column_definition->generated_column_info();
@@ -5608,9 +5050,7 @@ absl::Status Validator::ValidateResolvedGeneratedColumnInfo(
     VALIDATOR_RET_CHECK(generated_column_info->identity_column_info() ==
                         nullptr);
 
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns,
-                                         /*visible_parameters=*/{},
-                                         generated_column_info->expression()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(generated_column_info->expression()));
     VALIDATOR_RET_CHECK(generated_column_info->expression()->type() != nullptr);
     VALIDATOR_RET_CHECK(column_definition->type() != nullptr);
     VALIDATOR_RET_CHECK(generated_column_info->expression()->type()->Equals(
@@ -5620,16 +5060,14 @@ absl::Status Validator::ValidateResolvedGeneratedColumnInfo(
 }
 
 absl::Status Validator::ValidateResolvedCreateTableAsSelectStmtBase(
-    const ResolvedCreateTableAsSelectStmtBase* stmt,
-    const std::set<ResolvedColumn>& pipe_visible_parameters) {
+    const ResolvedCreateTableAsSelectStmtBase* stmt) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, stmt);
 
   VALIDATOR_RET_CHECK(stmt->query() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->query(), pipe_visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->query()));
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(stmt->query()->column_list(),
-                                                   stmt->output_column_list(),
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(stmt->output_column_list(),
                                                    stmt->is_value_table()));
   const int num_columns = stmt->column_definition_list_size();
   if (num_columns != stmt->output_column_list_size()) {
@@ -5664,21 +5102,17 @@ absl::Status Validator::ValidateResolvedCreateTableAsSelectStmtBase(
   std::set<ResolvedColumn> visible_columns;
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedCreateTableStmtBase(stmt, &visible_columns));
   for (const auto& partition_by_expr : stmt->partition_by_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        visible_columns, /*visible_parameters=*/{}, partition_by_expr.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(partition_by_expr.get()));
   }
   for (const auto& cluster_by_expr : stmt->cluster_by_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        visible_columns, /*visible_parameters=*/{}, cluster_by_expr.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(cluster_by_expr.get()));
   }
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedCreateTableAsSelectStmt(
-    const ResolvedCreateTableAsSelectStmt* stmt,
-    const std::set<ResolvedColumn>& pipe_visible_parameters) {
-  return ValidateResolvedCreateTableAsSelectStmtBase(stmt,
-                                                     pipe_visible_parameters);
+    const ResolvedCreateTableAsSelectStmt* stmt) {
+  return ValidateResolvedCreateTableAsSelectStmtBase(stmt);
 }
 
 absl::Status Validator::ValidateResolvedCreateModelStmt(
@@ -5720,11 +5154,10 @@ absl::Status Validator::ValidateResolvedCreateModelStmt(
       VALIDATOR_RET_CHECK(stmt->output_column_list().empty());
     } else {
       // Remotely trained model with AS SELECT clause.
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->query()));
       GOOGLESQL_RETURN_IF_ERROR(
-          ValidateResolvedScan(stmt->query(), /*visible_parameters=*/{}));
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(
-          stmt->query()->column_list(), stmt->output_column_list(),
-          /*is_value_table=*/false));
+          ValidateResolvedOutputColumnList(stmt->output_column_list(),
+                                           /*is_value_table=*/false));
     }
   } else {
     // Local model.
@@ -5759,36 +5192,25 @@ absl::Status Validator::ValidateResolvedCreateModelStmt(
     }
     if (stmt->query() != nullptr && stmt->aliased_query_list().empty()) {
       // Locally trained model with AS SELECT clause.
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->query()));
       GOOGLESQL_RETURN_IF_ERROR(
-          ValidateResolvedScan(stmt->query(), /*visible_parameters=*/{}));
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(
-          stmt->query()->column_list(), stmt->output_column_list(),
-          /*is_value_table=*/false));
+          ValidateResolvedOutputColumnList(stmt->output_column_list(),
+                                           /*is_value_table=*/false));
 
       if (!stmt->transform_list().empty()) {
-        // Validate transform_input_column_list is used properly in
-        // transform_list.
-        std::set<ResolvedColumn> transform_input_cols;
         for (const auto& transform_input_col :
              stmt->transform_input_column_list()) {
-          transform_input_cols.insert(transform_input_col->column());
+          VALIDATOR_RET_CHECK(transform_input_col->column().IsInitialized());
         }
         for (const auto& group :
              stmt->transform_analytic_function_group_list()) {
           GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(
-              group->analytic_function_list(), &transform_input_cols));
+              group->analytic_function_list()));
         }
-        GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(
-            transform_input_cols, {}, stmt->transform_list()));
-
-        // Validate transform_list is used properly in
-        // transform_output_column_list.
-        std::vector<ResolvedColumn> transform_resolved_cols;
-        for (const auto& transform_col : stmt->transform_list()) {
-          transform_resolved_cols.push_back(transform_col->column());
-        }
+        GOOGLESQL_RETURN_IF_ERROR(
+            ValidateResolvedComputedColumnList(stmt->transform_list()));
         GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(
-            transform_resolved_cols, stmt->transform_output_column_list(),
+            stmt->transform_output_column_list(),
             /*is_value_table=*/false));
       } else {
         VALIDATOR_RET_CHECK(stmt->transform_input_column_list().empty());
@@ -5813,10 +5235,8 @@ absl::Status Validator::ValidateResolvedCreateModelStmt(
           VALIDATOR_RET_CHECK_FAIL() << "Duplicate alias " << alias_string
                                      << " for aliased query list";
         }
-        GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(aliased_query->query(),
-                                             /*visible_parameters=*/{}));
+        GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(aliased_query->query()));
         GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(
-            aliased_query->query()->column_list(),
             aliased_query->output_column_list(),
             /*is_value_table=*/false));
       }
@@ -5847,10 +5267,8 @@ absl::Status Validator::ValidateResolvedCreateViewBase(
     const ResolvedCreateViewBase* stmt) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, stmt);
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedScan(stmt->query(), /*visible_parameters=*/{}));
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(stmt->query()->column_list(),
-                                                   stmt->output_column_list(),
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->query()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(stmt->output_column_list(),
                                                    stmt->is_value_table()));
   GOOGLESQL_RETURN_IF_ERROR(ValidateOptionsList(stmt->option_list()));
   return absl::OkStatus();
@@ -5869,12 +5287,10 @@ absl::Status Validator::ValidateResolvedCreateLiveTableStmt(
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedCreateTableStmtBase(stmt, &visible_columns));
 
   for (const auto& partition_by_expr : stmt->partition_by_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        visible_columns, /*visible_parameters=*/{}, partition_by_expr.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(partition_by_expr.get()));
   }
   for (const auto& cluster_by_expr : stmt->cluster_by_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        visible_columns, /*visible_parameters=*/{}, cluster_by_expr.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(cluster_by_expr.get()));
   }
   return absl::OkStatus();
 }
@@ -5889,13 +5305,11 @@ absl::Status Validator::ValidateResolvedCreateMaterializedViewStmt(
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, stmt);
   if (stmt->query() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(
-        ValidateResolvedScan(stmt->query(), /*visible_parameters=*/{}));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->query()));
     VALIDATOR_RET_CHECK_EQ(stmt->replica_source(), nullptr)
         << "Query cannot be specified with AS REPLICA OF";
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(
-        stmt->query()->column_list(), stmt->output_column_list(),
-        stmt->is_value_table()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(stmt->output_column_list(),
+                                                     stmt->is_value_table()));
   }
   if (stmt->replica_source() != nullptr) {
     VALIDATOR_RET_CHECK_EQ(stmt->query(), nullptr)
@@ -5966,19 +5380,14 @@ absl::Status Validator::ValidateResolvedCreateRowAccessPolicyStmt(
   PushErrorContext push(this, stmt);
 
   VALIDATOR_RET_CHECK(stmt->table_scan() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedTableScan(stmt->table_scan(), /*visible_parameters=*/{}));
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(stmt->table_scan()->column_list(), &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedTableScan(stmt->table_scan()));
 
   const ResolvedExpr* predicate = stmt->predicate();
   VALIDATOR_RET_CHECK(predicate != nullptr);
   VALIDATOR_RET_CHECK(predicate->type()->IsBool())
       << "CreateRowAccessPolicyStmt has predicate with non-BOOL type: "
       << predicate->type()->DebugString();
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns,
-                                       /*visible_parameters=*/{}, predicate));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(predicate));
 
   return absl::OkStatus();
 }
@@ -5994,9 +5403,7 @@ absl::Status Validator::ValidateResolvedCreateDataPolicyStmt(
     VALIDATOR_RET_CHECK(stmt->condition()->type()->IsBool())
         << "CreateDataPolicyStmt has condition with non-BOOL type: "
         << stmt->condition()->type()->DebugString();
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(/*visible_columns=*/{},
-                                         /*visible_parameters=*/{},
-                                         stmt->condition()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(stmt->condition()));
   }
   return absl::OkStatus();
 }
@@ -6006,8 +5413,7 @@ absl::Status Validator::ValidateResolvedCreateConstantStmt(
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, stmt);
   VALIDATOR_RET_CHECK(stmt->expr() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-      /*visible_columns=*/{}, /*visible_parameters=*/{}, stmt->expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(stmt->expr()));
   return absl::OkStatus();
 }
 
@@ -6019,7 +5425,7 @@ absl::Status Validator::ValidateResolvedCreateFunctionStmt(
       std::any_of(stmt->signature().arguments().begin(),
                   stmt->signature().arguments().end(),
                   [](const FunctionArgumentType& arg_type) {
-                    return arg_type.IsTemplated();
+                    return arg_type.MakesFunctionTemplated();
                   });
   if (contains_templated_args) {
     // This function declaration contained one or more templated argument types.
@@ -6027,7 +5433,7 @@ absl::Status Validator::ValidateResolvedCreateFunctionStmt(
     // field to contain the original string contents of the SQL expression body.
     // The 'arguments' are empty in this case since the templated type
     // information is present in the function signature instead.
-    if (stmt->signature().result_type().IsTemplated()) {
+    if (stmt->signature().result_type().MakesFunctionTemplated()) {
       VALIDATOR_RET_CHECK_EQ("SQL", stmt->language());
     }
     VALIDATOR_RET_CHECK(stmt->function_expression() == nullptr);
@@ -6056,10 +5462,6 @@ absl::Status Validator::ValidateResolvedCreateFunctionStmt(
     }
   }
 
-  // For non-aggregates, no columns are visible.  For aggregates, columns
-  // created by the aggregate expressions are visible.
-  std::set<ResolvedColumn> visible_columns;
-
   if (!stmt->aggregate_expression_list().empty()) {
     VALIDATOR_RET_CHECK(stmt->is_aggregate());
     VALIDATOR_RET_CHECK(stmt->function_expression() != nullptr);
@@ -6074,16 +5476,15 @@ absl::Status Validator::ValidateResolvedCreateFunctionStmt(
       VALIDATOR_RET_CHECK(
           computed_col->expr()->Is<ResolvedAggregateFunctionCall>());
       GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateFunctionCall(
-          /*visible_columns=*/{}, /*visible_parameters=*/{},
           computed_col->expr()->GetAs<ResolvedAggregateFunctionCall>()));
       GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateComputedColumn(
           computed_col,
-          /*input_scan_visible_columns=*/{}, /*visible_parameters=*/{},
+          /*input_scan_visible_columns=*/nullptr,
           /*available_side_effect_columns=*/{}));
     }
 
-    GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(
-        stmt->aggregate_expression_list(), &visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(
+        AddColumnsFromComputedColumnList(stmt->aggregate_expression_list()));
   }
 
   if (stmt->function_expression() != nullptr) {
@@ -6092,9 +5493,7 @@ absl::Status Validator::ValidateResolvedCreateFunctionStmt(
         {stmt->is_aggregate() ? ResolvedArgumentDefEnums::NOT_AGGREGATE
                               : ResolvedArgumentDefEnums::SCALAR});
 
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns,
-                                         /*visible_parameters=*/{},
-                                         stmt->function_expression()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(stmt->function_expression()));
     VALIDATOR_RET_CHECK(
         stmt->function_expression()->type()->Equals(stmt->return_type()));
 
@@ -6211,8 +5610,7 @@ absl::Status Validator::ValidateResolvedCreateTableFunctionStmt(
     googlesql_base::VarSetter<const ResolvedCreateTableFunctionStmt*> stmt_setter(
         &current_create_table_function_stmt_, stmt);
 
-    GOOGLESQL_RETURN_IF_ERROR(
-        ValidateResolvedScan(stmt->query(), /*visible_parameters=*/{}));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->query()));
     VALIDATOR_RET_CHECK(!stmt->output_column_list().empty());
 
     // Check no query parameter in table function body.
@@ -6221,9 +5619,8 @@ absl::Status Validator::ValidateResolvedCreateTableFunctionStmt(
                                            &parameter_nodes);
     VALIDATOR_RET_CHECK(parameter_nodes.empty());
 
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(
-        stmt->query()->column_list(), stmt->output_column_list(),
-        stmt->is_value_table()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(stmt->output_column_list(),
+                                                     stmt->is_value_table()));
   } else {
     GOOGLESQL_RET_CHECK(stmt->output_column_list().empty());
   }
@@ -6364,15 +5761,14 @@ absl::Status Validator::ValidateResolvedCloneDataSource(
   } else {
     GOOGLESQL_RETURN_IF_ERROR(ValidateSingleCloneDataSource(source, target));
   }
-  return ValidateResolvedScan(source, /*visible_parameters=*/{});
+  return ValidateResolvedScan(source);
 }
 
 absl::Status Validator::ValidateResolvedCloneDataStmt(
     const ResolvedCloneDataStmt* stmt) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, stmt);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedTableScan(stmt->target_table(),
-                                            /*visible_parameters=*/{}));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedTableScan(stmt->target_table()));
   VALIDATOR_RET_CHECK_EQ(stmt->clone_from()->column_list_size(),
                          stmt->target_table()->table()->NumColumns());
   return ValidateResolvedCloneDataSource(stmt->clone_from(),
@@ -6380,15 +5776,13 @@ absl::Status Validator::ValidateResolvedCloneDataStmt(
 }
 
 absl::Status Validator::ValidateResolvedExportDataStmt(
-    const ResolvedExportDataStmt* stmt,
-    const std::set<ResolvedColumn>& pipe_visible_parameters) {
+    const ResolvedExportDataStmt* stmt) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, stmt);
 
   VALIDATOR_RET_CHECK(stmt->query() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->query(), pipe_visible_parameters));
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(stmt->query()->column_list(),
-                                                   stmt->output_column_list(),
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->query()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(stmt->output_column_list(),
                                                    stmt->is_value_table()));
   GOOGLESQL_RETURN_IF_ERROR(ValidateOptionsList(stmt->option_list()));
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedConnectionList(stmt->connection_list()));
@@ -6424,7 +5818,7 @@ absl::Status Validator::ValidateResolvedCallStmt(const ResolvedCallStmt* stmt) {
       << "ResolvedCallStmt does not have a Procedure:\n"
       << stmt->DebugString();
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExprList({}, {}, stmt->argument_list()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExprList(stmt->argument_list()));
 
   VALIDATOR_RET_CHECK(stmt->signature().IsConcrete())
       << "ResolvedCallStmt must have a concrete signature:\n"
@@ -6608,37 +6002,26 @@ absl::Status Validator::ValidateResolvedRevokeStmt(
 }
 
 absl::Status Validator::ValidateResolvedOrderByScan(
-    const ResolvedOrderByScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedOrderByScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
   VALIDATOR_RET_CHECK(nullptr != scan->input_scan());
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
   for (const auto& order_by_item : scan->order_by_item_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOrderByItem(
-        visible_columns, visible_parameters, order_by_item.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOrderByItem(order_by_item.get()));
   }
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedOrderByItem(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedOrderByItem* item) {
   PushErrorContext push(this, item);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       item->column_ref()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(item->column_ref()));
   if (item->collation_name() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(/*visible_columns=*/{},
-                                         /*visible_parameters=*/{},
-                                         item->collation_name()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(item->collation_name()));
     VALIDATOR_RET_CHECK(item->collation_name()->type()->IsString())
         << "collation_name must have type STRING";
     if (language_options_.LanguageFeatureEnabled(FEATURE_COLLATION_SUPPORT)) {
@@ -6670,11 +6053,9 @@ absl::Status Validator::ValidateResolvedQueryStmt(
     const ResolvedQueryStmt* query) {
   VALIDATOR_RET_CHECK(nullptr != query);
   PushErrorContext push(this, query);
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedScan(query->query(), /*visible_parameters=*/{}));
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(
-      query->query()->column_list(), query->output_column_list(),
-      query->is_value_table()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(query->query()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputColumnList(query->output_column_list(),
+                                                   query->is_value_table()));
   return absl::OkStatus();
 }
 
@@ -6683,8 +6064,7 @@ absl::Status Validator::ValidateResolvedTerminalQueryStmt(
   VALIDATOR_RET_CHECK_NE(stmt, nullptr);
   PushErrorContext push(this, stmt);
   VALIDATOR_RET_CHECK_NE(stmt->query(), nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedScan(stmt->query(), /*visible_parameters=*/{}));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->query()));
 
   const ResolvedScan* scan = stmt->query();
   while (scan != nullptr && scan->Is<ResolvedWithScan>()) {
@@ -6700,11 +6080,9 @@ absl::Status Validator::ValidateResolvedGeneralizedQueryStmt(
     const ResolvedGeneralizedQueryStmt* query) {
   VALIDATOR_RET_CHECK(nullptr != query);
   PushErrorContext push(this, query);
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedScan(query->query(), /*visible_parameters=*/{}));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(query->query()));
   if (query->output_schema() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputSchema(query->query()->column_list(),
-                                                 query->output_schema()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputSchema(query->output_schema()));
   } else {
     VALIDATOR_RET_CHECK(query->query()->column_list().empty());
   }
@@ -6713,19 +6091,15 @@ absl::Status Validator::ValidateResolvedGeneralizedQueryStmt(
 
 absl::Status Validator::ValidateResolvedGeneralizedQuerySubpipeline(
     const ResolvedGeneralizedQuerySubpipeline* subpipeline,
-    const ResolvedScan* input_scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedScan* input_scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, subpipeline);
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedSubpipeline(
-      subpipeline->subpipeline(), input_scan->column_list(),
-      input_scan->is_ordered(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedSubpipeline(subpipeline->subpipeline(),
+                                              input_scan->is_ordered()));
 
   if (subpipeline->output_schema() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputSchema(
-        subpipeline->subpipeline()->scan()->column_list(),
-        subpipeline->output_schema()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputSchema(subpipeline->output_schema()));
   } else {
     VALIDATOR_RET_CHECK(
         subpipeline->subpipeline()->scan()->column_list().empty());
@@ -6780,23 +6154,21 @@ absl::Status Validator::ValidateCreateWithEntryStmt(
   const ResolvedWithEntry* with_entry = stmt->with_entry();
   VALIDATOR_RET_CHECK(nullptr != with_entry);
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(with_entry->with_subquery(),
-                                       /*visible_parameters=*/{}));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(with_entry->with_subquery()));
   with_entry->with_query_name();  // Mark visited.
 
   visible_with_entries_.push_back(with_entry);
   return absl::OkStatus();
 }
 
-absl::Status Validator::ValidateResolvedScan(
-    const ResolvedScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+absl::Status Validator::ValidateResolvedScan(const ResolvedScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   VALIDATOR_RET_CHECK(nullptr != scan);
   PushErrorContext push(this, scan);
-  GOOGLESQL_RETURN_IF_ERROR(CompareColumnVisibility(scan, /*visible_columns=*/nullptr,
-                                          &visible_parameters,
-                                          "ValidateResolvedScan"));
+
+  for (const ResolvedColumn& column : scan->column_list()) {
+    VALIDATOR_RET_CHECK(column.IsInitialized());
+  }
 
   GOOGLESQL_RETURN_IF_ERROR(
       googlesql::ValidateScanCanEmitMeasureColumns(scan, language_options_));
@@ -6816,82 +6188,80 @@ absl::Status Validator::ValidateResolvedScan(
           ValidateResolvedWithRefScan(scan->GetAs<ResolvedWithRefScan>());
       break;
     case RESOLVED_TABLE_SCAN:
-      scan_subtype_status = ValidateResolvedTableScan(
-          scan->GetAs<ResolvedTableScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedTableScan(scan->GetAs<ResolvedTableScan>());
       break;
     case RESOLVED_JOIN_SCAN:
-      scan_subtype_status = ValidateResolvedJoinScan(
-          scan->GetAs<ResolvedJoinScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedJoinScan(scan->GetAs<ResolvedJoinScan>());
       break;
     case RESOLVED_ARRAY_SCAN:
-      scan_subtype_status = ValidateResolvedArrayScan(
-          scan->GetAs<ResolvedArrayScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedArrayScan(scan->GetAs<ResolvedArrayScan>());
       break;
     case RESOLVED_FILTER_SCAN:
-      scan_subtype_status = ValidateResolvedFilterScan(
-          scan->GetAs<ResolvedFilterScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedFilterScan(scan->GetAs<ResolvedFilterScan>());
       break;
     case RESOLVED_AGGREGATE_SCAN:
-      scan_subtype_status = ValidateResolvedAggregateScan(
-          scan->GetAs<ResolvedAggregateScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedAggregateScan(scan->GetAs<ResolvedAggregateScan>());
       break;
     case RESOLVED_ANONYMIZED_AGGREGATE_SCAN:
       scan_subtype_status = ValidateResolvedAnonymizedAggregateScan(
-          scan->GetAs<ResolvedAnonymizedAggregateScan>(), visible_parameters);
+          scan->GetAs<ResolvedAnonymizedAggregateScan>());
       break;
     case RESOLVED_DIFFERENTIAL_PRIVACY_AGGREGATE_SCAN:
       scan_subtype_status = ValidateResolvedDifferentialPrivacyAggregateScan(
-          scan->GetAs<ResolvedDifferentialPrivacyAggregateScan>(),
-          visible_parameters);
+          scan->GetAs<ResolvedDifferentialPrivacyAggregateScan>());
       break;
     case RESOLVED_AGGREGATION_THRESHOLD_AGGREGATE_SCAN:
       scan_subtype_status = ValidateResolvedAggregationThresholdAggregateScan(
-          scan->GetAs<ResolvedAggregationThresholdAggregateScan>(),
-          visible_parameters);
+          scan->GetAs<ResolvedAggregationThresholdAggregateScan>());
       break;
     case RESOLVED_SET_OPERATION_SCAN:
       scan_subtype_status = ValidateResolvedSetOperationScan(
-          scan->GetAs<ResolvedSetOperationScan>(), visible_parameters);
+          scan->GetAs<ResolvedSetOperationScan>());
       break;
     case RESOLVED_PROJECT_SCAN:
-      scan_subtype_status = ValidateResolvedProjectScan(
-          scan->GetAs<ResolvedProjectScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedProjectScan(scan->GetAs<ResolvedProjectScan>());
       break;
     case RESOLVED_ORDER_BY_SCAN:
-      scan_subtype_status = ValidateResolvedOrderByScan(
-          scan->GetAs<ResolvedOrderByScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedOrderByScan(scan->GetAs<ResolvedOrderByScan>());
       break;
     case RESOLVED_LIMIT_OFFSET_SCAN:
       scan_subtype_status = ValidateResolvedLimitOffsetScan(
-          scan->GetAs<ResolvedLimitOffsetScan>(), visible_parameters);
+          scan->GetAs<ResolvedLimitOffsetScan>());
       break;
     case RESOLVED_WITH_SCAN:
-      scan_subtype_status = ValidateResolvedWithScan(
-          scan->GetAs<ResolvedWithScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedWithScan(scan->GetAs<ResolvedWithScan>());
       break;
     case RESOLVED_ANALYTIC_SCAN:
-      scan_subtype_status = ValidateResolvedAnalyticScan(
-          scan->GetAs<ResolvedAnalyticScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedAnalyticScan(scan->GetAs<ResolvedAnalyticScan>());
       break;
     case RESOLVED_SAMPLE_SCAN:
-      scan_subtype_status = ValidateResolvedSampleScan(
-          scan->GetAs<ResolvedSampleScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedSampleScan(scan->GetAs<ResolvedSampleScan>());
       break;
     case RESOLVED_TVFSCAN:
-      scan_subtype_status = ValidateResolvedTVFScan(
-          scan->GetAs<ResolvedTVFScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedTVFScan(scan->GetAs<ResolvedTVFScan>());
       break;
     case RESOLVED_EXECUTE_AS_ROLE_SCAN:
       scan_subtype_status = ValidateResolvedExecuteAsRoleScan(
-          scan->GetAs<ResolvedExecuteAsRoleScan>(), visible_parameters);
+          scan->GetAs<ResolvedExecuteAsRoleScan>());
       break;
     case RESOLVED_RELATION_ARGUMENT_SCAN:
       scan_subtype_status = ValidateResolvedRelationArgumentScan(
-          scan->GetAs<ResolvedRelationArgumentScan>(), visible_parameters);
+          scan->GetAs<ResolvedRelationArgumentScan>());
       break;
     case RESOLVED_RECURSIVE_SCAN:
-      scan_subtype_status = ValidateResolvedRecursiveScan(
-          scan->GetAs<ResolvedRecursiveScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedRecursiveScan(scan->GetAs<ResolvedRecursiveScan>());
       break;
     case RESOLVED_RECURSIVE_REF_SCAN:
       scan_subtype_status = ValidateResolvedRecursiveRefScan(
@@ -6899,130 +6269,130 @@ absl::Status Validator::ValidateResolvedScan(
       break;
     case RESOLVED_MATCH_RECOGNIZE_SCAN:
       scan_subtype_status = ValidateResolvedMatchRecognizeScan(
-          scan->GetAs<ResolvedMatchRecognizeScan>(), visible_parameters);
+          scan->GetAs<ResolvedMatchRecognizeScan>());
       break;
     case RESOLVED_PIVOT_SCAN:
-      scan_subtype_status = ValidateResolvedPivotScan(
-          scan->GetAs<ResolvedPivotScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedPivotScan(scan->GetAs<ResolvedPivotScan>());
       break;
     case RESOLVED_UNPIVOT_SCAN:
-      scan_subtype_status = ValidateResolvedUnpivotScan(
-          scan->GetAs<ResolvedUnpivotScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedUnpivotScan(scan->GetAs<ResolvedUnpivotScan>());
       break;
     case RESOLVED_GROUP_ROWS_SCAN:
       scan_subtype_status =
           ValidateGroupRowsScan(scan->GetAs<ResolvedGroupRowsScan>());
       break;
     case RESOLVED_GRAPH_TABLE_SCAN:
-      scan_subtype_status = ValidateResolvedGraphTableScan(
-          scan->GetAs<ResolvedGraphTableScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedGraphTableScan(scan->GetAs<ResolvedGraphTableScan>());
       break;
     case RESOLVED_GRAPH_NODE_SCAN:
-      scan_subtype_status = ValidateResolvedGraphNodeScan(
-          scan->GetAs<ResolvedGraphNodeScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedGraphNodeScan(scan->GetAs<ResolvedGraphNodeScan>());
       break;
     case RESOLVED_GRAPH_EDGE_SCAN:
-      scan_subtype_status = ValidateResolvedGraphEdgeScan(
-          scan->GetAs<ResolvedGraphEdgeScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedGraphEdgeScan(scan->GetAs<ResolvedGraphEdgeScan>());
       break;
     case RESOLVED_GRAPH_PATH_SCAN:
-      scan_subtype_status = ValidateResolvedGraphPathScan(
-          scan->GetAs<ResolvedGraphPathScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedGraphPathScan(scan->GetAs<ResolvedGraphPathScan>());
       break;
     case RESOLVED_GRAPH_SCAN:
-      scan_subtype_status = ValidateResolvedGraphScan(
-          scan->GetAs<ResolvedGraphScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedGraphScan(scan->GetAs<ResolvedGraphScan>());
       break;
     case RESOLVED_GRAPH_LINEAR_SCAN:
       scan_subtype_status = ValidateResolvedGraphLinearScan(
-          scan->GetAs<ResolvedGraphLinearScan>(), visible_parameters);
+          scan->GetAs<ResolvedGraphLinearScan>());
       break;
     case RESOLVED_GRAPH_REF_SCAN:
-      scan_subtype_status = ValidateResolvedGraphRefScan(
-          scan->GetAs<ResolvedGraphRefScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedGraphRefScan(scan->GetAs<ResolvedGraphRefScan>());
       break;
     case RESOLVED_GRAPH_CALL_SCAN:
-      scan_subtype_status = ValidateResolvedGraphCallScan(
-          scan->GetAs<ResolvedGraphCallScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedGraphCallScan(scan->GetAs<ResolvedGraphCallScan>());
       break;
     case RESOLVED_GRAPH_INSERT_SCAN:
       scan_subtype_status = ValidateResolvedGraphInsertScan(
-          scan->GetAs<ResolvedGraphInsertScan>(), visible_parameters);
+          scan->GetAs<ResolvedGraphInsertScan>());
       break;
     case RESOLVED_GRAPH_UPDATE_SCAN:
       scan_subtype_status = ValidateResolvedGraphUpdateScan(
-          scan->GetAs<ResolvedGraphUpdateScan>(), visible_parameters);
+          scan->GetAs<ResolvedGraphUpdateScan>());
       break;
     case RESOLVED_GRAPH_DELETE_SCAN:
       scan_subtype_status = ValidateResolvedGraphDeleteScan(
-          scan->GetAs<ResolvedGraphDeleteScan>(), visible_parameters);
+          scan->GetAs<ResolvedGraphDeleteScan>());
       break;
     case RESOLVED_FINISH_SCAN:
-      scan_subtype_status = ValidateResolvedFinishScan(
-          scan->GetAs<ResolvedFinishScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedFinishScan(scan->GetAs<ResolvedFinishScan>());
       break;
     case RESOLVED_DESCRIBE_SCAN:
-      scan_subtype_status = ValidateResolvedDescribeScan(
-          scan->GetAs<ResolvedDescribeScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedDescribeScan(scan->GetAs<ResolvedDescribeScan>());
       break;
     case RESOLVED_STATIC_DESCRIBE_SCAN:
       scan_subtype_status = ValidateResolvedStaticDescribeScan(
-          scan->GetAs<ResolvedStaticDescribeScan>(), visible_parameters);
+          scan->GetAs<ResolvedStaticDescribeScan>());
       break;
     case RESOLVED_ASSERT_SCAN:
-      scan_subtype_status = ValidateResolvedAssertScan(
-          scan->GetAs<ResolvedAssertScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedAssertScan(scan->GetAs<ResolvedAssertScan>());
       break;
     case RESOLVED_LOG_SCAN:
-      scan_subtype_status = ValidateResolvedLogScan(
-          scan->GetAs<ResolvedLogScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedLogScan(scan->GetAs<ResolvedLogScan>());
       break;
     case RESOLVED_PIPE_IF_SCAN:
-      scan_subtype_status = ValidateResolvedPipeIfScan(
-          scan->GetAs<ResolvedPipeIfScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedPipeIfScan(scan->GetAs<ResolvedPipeIfScan>());
       break;
     case RESOLVED_PIPE_FORK_SCAN:
-      scan_subtype_status = ValidateResolvedPipeForkScan(
-          scan->GetAs<ResolvedPipeForkScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedPipeForkScan(scan->GetAs<ResolvedPipeForkScan>());
       break;
     case RESOLVED_PIPE_TEE_SCAN:
-      scan_subtype_status = ValidateResolvedPipeTeeScan(
-          scan->GetAs<ResolvedPipeTeeScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedPipeTeeScan(scan->GetAs<ResolvedPipeTeeScan>());
       break;
     case RESOLVED_PIPE_EXPORT_DATA_SCAN:
       scan_subtype_status = ValidateResolvedPipeExportDataScan(
-          scan->GetAs<ResolvedPipeExportDataScan>(), visible_parameters);
+          scan->GetAs<ResolvedPipeExportDataScan>());
       break;
     case RESOLVED_PIPE_CREATE_TABLE_SCAN:
       scan_subtype_status = ValidateResolvedPipeCreateTableScan(
-          scan->GetAs<ResolvedPipeCreateTableScan>(), visible_parameters);
+          scan->GetAs<ResolvedPipeCreateTableScan>());
       break;
     case RESOLVED_INSERT_SCAN:
-      scan_subtype_status = ValidateResolvedInsertScan(
-          scan->GetAs<ResolvedInsertScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedInsertScan(scan->GetAs<ResolvedInsertScan>());
       break;
     case RESOLVED_UPDATE_SCAN:
-      scan_subtype_status = ValidateResolvedUpdateScan(
-          scan->GetAs<ResolvedUpdateScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedUpdateScan(scan->GetAs<ResolvedUpdateScan>());
       break;
     case RESOLVED_DELETE_SCAN:
-      scan_subtype_status = ValidateResolvedDeleteScan(
-          scan->GetAs<ResolvedDeleteScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedDeleteScan(scan->GetAs<ResolvedDeleteScan>());
       break;
     case RESOLVED_SUBPIPELINE_INPUT_SCAN:
       scan_subtype_status = ValidateResolvedSubpipelineInputScan(
-          scan->GetAs<ResolvedSubpipelineInputScan>(), visible_parameters);
+          scan->GetAs<ResolvedSubpipelineInputScan>());
       break;
     case RESOLVED_BARRIER_SCAN:
-      scan_subtype_status = ValidateResolvedBarrierScan(
-          scan->GetAs<ResolvedBarrierScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedBarrierScan(scan->GetAs<ResolvedBarrierScan>());
       break;
     case RESOLVED_UNSET_ARGUMENT_SCAN:
       return absl::InternalError(
           "UnsetArgumentScan is only allowed as an argument to a TVFScan");
     case RESOLVED_ALIGN_SCAN:
-      scan_subtype_status = ValidateResolvedAlignScan(
-          scan->GetAs<ResolvedAlignScan>(), visible_parameters);
+      scan_subtype_status =
+          ValidateResolvedAlignScan(scan->GetAs<ResolvedAlignScan>());
       break;
     default:
       return InternalErrorBuilder()
@@ -7041,8 +6411,7 @@ absl::Status Validator::ValidateResolvedScan(
 }
 
 absl::Status Validator::ValidateResolvedRecursiveScan(
-    const ResolvedRecursiveScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedRecursiveScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
   VALIDATOR_RET_CHECK(
@@ -7070,11 +6439,11 @@ absl::Status Validator::ValidateResolvedRecursiveScan(
     }
   }
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedSetOperationItem(
-      scan->non_recursive_term(), columns_excluding_depth, visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedSetOperationItem(scan->non_recursive_term(),
+                                                   columns_excluding_depth));
   nested_recursive_scans_.push_back(RecursiveScanInfo(scan));
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedSetOperationItem(
-      scan->recursive_term(), columns_excluding_depth, visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedSetOperationItem(scan->recursive_term(),
+                                                   columns_excluding_depth));
   VALIDATOR_RET_CHECK_EQ(nested_recursive_scans_.back().scan, scan);
   VALIDATOR_RET_CHECK(nested_recursive_scans_.back().saw_recursive_ref)
       << "Recursive scan generated without a recursive reference in the "
@@ -7153,8 +6522,6 @@ absl::Status Validator::ValidateResolvedScanOrdering(const ResolvedScan* scan) {
   VALIDATOR_RET_CHECK(nullptr != scan);
   PushErrorContext push(this, scan);
 
-  const ResolvedScan* input_scan = nullptr;
-
   switch (scan->node_kind()) {
     // OrderByScan can always produce an ordered result.
     case RESOLVED_ORDER_BY_SCAN:
@@ -7167,41 +6534,17 @@ absl::Status Validator::ValidateResolvedScanOrdering(const ResolvedScan* scan) {
       VALIDATOR_RET_CHECK(subpipeline_info_stack_.back().is_ordered);
       return absl::OkStatus();
 
-    // These scans can produce an ordered result if their input was ordered.
-    // These cases fill in <input_scan>, which is checked below the switch.
-    case RESOLVED_PROJECT_SCAN:
-      input_scan = scan->GetAs<ResolvedProjectScan>()->input_scan();
-      break;
-    case RESOLVED_LIMIT_OFFSET_SCAN:
-      input_scan = scan->GetAs<ResolvedLimitOffsetScan>()->input_scan();
-      break;
-    case RESOLVED_WITH_SCAN:
-      input_scan = scan->GetAs<ResolvedWithScan>()->query();
-      break;
-    case RESOLVED_EXECUTE_AS_ROLE_SCAN:
-      input_scan = scan->GetAs<ResolvedExecuteAsRoleScan>()->input_scan();
-      break;
-    case RESOLVED_STATIC_DESCRIBE_SCAN:
-      input_scan = scan->GetAs<ResolvedStaticDescribeScan>()->input_scan();
-      break;
-    case RESOLVED_LOG_SCAN:
-      input_scan = scan->GetAs<ResolvedLogScan>()->input_scan();
-      break;
-    case RESOLVED_PIPE_IF_SCAN:
-      input_scan = scan->GetAs<ResolvedPipeIfScan>()->GetSelectedCaseScan();
-      break;
-    case RESOLVED_BARRIER_SCAN:
-      input_scan = scan->GetAs<ResolvedBarrierScan>()->input_scan();
-      break;
-
-    // For all other scan types, is_ordered is not allowed.
     default:
-      return InternalErrorBuilder() << "Node kind: " << scan->node_kind_string()
-                                    << " cannot have is_ordered=true:\n"
-                                    << scan->DebugString();
+      break;
   }
 
-  VALIDATOR_RET_CHECK(input_scan != nullptr);
+  const ResolvedScan* input_scan = scan->GetOrderPropagatingInputScan();
+  if (input_scan == nullptr) {
+    return InternalErrorBuilder() << "Node kind: " << scan->node_kind_string()
+                                  << " cannot have is_ordered=true:\n"
+                                  << scan->DebugString();
+  }
+
   if (!input_scan->is_ordered()) {
     return InternalErrorBuilder()
            << "Node has is_ordered=true but its input does not:\n"
@@ -7217,26 +6560,14 @@ absl::Status Validator::ValidateGroupRowsScan(
   VALIDATOR_RET_CHECK_NE(nullptr, scan);
   PushErrorContext push(this, scan);
 
-  // Validate that columns defined in GROUP_ROWS() are all column references
-  // pointing to some columns that are actually available from the input of
-  // aggregation scan where WITH GROUP ROWS was used.
-  absl::flat_hash_set<ResolvedColumn> resolved_columns;
+  // Validate that columns defined in GROUP_ROWS() are uncorrelated column
+  // references; ColumnVisibilityChecker verifies they belong to an enclosing
+  // aggregation scan's input via the `group_rows_input` context.
   for (const auto& column : scan->input_column_list()) {
     GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(column->column()));
-    resolved_columns.insert(column->column());
     VALIDATOR_RET_CHECK(column->expr()->Is<ResolvedColumnRef>());
     VALIDATOR_RET_CHECK(
         !column->expr()->GetAs<ResolvedColumnRef>()->is_correlated());
-    // Validate group rows columns are visible as aggregation input columns.
-    const ResolvedColumnRef* ref = column->expr()->GetAs<ResolvedColumnRef>();
-    VALIDATOR_RET_CHECK(
-        googlesql_base::ContainsKey(input_columns_for_group_rows_, ref->column()));
-  }
-
-  // Validate that all columns produced by GROUP_ROWS() scan are in fact defined
-  // in it.
-  for (const ResolvedColumn& column : scan->column_list()) {
-    VALIDATOR_RET_CHECK(resolved_columns.contains(column));
   }
   return absl::OkStatus();
 }
@@ -7244,9 +6575,8 @@ absl::Status Validator::ValidateGroupRowsScan(
 absl::Status Validator::ValidateHintList(
     absl::Span<const std::unique_ptr<const ResolvedOption>> hint_list) {
   for (const std::unique_ptr<const ResolvedOption>& hint : hint_list) {
-    // The value in a Hint must be a constant so we don't pass any visible
-    // column names.
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr({}, {}, hint->value()));
+    VALIDATOR_RET_CHECK(hint != nullptr);
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(hint->value()));
     hint->name();       // Mark field as visited without checking it.
     hint->qualifier();  // Mark field as visited without checking it.
   }
@@ -7257,9 +6587,7 @@ absl::Status Validator::ValidateHintList(
 absl::Status Validator::ValidateOptionsList(
     absl::Span<const std::unique_ptr<const ResolvedOption>> option_list) {
   for (const std::unique_ptr<const ResolvedOption>& option : option_list) {
-    // The value in an Option must be a constant so we don't pass any visible
-    // column names.
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr({}, {}, option->value()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(option->value()));
     if (option->assignment_op() == ResolvedOptionEnums::FROM) {
       VALIDATOR_RET_CHECK(language_options_.LanguageFeatureEnabled(
           FEATURE_OPTIONS_FROM_STRUCT));
@@ -7278,9 +6606,7 @@ absl::Status Validator::ValidateOptionsList(
 template <class MapType>
 absl::Status Validator::ValidateOptionsList(
     absl::Span<const std::unique_ptr<const ResolvedOption>> list,
-    const MapType& allowed_options,
-    const std::set<ResolvedColumn>& visible_columns,
-    absl::string_view option_type) {
+    const MapType& allowed_options, absl::string_view option_type) {
   const std::string upper_case_option_type = [option_type]() {
     std::string result(option_type.data(), option_type.size());
     if (!result.empty()) {
@@ -7304,8 +6630,7 @@ absl::Status Validator::ValidateOptionsList(
       VALIDATOR_RET_CHECK(
           option->value()->type()->Equals(expected_option_type));
     }
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        visible_columns, /*visible_parameters=*/{}, option->value()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(option->value()));
   }
   return absl::OkStatus();
 }
@@ -7388,27 +6713,17 @@ absl::Status Validator::ValidateUpdatedAnnotations(
 
 template <class STMT>
 absl::Status Validator::ValidateResolvedDMLStmt(
-    const STMT* stmt, const ResolvedColumn* array_element_column,
-    std::set<ResolvedColumn>* visible_columns) {
+    const STMT* stmt, const ResolvedColumn* array_element_column) {
   PushErrorContext push(this, stmt);
-  visible_columns->clear();
   GOOGLESQL_RETURN_IF_ERROR(ValidateHintList(stmt->hint_list()));
 
   if (array_element_column == nullptr) {
     // Non-nested DML.
     VALIDATOR_RET_CHECK(stmt->table_scan() != nullptr);
-    GOOGLESQL_RETURN_IF_ERROR(
-        ValidateResolvedScan(stmt->table_scan(), /*visible_parameters=*/{}));
-
-    GOOGLESQL_RETURN_IF_ERROR(
-        AddColumnList(stmt->table_scan()->column_list(), visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->table_scan()));
   } else {
     // Nested DML.
     VALIDATOR_RET_CHECK(stmt->table_scan() == nullptr);
-    // The array element is not visible in nested INSERTs.
-    if (!std::is_same_v<STMT, ResolvedInsertStmt>) {
-      visible_columns->insert(*array_element_column);
-    }
   }
 
   if (stmt->assert_rows_modified() != nullptr) {
@@ -7422,29 +6737,20 @@ absl::Status Validator::ValidateResolvedDMLStmt(
 
 absl::Status Validator::ValidateResolvedInsertStmt(
     const ResolvedInsertStmt* stmt,
-    const std::set<ResolvedColumn>* outer_visible_columns,
-    const ResolvedColumn* array_element_column,
-    const std::set<ResolvedColumn>& pipe_visible_parameters) {
+    const ResolvedColumn* array_element_column) {
   PushErrorContext push(this, stmt);
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedDMLStmt(stmt, array_element_column, &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedDMLStmt(stmt, array_element_column));
 
   std::vector<ResolvedColumn> inserted_columns;
 
-  VALIDATOR_RET_CHECK_EQ(array_element_column == nullptr,
-                         outer_visible_columns == nullptr);
   VALIDATOR_RET_CHECK_EQ(
       stmt->topologically_sorted_generated_column_id_list_size(),
       stmt->generated_column_expr_list_size());
   if (array_element_column == nullptr) {
     // Non-nested INSERTs.
-    if (stmt->timestamp_version_column() != nullptr) {
-      visible_columns.insert(stmt->timestamp_version_column()->column());
-    }
     VALIDATOR_RET_CHECK_GT(stmt->insert_column_list_size(), 0);
     for (const ResolvedColumn& column : stmt->insert_column_list()) {
-      GOOGLESQL_RETURN_IF_ERROR(CheckColumnIsPresentInColumnSet(column, visible_columns));
+      VALIDATOR_RET_CHECK(column.IsInitialized());
     }
     inserted_columns = stmt->insert_column_list();
 
@@ -7458,51 +6764,29 @@ absl::Status Validator::ValidateResolvedInsertStmt(
     VALIDATOR_RET_CHECK_EQ(stmt->insert_mode(), ResolvedInsertStmt::OR_ERROR)
         << "insert_mode not supported on nested INSERTs";
 
-    VALIDATOR_RET_CHECK(visible_columns.empty());
     inserted_columns.push_back(*array_element_column);
     if (stmt->timestamp_version_column() != nullptr) {
       inserted_columns.push_back(stmt->timestamp_version_column()->column());
     }
-
-    visible_columns.insert(outer_visible_columns->begin(),
-                           outer_visible_columns->end());
   }
 
   if (stmt->temporal_at() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        outer_visible_columns != nullptr ? *outer_visible_columns
-                                         : std::set<ResolvedColumn>{},
-        /*visible_parameters=*/{}, stmt->temporal_at()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(stmt->temporal_at()));
   }
 
   VALIDATOR_RET_CHECK_EQ(stmt->query() != nullptr,
                          stmt->query_output_column_list_size() > 0);
 
-  if (!pipe_visible_parameters.empty()) {
-    GOOGLESQL_RET_CHECK(stmt->query() != nullptr);
-  }
-
   if (stmt->query() != nullptr) {
     VALIDATOR_RET_CHECK_EQ(stmt->row_list_size(), 0)
         << "INSERT has both query and VALUES";
 
-    // With pipe input, the query sees the pipe query's visible columns.
-    // With nested INSERTs inside UPDATES, query_parameter_list has columns
-    // that are visible from the outer structure.
-    std::set<ResolvedColumn> visible_parameters = pipe_visible_parameters;
     for (const std::unique_ptr<const ResolvedColumnRef>& parameter :
          stmt->query_parameter_list()) {
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns,
-                                           /*visible_parameters=*/{},
-                                           parameter.get()));
-      visible_parameters.insert(parameter->column());
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(parameter.get()));
     }
 
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->query(), visible_parameters));
-
-    const std::set<ResolvedColumn> produced_columns(
-        stmt->query()->column_list().begin(),
-        stmt->query()->column_list().end());
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->query()));
 
     const ResolvedColumnList& query_output_column_list =
         stmt->query_output_column_list();
@@ -7514,11 +6798,6 @@ absl::Status Validator::ValidateResolvedInsertStmt(
       // can differ from the target column type.
       VALIDATOR_RET_CHECK(query_output_column_list[i].type()->Equals(
           inserted_columns[i].type()));
-      VALIDATOR_RET_CHECK(
-          googlesql_base::ContainsKey(produced_columns, query_output_column_list[i]))
-          << "InsertStmt query does not produce column referenced in "
-             "query_output_column_list: "
-          << query_output_column_list[i].DebugString();
     }
   } else {
     VALIDATOR_RET_CHECK_GT(stmt->row_list_size(), 0)
@@ -7531,8 +6810,7 @@ absl::Status Validator::ValidateResolvedInsertStmt(
         const ResolvedDMLValue* dml_value = insert_row->value_list(i);
         VALIDATOR_RET_CHECK(dml_value->value() != nullptr);
         const ResolvedExpr* expr = dml_value->value();
-        GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns,
-                                             /*visible_parameters=*/{}, expr));
+        GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(expr));
         // TODO: Relax for `USING` columns once input source types
         // can differ from the target column type.
         VALIDATOR_RET_CHECK(expr->type()->Equals(inserted_columns[i].type()));
@@ -7628,13 +6906,7 @@ absl::Status Validator::ValidateResolvedInsertStmt(
     // Returning clause is only valid on if INSERT is not used as a nested-write
     // inside an UPDATE.
     VALIDATOR_RET_CHECK_EQ(array_element_column, nullptr);
-    std::set<ResolvedColumn> returning_visible_columns = visible_columns;
-    if (stmt->query() != nullptr) {
-      returning_visible_columns.insert(stmt->query_output_column_list().begin(),
-                                       stmt->query_output_column_list().end());
-    }
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedReturningClause(stmt->returning(),
-                                                    returning_visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedReturningClause(stmt->returning()));
   }
 
   if (stmt->on_conflict_clause() != nullptr) {
@@ -7642,8 +6914,8 @@ absl::Status Validator::ValidateResolvedInsertStmt(
     VALIDATOR_RET_CHECK_EQ(array_element_column, nullptr)
         << "Nested INSERT cannot have ON CONFLICT clause";
     VALIDATOR_RET_CHECK(stmt->table_scan() != nullptr);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOnConflictClause(stmt->on_conflict_clause(),
-                                                     visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(
+        ValidateResolvedOnConflictClause(stmt->on_conflict_clause()));
   }
 
   return absl::OkStatus();
@@ -7661,17 +6933,17 @@ absl::Status Validator::ValidateResolvedInsertColumnUsingItem(
     return absl::OkStatus();
   }
 
-  std::set<ResolvedColumn> using_visible_columns = {target_column,
-                                                    input_column};
-  {
-    // Intended difference: the annotations on `insert_column_using_list` make
-    // all target table and incoming row columns visible, whereas each
-    // ResolvedInsertColumnUsingItem's `using_expr` may only reference its own
-    // `target_column` and `input_column`.
-    ScopedSkipColumnVisibilityComparison skip_comparison(this);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        using_visible_columns, /*visible_parameters=*/{}, item->using_expr()));
-  }
+  ColumnVisibilityChecker::ColumnSet using_visible_columns = {target_column,
+                                                              input_column};
+  // The column visibility annotations on `insert_column_using_list` are looser
+  // than the actual requirement here: they would allow `using_expr` to
+  // reference any target table or incoming row column, whereas each
+  // ResolvedInsertColumnUsingItem's `using_expr` may only reference its own
+  // positional `target_column` and `input_column`. This check enforces that
+  // stricter rule.
+  GOOGLESQL_RETURN_IF_ERROR(
+      CheckColumnVisibility(item->using_expr(), &using_visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(item->using_expr()));
   VALIDATOR_RET_CHECK(item->using_expr()->type()->Equals(target_column.type()));
 
   // Unwrap an optional assignment-coercion cast and verify `using_expr` is a
@@ -7728,9 +7000,7 @@ absl::Status Validator::ValidateResolvedInsertColumnUsingItem(
   // An inline `DEFAULT` expression cannot reference columns or correlated
   // parameters and must already be coerced to `target_column`'s type.
   if (item->default_expr() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        /*visible_columns=*/{}, /*visible_parameters=*/{},
-        item->default_expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(item->default_expr()));
     VALIDATOR_RET_CHECK(
         item->default_expr()->type()->Equals(target_column.type()));
   }
@@ -7739,13 +7009,8 @@ absl::Status Validator::ValidateResolvedInsertColumnUsingItem(
 }
 
 absl::Status Validator::ValidateResolvedOnConflictClause(
-    const ResolvedOnConflictClause* on_conflict_clause,
-    const std::set<ResolvedColumn>& visible_columns) {
+    const ResolvedOnConflictClause* on_conflict_clause) {
   PushErrorContext push(this, on_conflict_clause);
-
-  for (const auto& column : on_conflict_clause->conflict_target_column_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(CheckColumnIsPresentInColumnSet(column, visible_columns));
-  }
 
   if (on_conflict_clause->conflict_action() ==
       ResolvedOnConflictClauseEnums::NOTHING) {
@@ -7757,15 +7022,9 @@ absl::Status Validator::ValidateResolvedOnConflictClause(
                           0 ||
                       !on_conflict_clause->unique_constraint_name().empty());
 
-  std::set<ResolvedColumn> visible_columns_with_insert_row_scan;
-  visible_columns_with_insert_row_scan.insert(visible_columns.begin(),
-                                              visible_columns.end());
   if (on_conflict_clause->insert_row_scan() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(on_conflict_clause->insert_row_scan(),
-                                         /*visible_parameters=*/{}));
     GOOGLESQL_RETURN_IF_ERROR(
-        AddColumnList(on_conflict_clause->insert_row_scan()->column_list(),
-                      &visible_columns_with_insert_row_scan));
+        ValidateResolvedScan(on_conflict_clause->insert_row_scan()));
   }
 
   VALIDATOR_RET_CHECK_GT(on_conflict_clause->update_item_list_size(), 0);
@@ -7773,14 +7032,12 @@ absl::Status Validator::ValidateResolvedOnConflictClause(
        on_conflict_clause->update_item_list()) {
     GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedUpdateItem(
         item.get(), /*allow_nested_statements=*/false,
-        /*element_column=*/nullptr, visible_columns,
-        visible_columns_with_insert_row_scan));
+        /*element_column=*/nullptr));
   }
 
   if (on_conflict_clause->update_where_expression() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        visible_columns_with_insert_row_scan, /*visible parameters=*/{},
-        on_conflict_clause->update_where_expression()));
+    GOOGLESQL_RETURN_IF_ERROR(
+        ValidateResolvedExpr(on_conflict_clause->update_where_expression()));
     VALIDATOR_RET_CHECK(
         on_conflict_clause->update_where_expression()->type()->IsBool())
         << "UpdateStmt has WHERE expression with non-BOOL type: "
@@ -7791,16 +7048,9 @@ absl::Status Validator::ValidateResolvedOnConflictClause(
 
 absl::Status Validator::ValidateResolvedDeleteStmt(
     const ResolvedDeleteStmt* stmt,
-    const std::set<ResolvedColumn>* outer_visible_columns,
     const ResolvedColumn* array_element_column) {
   PushErrorContext push(this, stmt);
-  std::set<ResolvedColumn> target_visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedDMLStmt(stmt, array_element_column,
-                                          &target_visible_columns));
-  if (outer_visible_columns != nullptr) {
-    target_visible_columns.insert(outer_visible_columns->begin(),
-                                  outer_visible_columns->end());
-  }
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedDMLStmt(stmt, array_element_column));
 
   if (array_element_column == nullptr) {
     // DELETE statement or DELETE scan.
@@ -7814,25 +7064,12 @@ absl::Status Validator::ValidateResolvedDeleteStmt(
     VALIDATOR_RET_CHECK_EQ(stmt->column_access_list().size(), 0);
   }
 
-  if (stmt->timestamp_version_column() != nullptr) {
-    target_visible_columns.insert(stmt->timestamp_version_column()->column());
-  }
-
-  if (stmt->array_offset_column() != nullptr) {
-    target_visible_columns.insert(stmt->array_offset_column()->column());
-  }
-
-  std::set<ResolvedColumn> all_visible_columns(target_visible_columns);
   if (stmt->using_scan() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(
-        ValidateResolvedScan(stmt->using_scan(), /*visible_parameters=*/{}));
-    GOOGLESQL_RETURN_IF_ERROR(
-        AddColumnList(stmt->using_scan()->column_list(), &all_visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->using_scan()));
   }
 
   VALIDATOR_RET_CHECK(stmt->where_expr() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-      all_visible_columns, /*visible_parameters=*/{}, stmt->where_expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(stmt->where_expr()));
   VALIDATOR_RET_CHECK(stmt->where_expr()->type()->IsBool())
       << "DeleteStmt has WHERE expression with non-BOOL type: "
       << stmt->where_expr()->type()->DebugString();
@@ -7840,8 +7077,7 @@ absl::Status Validator::ValidateResolvedDeleteStmt(
     // Returning clause is only valid on top-level DELETE or inside
     // ResolvedDeleteScan.
     VALIDATOR_RET_CHECK_EQ(array_element_column, nullptr);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedReturningClause(stmt->returning(),
-                                                    target_visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedReturningClause(stmt->returning()));
   }
   return absl::OkStatus();
 }
@@ -7872,12 +7108,9 @@ absl::Status Validator::CheckExprIsPath(const ResolvedExpr* expr,
 
 absl::Status Validator::ValidateResolvedUpdateStmt(
     const ResolvedUpdateStmt* stmt,
-    const std::set<ResolvedColumn>* outer_visible_columns,
     const ResolvedColumn* array_element_column) {
   PushErrorContext push(this, stmt);
-  std::set<ResolvedColumn> target_visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedDMLStmt(stmt, array_element_column,
-                                          &target_visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedDMLStmt(stmt, array_element_column));
 
   VALIDATOR_RET_CHECK_EQ(
       stmt->topologically_sorted_generated_column_id_list_size(),
@@ -7894,43 +7127,23 @@ absl::Status Validator::ValidateResolvedUpdateStmt(
     VALIDATOR_RET_CHECK_EQ(stmt->column_access_list().size(), 0);
   }
 
-  std::set<ResolvedColumn> all_visible_columns(target_visible_columns);
   if (stmt->from_scan() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(
-        ValidateResolvedScan(stmt->from_scan(), /*visible_parameters=*/{}));
-    GOOGLESQL_RETURN_IF_ERROR(
-        AddColumnList(stmt->from_scan()->column_list(), &all_visible_columns));
-  }
-  if (stmt->array_offset_column() != nullptr) {
-    all_visible_columns.insert(stmt->array_offset_column()->column());
-  }
-  if (outer_visible_columns != nullptr) {
-    all_visible_columns.insert(outer_visible_columns->begin(),
-                               outer_visible_columns->end());
-  }
-
-  if (stmt->timestamp_version_column() != nullptr) {
-    all_visible_columns.insert(stmt->timestamp_version_column()->column());
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->from_scan()));
   }
   if (stmt->temporal_at() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        outer_visible_columns != nullptr ? *outer_visible_columns
-                                         : std::set<ResolvedColumn>{},
-        /*visible_parameters=*/{}, stmt->temporal_at()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(stmt->temporal_at()));
   }
 
   VALIDATOR_RET_CHECK_GT(stmt->update_item_list_size(), 0);
   for (const std::unique_ptr<const ResolvedUpdateItem>& item :
        stmt->update_item_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedUpdateItem(
-        item.get(), /*allow_nested_statements=*/true,
-        /*element_column=*/nullptr, target_visible_columns,
-        all_visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedUpdateItem(item.get(),
+                                               /*allow_nested_statements=*/true,
+                                               /*element_column=*/nullptr));
   }
 
   VALIDATOR_RET_CHECK(stmt->where_expr() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-      all_visible_columns, /*visible parameters=*/{}, stmt->where_expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(stmt->where_expr()));
   VALIDATOR_RET_CHECK(stmt->where_expr()->type()->IsBool())
       << "UpdateStmt has WHERE expression with non-BOOL type: "
       << stmt->where_expr()->type()->DebugString();
@@ -7938,41 +7151,24 @@ absl::Status Validator::ValidateResolvedUpdateStmt(
   if (stmt->returning() != nullptr) {
     // Returning clause is only valid on top-level UPDATE.
     VALIDATOR_RET_CHECK_EQ(array_element_column, nullptr);
-    std::set<ResolvedColumn> returning_visible_columns = target_visible_columns;
-    if (stmt->from_scan() != nullptr) {
-      GOOGLESQL_RETURN_IF_ERROR(AddColumnList(stmt->from_scan()->column_list(),
-                                    &returning_visible_columns));
-    }
-    if (stmt->timestamp_version_column() != nullptr) {
-      returning_visible_columns.insert(
-          stmt->timestamp_version_column()->column());
-    }
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedReturningClause(stmt->returning(),
-                                                    returning_visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedReturningClause(stmt->returning()));
   }
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedUpdateItem(
     const ResolvedUpdateItem* item, bool allow_nested_statements,
-    const ResolvedColumn* element_column,
-    const std::set<ResolvedColumn>& target_visible_columns,
-    const std::set<ResolvedColumn>& offset_and_where_visible_columns) {
+    const ResolvedColumn* element_column) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, item);
 
   VALIDATOR_RET_CHECK(item->target() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-      target_visible_columns, /*visible_parameters=*/{}, item->target()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(item->target()));
 
   const ResolvedColumnRef* expr_column_ref = nullptr;
   GOOGLESQL_RETURN_IF_ERROR(CheckExprIsPath(item->target(), &expr_column_ref));
   VALIDATOR_RET_CHECK(expr_column_ref);
   if (element_column != nullptr) {
-    VALIDATOR_RET_CHECK(
-        googlesql_base::ContainsKey(target_visible_columns, *element_column));
-    VALIDATOR_RET_CHECK(
-        !googlesql_base::ContainsKey(offset_and_where_visible_columns, *element_column));
     VALIDATOR_RET_CHECK_EQ(element_column->column_id(),
                            expr_column_ref->column().column_id());
   }
@@ -8020,8 +7216,7 @@ absl::Status Validator::ValidateResolvedUpdateItem(
 
       for (const auto& update_item_element : item->update_item_element_list()) {
         GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedUpdateItemElement(
-            update_item_element.get(), element_column, target_visible_columns,
-            offset_and_where_visible_columns, target_type));
+            update_item_element.get(), element_column, target_type));
       }
     } else {
       // Nested DML statement.
@@ -8034,25 +7229,16 @@ absl::Status Validator::ValidateResolvedUpdateItem(
           << " nested updates: " << item->update_list_size()
           << " nested inserts: " << item->insert_list_size();
       for (const auto& delete_stmt : item->delete_list()) {
-        GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedDeleteStmt(
-            delete_stmt.get(), &offset_and_where_visible_columns,
-            &element_column));
+        GOOGLESQL_RETURN_IF_ERROR(
+            ValidateResolvedDeleteStmt(delete_stmt.get(), &element_column));
       }
-      // Intended difference: the annotations are deliberately looser here.
-      // For nested UPDATE and INSERT, they make a few more columns visible
-      // (e.g. the timestamp_version_column, and the outer element column in
-      // some fields), because they can't tell nested statements from
-      // top-level ones. The hand-written checks enforce the stricter sets.
-      ScopedSkipColumnVisibilityComparison skip_comparison(this);
       for (const auto& update_stmt : item->update_list()) {
-        GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedUpdateStmt(
-            update_stmt.get(), &offset_and_where_visible_columns,
-            &element_column));
+        GOOGLESQL_RETURN_IF_ERROR(
+            ValidateResolvedUpdateStmt(update_stmt.get(), &element_column));
       }
       for (const auto& insert_stmt : item->insert_list()) {
-        GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedInsertStmt(
-            insert_stmt.get(), &offset_and_where_visible_columns,
-            &element_column));
+        GOOGLESQL_RETURN_IF_ERROR(
+            ValidateResolvedInsertStmt(insert_stmt.get(), &element_column));
       }
     }
   }
@@ -8062,13 +7248,9 @@ absl::Status Validator::ValidateResolvedUpdateItem(
 
 absl::Status Validator::ValidateResolvedUpdateItemElement(
     const ResolvedUpdateItemElement* item, const ResolvedColumn& element_column,
-    const std::set<ResolvedColumn>& target_visible_columns,
-    const std::set<ResolvedColumn>& offset_and_where_visible_columns,
     const Type* subscripted_target_type) {
   PushErrorContext push(this, item);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(offset_and_where_visible_columns,
-                                       /*visible_parameters=*/{},
-                                       item->subscript()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(item->subscript()));
 
   if (subscripted_target_type->IsArray()) {
     VALIDATOR_RET_CHECK_EQ(item->subscript()->type()->kind(), TYPE_INT64);
@@ -8099,55 +7281,35 @@ absl::Status Validator::ValidateResolvedUpdateItemElement(
                      << item->update_item_mode();
   }
 
-  std::set<ResolvedColumn> child_target_visible_columns(target_visible_columns);
-  child_target_visible_columns.insert(element_column);
   // We don't allow [] in the target of a nested DML statement, and
   // gen_resolved_ast.py documents that a ResolvedUpdateItem child of a
   // ResolvedUpdateItemElement node cannot have nested statements.
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedUpdateItem(
-      item->update_item(), /*allow_nested_statements=*/false, &element_column,
-      child_target_visible_columns, offset_and_where_visible_columns));
+      item->update_item(), /*allow_nested_statements=*/false, &element_column));
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedMergeWhen(
-    const ResolvedMergeWhen* merge_when,
-    const std::set<ResolvedColumn>& all_visible_columns,
-    const std::set<ResolvedColumn>& source_visible_columns,
-    const std::set<ResolvedColumn>& target_visible_columns) {
+    const ResolvedMergeWhen* merge_when) {
   PushErrorContext push(this, merge_when);
-  const std::set<ResolvedColumn>* visible_columns = nullptr;
   switch (merge_when->match_type()) {
     // For WHEN MATCHED and WHEN NOT MATCHED BY SOURCE clauses, only UPDATE and
     // DELETE are allowed.
     case ResolvedMergeWhen::MATCHED:
-      visible_columns = &all_visible_columns;
-      VALIDATOR_RET_CHECK_NE(ResolvedMergeWhen::INSERT,
-                             merge_when->action_type());
-      break;
     case ResolvedMergeWhen::NOT_MATCHED_BY_SOURCE:
-      visible_columns = &target_visible_columns;
       VALIDATOR_RET_CHECK_NE(ResolvedMergeWhen::INSERT,
                              merge_when->action_type());
       break;
     // For WHEN NOT MATCHED BY TARGET merge_when, only INSERT is allowed.
     case ResolvedMergeWhen::NOT_MATCHED_BY_TARGET:
-      visible_columns = &source_visible_columns;
       VALIDATOR_RET_CHECK_EQ(ResolvedMergeWhen::INSERT,
                              merge_when->action_type());
       break;
   }
 
   if (merge_when->match_expr() != nullptr) {
-    // Intended difference: the annotations are deliberately looser here.
-    // They can't select the visible columns by `match_type`, so they allow
-    // both target and source columns. This check enforces the stricter set for
-    // the `match_type`.
-    ScopedSkipColumnVisibilityComparison skip_comparison(this);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(*visible_columns,
-                                         /*visible_parameters=*/{},
-                                         merge_when->match_expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(merge_when->match_expr()));
   }
 
   switch (merge_when->action_type()) {
@@ -8159,16 +7321,14 @@ absl::Status Validator::ValidateResolvedMergeWhen(
       VALIDATOR_RET_CHECK(merge_when->update_item_list().empty());
 
       for (const ResolvedColumn& column : merge_when->insert_column_list()) {
-        GOOGLESQL_RETURN_IF_ERROR(
-            CheckColumnIsPresentInColumnSet(column, target_visible_columns));
+        VALIDATOR_RET_CHECK(column.IsInitialized());
       }
       for (int i = 0; i < merge_when->insert_row()->value_list_size(); ++i) {
         const ResolvedDMLValue* dml_value =
             merge_when->insert_row()->value_list(i);
         VALIDATOR_RET_CHECK_NE(nullptr, dml_value->value());
         const ResolvedExpr* expr = dml_value->value();
-        GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(*visible_columns,
-                                             /*visible_parameters=*/{}, expr));
+        GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(expr));
         VALIDATOR_RET_CHECK(
             expr->type()->Equals(merge_when->insert_column_list(i).type()));
       }
@@ -8182,8 +7342,7 @@ absl::Status Validator::ValidateResolvedMergeWhen(
            merge_when->update_item_list()) {
         GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedUpdateItem(
             item.get(), /*allow_nested_statements=*/false,
-            /*element_column=*/nullptr, target_visible_columns,
-            all_visible_columns));
+            /*element_column=*/nullptr));
       }
       break;
     case ResolvedMergeWhen::DELETE:
@@ -8200,33 +7359,20 @@ absl::Status Validator::ValidateResolvedMergeStmt(
     const ResolvedMergeStmt* stmt) {
   PushErrorContext push(this, stmt);
   VALIDATOR_RET_CHECK_NE(nullptr, stmt->table_scan());
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedScan(stmt->table_scan(), /*visible_parameters=*/{}));
-  std::set<ResolvedColumn> target_visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnList(stmt->table_scan()->column_list(),
-                                &target_visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->table_scan()));
   VALIDATOR_RET_CHECK_EQ(stmt->table_scan()->column_index_list().size(),
                          stmt->column_access_list().size());
 
   VALIDATOR_RET_CHECK_NE(nullptr, stmt->from_scan());
-  std::set<ResolvedColumn> source_visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedScan(stmt->from_scan(), /*visible_parameters=*/{}));
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(stmt->from_scan()->column_list(), &source_visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->from_scan()));
 
-  std::set<ResolvedColumn> all_visible_columns =
-      googlesql_base::STLSetUnion(source_visible_columns, target_visible_columns);
   if (nullptr != stmt->merge_expr()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        all_visible_columns, /*visible_parameters=*/{}, stmt->merge_expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(stmt->merge_expr()));
   }
 
   VALIDATOR_RET_CHECK(!stmt->when_clause_list().empty());
   for (const auto& when_clause : stmt->when_clause_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedMergeWhen(
-        when_clause.get(), all_visible_columns, source_visible_columns,
-        target_visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedMergeWhen(when_clause.get()));
   }
   return absl::OkStatus();
 }
@@ -8238,16 +7384,10 @@ absl::Status Validator::ValidateResolvedTruncateStmt(
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, stmt);
   VALIDATOR_RET_CHECK_NE(nullptr, stmt->table_scan());
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedScan(stmt->table_scan(), /*visible_parameters=*/{}));
-  std::set<ResolvedColumn> target_visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnList(stmt->table_scan()->column_list(),
-                                &target_visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(stmt->table_scan()));
 
   if (stmt->where_expr() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(target_visible_columns,
-                                         /*visible_parameters=*/{},
-                                         stmt->where_expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(stmt->where_expr()));
     VALIDATOR_RET_CHECK(stmt->where_expr()->type()->IsBool())
         << "TruncateStmt has WHERE expression with non-BOOL type: "
         << stmt->where_expr()->type()->DebugString();
@@ -8280,8 +7420,7 @@ absl::Status Validator::ValidateResolvedAlterRowAccessPolicyStmt(
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, stmt);
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedTableScan(stmt->table_scan(),
-                                            /*visible_parameters=*/{}));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedTableScan(stmt->table_scan()));
 
   VALIDATOR_RET_CHECK(!stmt->name().empty());
   VALIDATOR_RET_CHECK(stmt->table_scan() != nullptr);
@@ -8289,9 +7428,6 @@ absl::Status Validator::ValidateResolvedAlterRowAccessPolicyStmt(
   // name, matches the table scan name.
   VALIDATOR_RET_CHECK(googlesql_base::CaseEqual(
       stmt->name_path().back(), stmt->table_scan()->table()->Name()));
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(stmt->table_scan()->column_list(), &visible_columns));
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAlterObjectStmt(stmt));
 
   return absl::OkStatus();
@@ -8330,8 +7466,7 @@ absl::Status Validator::ValidateResolvedAlterIndexStmt(
   VALIDATOR_RET_CHECK(!stmt->alter_action_list().empty());
 
   if (stmt->table_scan() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedTableScan(stmt->table_scan(),
-                                              /*visible_parameters=*/{}));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedTableScan(stmt->table_scan()));
   }
 
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAlterObjectStmt(stmt));
@@ -8390,8 +7525,7 @@ absl::Status Validator::ValidateResolvedAssignmentStmt(
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, stmt);
   VALIDATOR_RET_CHECK(stmt->target() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-      /*visible_columns=*/{}, /*visible_parameters=*/{}, stmt->target()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(stmt->target()));
 
   // Verify that the target is an l-value.  Currently, only system variables
   // and fields of system variables are supported.
@@ -8411,8 +7545,7 @@ absl::Status Validator::ValidateResolvedAssignmentStmt(
   }
 
   VALIDATOR_RET_CHECK(stmt->expr() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-      /*visible_columns=*/{}, /*visible_parameters=*/{}, stmt->expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(stmt->expr()));
   VALIDATOR_RET_CHECK(stmt->expr()->type()->Equals(stmt->target()->type()));
   return absl::OkStatus();
 }
@@ -8437,14 +7570,11 @@ absl::Status Validator::ValidateResolvedAssertStmt(
   PushErrorContext push(this, stmt);
   VALIDATOR_RET_CHECK(stmt->expression() != nullptr);
   VALIDATOR_RET_CHECK(stmt->expression()->type()->IsBool());
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-      /*visible_columns=*/{}, /*visible_parameters=*/{}, stmt->expression()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(stmt->expression()));
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedFunctionArgument(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedFunctionArgument* resolved_arg,
     bool allow_unset_argument_scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
@@ -8453,11 +7583,7 @@ absl::Status Validator::ValidateResolvedFunctionArgument(
   int fields_set = 0;
   if (resolved_arg->expr() != nullptr) {
     ++fields_set;
-    // This is a TVF scalar argument. Validate the input expression,
-    // and pass through the 'visible_parameters' because the
-    // expression may be correlated.
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         resolved_arg->expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(resolved_arg->expr()));
   }
   if (resolved_arg->model() != nullptr) {
     ++fields_set;
@@ -8488,17 +7614,13 @@ absl::Status Validator::ValidateResolvedFunctionArgument(
   }
   if (resolved_arg->scan() != nullptr) {
     ++fields_set;
-    // This is a TVF relation argument. Validate the input relation,
-    // passing through the 'visible_parameters' because correlation references
-    // may be present in the scan.
     if (resolved_arg->scan()->Is<ResolvedUnsetArgumentScan>()) {
       GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedUnsetArgumentScan(
           resolved_arg->scan()->GetAs<ResolvedUnsetArgumentScan>(),
           allow_unset_argument_scan));
     } else {
       VALIDATOR_RET_CHECK_GT(resolved_arg->argument_column_list_size(), 0);
-      GOOGLESQL_RETURN_IF_ERROR(
-          ValidateResolvedScan(resolved_arg->scan(), visible_parameters));
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(resolved_arg->scan()));
     }
     // Verify that columns in <argument_column_list> are actually available
     // in <scan>.
@@ -8513,11 +7635,6 @@ absl::Status Validator::ValidateResolvedFunctionArgument(
           << argument_column.DebugString();
     }
 
-    std::set<ResolvedColumn> scan_visible_columns;
-    if (!resolved_arg->scan()->Is<ResolvedUnsetArgumentScan>()) {
-      GOOGLESQL_RETURN_IF_ERROR(AddColumnList(resolved_arg->scan()->column_list(),
-                                    &scan_visible_columns));
-    }
     if (!resolved_arg->partition_by_list().empty() ||
         !resolved_arg->order_by_list().empty()) {
       VALIDATOR_RET_CHECK(language_options_.LanguageFeatureEnabled(
@@ -8532,8 +7649,7 @@ absl::Status Validator::ValidateResolvedFunctionArgument(
                << " does not support partitioning:\n"
                << partition_by->DebugString();
       }
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-          scan_visible_columns, visible_parameters, partition_by.get()));
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(partition_by.get()));
     }
     for (const auto& order_by : resolved_arg->order_by_list()) {
       if (!order_by->column_ref()->type()->SupportsOrdering(
@@ -8544,8 +7660,7 @@ absl::Status Validator::ValidateResolvedFunctionArgument(
                << " does not support ordering:\n"
                << order_by->column_ref()->DebugString();
       }
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOrderByItem(
-          scan_visible_columns, visible_parameters, order_by.get()));
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOrderByItem(order_by.get()));
     }
   } else {
     VALIDATOR_RET_CHECK_EQ(0, resolved_arg->argument_column_list_size());
@@ -8554,8 +7669,8 @@ absl::Status Validator::ValidateResolvedFunctionArgument(
   }
   if (resolved_arg->inline_lambda() != nullptr) {
     ++fields_set;
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedInlineLambda(
-        visible_columns, visible_parameters, resolved_arg->inline_lambda()));
+    GOOGLESQL_RETURN_IF_ERROR(
+        ValidateResolvedInlineLambda(resolved_arg->inline_lambda()));
   }
   if (resolved_arg->function_ref() != nullptr) {
     ++fields_set;
@@ -8686,7 +7801,6 @@ absl::Status Validator::ValidateResolvedAlterObjectStmt(
 
   GOOGLESQL_RETURN_IF_ERROR(ValidateAlterIndexActions(stmt));
 
-  std::set<ResolvedColumn> visible_columns;
   if (stmt->node_kind() == RESOLVED_ALTER_TABLE_STMT) {
     bool has_add_generated_column = false;
     for (const auto& action : stmt->alter_action_list()) {
@@ -8704,14 +7818,11 @@ absl::Status Validator::ValidateResolvedAlterObjectStmt(
       VALIDATOR_RET_CHECK(has_add_generated_column);
       VALIDATOR_RET_CHECK(language_options_.LanguageFeatureEnabled(
           FEATURE_ENABLE_ALTER_TABLE_ADD_COLUMN_GENERATED_EXPR));
-      for (const ResolvedColumn& column : table_scan->column_list()) {
-        visible_columns.insert(column);
-      }
+      table_scan->column_list();  // Mark field as visited.
     }
   }
   for (const auto& alter_action : stmt->alter_action_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(
-        ValidateResolvedAlterAction(alter_action.get(), &visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAlterAction(alter_action.get()));
   }
 
   // Validate we don't drop or create any column twice.
@@ -8795,8 +7906,7 @@ absl::Status Validator::ValidateAddForeignKeyAction(
 }
 
 absl::Status Validator::ValidateResolvedAlterAction(
-    const ResolvedAlterAction* action,
-    std::set<ResolvedColumn>* visible_columns) {
+    const ResolvedAlterAction* action) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, action);
   absl::flat_hash_set<std::string> seen_constraints;
@@ -8811,9 +7921,7 @@ absl::Status Validator::ValidateResolvedAlterAction(
       VALIDATOR_RET_CHECK(set_condition->expression()->type()->IsBool())
           << "SetConditionAction has expression with non-BOOL type: "
           << set_condition->expression()->type()->DebugString();
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-          /*visible_columns=*/{},
-          /*visible_parameters=*/{}, set_condition->expression()));
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(set_condition->expression()));
       break;
     }
     case RESOLVED_ADD_COLUMN_ACTION: {
@@ -8837,14 +7945,7 @@ absl::Status Validator::ValidateResolvedAlterAction(
       }
       if (column_definition->generated_column_info() != nullptr) {
         VALIDATOR_RET_CHECK_EQ(column_definition->default_value(), nullptr);
-        const std::set<ResolvedColumn>& current_visible_columns =
-            (visible_columns != nullptr) ? *visible_columns
-                                         : std::set<ResolvedColumn>();
-        GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGeneratedColumnInfo(
-            column_definition, current_visible_columns));
-      }
-      if (visible_columns != nullptr) {
-        visible_columns->insert(column_definition->column());
+        GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGeneratedColumnInfo(column_definition));
       }
     } break;
     case RESOLVED_ADD_COLUMN_IDENTIFIER_ACTION: {
@@ -8995,8 +8096,7 @@ absl::Status Validator::ValidateResolvedAlterAction(
       VALIDATOR_RET_CHECK(!alter_sub_entity_action->entity_type().empty());
       VALIDATOR_RET_CHECK(!alter_sub_entity_action->name().empty());
       GOOGLESQL_RETURN_IF_ERROR(
-          ValidateResolvedAlterAction(alter_sub_entity_action->alter_action(),
-                                      /*visible_columns=*/nullptr));
+          ValidateResolvedAlterAction(alter_sub_entity_action->alter_action()));
     } break;
     case RESOLVED_ADD_SUB_ENTITY_ACTION: {
       const auto* add_sub_entity_action =
@@ -9051,9 +8151,7 @@ absl::Status Validator::ValidateResolvedColumnDefaultValue(
     VALIDATOR_RET_CHECK(
         default_value->expression()->type()->Equals(column_type));
   }
-  return ValidateResolvedExpr(
-      /*visible_columns=*/{}, /*visible_parameters=*/{},
-      default_value->expression());
+  return ValidateResolvedExpr(default_value->expression());
 }
 
 absl::Status Validator::ValidateResolvedExecuteImmediateStmt(
@@ -9189,17 +8287,12 @@ absl::Status Validator::ValidateResolvedMatchRecognizePatternExpr(
 }
 
 absl::Status Validator::ValidateResolvedMatchRecognizeScan(
-    const ResolvedMatchRecognizeScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedMatchRecognizeScan* scan) {
   PushErrorContext push(this, scan);
   VALIDATOR_RET_CHECK(
       language_options_.LanguageFeatureEnabled(FEATURE_MATCH_RECOGNIZE))
       << "MATCH_RECOGNIZE is not supported";
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
-
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   if (!scan->option_list().empty()) {
     VALIDATOR_RET_CHECK_EQ(scan->option_list_size(), 1);
@@ -9226,21 +8319,19 @@ absl::Status Validator::ValidateResolvedMatchRecognizeScan(
   const ResolvedAnalyticFunctionGroup* group =
       scan->analytic_function_group_list(0);
 
-  std::set<ResolvedColumn> visible_columns_for_def = visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAnalyticFunctionGroup(group, visible_columns,
-                                                        visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAnalyticFunctionGroup(group));
   for (const auto& col : group->analytic_function_list()) {
     VALIDATOR_RET_CHECK(col->expr()->Is<ResolvedAnalyticFunctionCall>());
     const FunctionSignature& signature =
         col->expr()->GetAs<ResolvedAnalyticFunctionCall>()->signature();
     VALIDATOR_RET_CHECK(signature.context_id() == FN_LEAD ||
                         signature.context_id() == FN_LAG);
-    VALIDATOR_RET_CHECK(visible_columns_for_def.insert(col->column()).second);
   }
+  GOOGLESQL_RETURN_IF_ERROR(
+      AddColumnsFromComputedColumnList(group->analytic_function_list()));
 
   if (scan->partition_by() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWindowPartitioning(
-        scan->partition_by(), visible_columns, visible_parameters));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWindowPartitioning(scan->partition_by()));
 
     // Partitioning columns can never be duplicates nor correlated, and must
     // come from the input scan directly (not from the DML context)
@@ -9261,8 +8352,7 @@ absl::Status Validator::ValidateResolvedMatchRecognizeScan(
   VALIDATOR_RET_CHECK(!scan->order_by()->order_by_item_list().empty())
       << "ORDER BY item list cannot be empty.";
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWindowOrdering(
-      scan->order_by(), visible_columns, visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedWindowOrdering(scan->order_by()));
 
   // Validate pattern variable names & predicates in the DEFINE clause.
   VALIDATOR_RET_CHECK(!scan->pattern_variable_definition_list().empty())
@@ -9273,8 +8363,7 @@ absl::Status Validator::ValidateResolvedMatchRecognizeScan(
   std::set<absl::string_view, googlesql_base::CaseLess>
       pattern_variable_names_defined_case_insensitive;
   for (const auto& definition : scan->pattern_variable_definition_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        visible_columns_for_def, visible_parameters, definition->predicate()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(definition->predicate()));
     absl::string_view name = definition->name();
     GOOGLESQL_RETURN_IF_ERROR(ValidateMatchRecognizeVariableName(name));
     VALIDATOR_RET_CHECK(pattern_variable_names_defined_case_insensitive
@@ -9314,12 +8403,6 @@ absl::Status Validator::ValidateResolvedMatchRecognizeScan(
   GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(scan->match_row_number_column()));
   GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(scan->classifier_column()));
 
-  VALIDATOR_RET_CHECK(
-      visible_columns.insert(scan->match_number_column()).second);
-  VALIDATOR_RET_CHECK(
-      visible_columns.insert(scan->match_row_number_column()).second);
-  VALIDATOR_RET_CHECK(visible_columns.insert(scan->classifier_column()).second);
-
   absl::flat_hash_set<ResolvedColumn> output_columns_created;
   absl::flat_hash_set<absl::string_view> measure_group_var_names_seen;
   bool universal_group_seen = false;
@@ -9337,8 +8420,8 @@ absl::Status Validator::ValidateResolvedMatchRecognizeScan(
           << "Pattern variable " << name << " has multiple measure groups.";
     }
 
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(
-        visible_columns, visible_parameters, measure_group->aggregate_list()));
+    GOOGLESQL_RETURN_IF_ERROR(
+        ValidateResolvedComputedColumnList(measure_group->aggregate_list()));
     for (const auto& measure : measure_group->aggregate_list()) {
       VALIDATOR_RET_CHECK(measure->Is<ResolvedComputedColumn>())
           << "Conditional evaluation is not supported in MEASURES";
@@ -9374,17 +8457,15 @@ absl::Status Validator::ValidateResolvedMatchRecognizeScan(
 }
 
 absl::Status Validator::ValidateResolvedPivotScan(
-    const ResolvedPivotScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedPivotScan* scan) {
   PushErrorContext push(this, scan);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   std::set<ResolvedColumn> input_column_set;
   GOOGLESQL_RETURN_IF_ERROR(
       AddColumnList(scan->input_scan()->column_list(), &input_column_set));
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExprList(input_column_set, visible_parameters,
-                                           scan->pivot_expr_list()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExprList(scan->pivot_expr_list()));
 
   // ValidateResolvedExprList() does not cover ORDER BY or LIMIT clauses inside
   // of an aggregate function call; they must be validated separately.
@@ -9393,30 +8474,17 @@ absl::Status Validator::ValidateResolvedPivotScan(
     const ResolvedAggregateFunctionCall* aggregate_function_call =
         expr->GetAs<ResolvedAggregateFunctionCall>();
     GOOGLESQL_RETURN_IF_ERROR(ValidateOrderByAndLimitClausesOfAggregateFunctionCall(
-        input_column_set, visible_parameters, aggregate_function_call));
+        &input_column_set, aggregate_function_call));
   }
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(input_column_set, visible_parameters,
-                                       scan->for_expr()));
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExprList(/*visible_columns=*/{},
-                                           /*visible_parameters=*/{},
-                                           scan->pivot_value_list()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(scan->for_expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExprList(scan->pivot_value_list()));
   for (const ResolvedColumn& column : scan->column_list()) {
     GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(column));
   }
 
   absl::flat_hash_set<ResolvedColumn> output_columns_created;
 
-  // Validate constant pivot values
-  for (const auto& pivot_value : scan->pivot_value_list()) {
-    // Intended difference: this second pass uses a looser set than the
-    // annotations. The pivot values were already validated with empty column
-    // sets above, which is the stricter rule and matches the annotations (and
-    // is compared).
-    ScopedSkipColumnVisibilityComparison skip_comparison(this);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(input_column_set, visible_parameters,
-                                         pivot_value.get()));
-  }
   // Validate groupby columns
   for (const auto& column : scan->group_by_list()) {
     VALIDATOR_RET_CHECK_EQ(column->expr()->node_kind(), RESOLVED_COLUMN_REF)
@@ -9477,12 +8545,11 @@ absl::Status Validator::ValidateResolvedPivotScan(
 }
 
 absl::Status Validator::ValidateResolvedUnpivotScan(
-    const ResolvedUnpivotScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedUnpivotScan* scan) {
   VALIDATOR_RET_CHECK_NE(scan, nullptr);
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   // Insert all columns in this set. This includes input_scan columns, unpivot
   // value columns, unpivot label columns and additional columns generated for
@@ -9594,109 +8661,71 @@ absl::Status Validator::ValidateResolvedUnpivotScan(
 }
 
 absl::Status Validator::ValidateResolvedDescribeScan(
-    const ResolvedDescribeScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedDescribeScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
-  // No input columns are visible when computing the expression.
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumn(
-      /*visible_columns=*/{}, /*visible_parameters=*/{},
-      scan->describe_expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumn(scan->describe_expr()));
 
   VALIDATOR_RET_CHECK(scan->describe_expr()->column().type()->IsString());
   VALIDATOR_RET_CHECK_EQ(scan->describe_expr()->expr()->node_kind(),
                          RESOLVED_LITERAL);
 
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnFromComputedColumn(scan->describe_expr(), &visible_columns));
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(AddColumnFromComputedColumn(scan->describe_expr()));
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedStaticDescribeScan(
-    const ResolvedStaticDescribeScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedStaticDescribeScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
-
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
-
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedAssertScan(
-    const ResolvedAssertScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedAssertScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
-
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       scan->condition()));
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       scan->message()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(scan->condition()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(scan->message()));
 
   VALIDATOR_RET_CHECK(scan->condition()->type()->IsBool());
   VALIDATOR_RET_CHECK(scan->message()->type()->IsString());
 
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
-
   return absl::OkStatus();
 }
 
-absl::Status Validator::ValidateResolvedLogScan(
-    const ResolvedLogScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+absl::Status Validator::ValidateResolvedLogScan(const ResolvedLogScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedSubpipeline(
-      scan->subpipeline(), scan->input_scan()->column_list(),
-      scan->input_scan()->is_ordered(), visible_parameters));
+      scan->subpipeline(), scan->input_scan()->is_ordered()));
 
   VALIDATOR_RET_CHECK(scan->output_schema() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputSchema(
-      scan->subpipeline()->scan()->column_list(), scan->output_schema()));
-
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
-
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputSchema(scan->output_schema()));
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedPipeIfScan(
-    const ResolvedPipeIfScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedPipeIfScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
   VALIDATOR_RET_CHECK(nullptr != scan->input_scan());
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
-
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   VALIDATOR_RET_CHECK_GE(scan->if_case_list().size(), 1);
   size_t num_cases = scan->if_case_list().size();
@@ -9706,16 +8735,14 @@ absl::Status Validator::ValidateResolvedPipeIfScan(
     VALIDATOR_RET_CHECK_LT(scan->selected_case(), num_cases);
   }
 
-  std::set<ResolvedColumn> output_visible_columns;
+  absl::flat_hash_set<ResolvedColumn> output_visible_columns;
 
   for (int i = 0; i < num_cases; ++i) {
     const ResolvedPipeIfCase* if_case = scan->if_case_list(i);
     bool is_selected_case = (i == scan->selected_case());
 
     if (!if_case->IsElse()) {
-      GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(/*visible_columns=*/{},
-                                       /*visible_parameters=*/{},
-                                       if_case->condition()));
+      GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(if_case->condition()));
     } else {
       VALIDATOR_RET_CHECK_EQ(i, num_cases - 1);
       VALIDATOR_RET_CHECK_GE(num_cases, 2);
@@ -9723,8 +8750,7 @@ absl::Status Validator::ValidateResolvedPipeIfScan(
 
     if (if_case->subpipeline() != nullptr) {
       GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedSubpipeline(
-          if_case->subpipeline(), scan->input_scan()->column_list(),
-          scan->input_scan()->is_ordered(), visible_parameters));
+          if_case->subpipeline(), scan->input_scan()->is_ordered()));
     }
 
     if (is_selected_case) {
@@ -9745,25 +8771,24 @@ absl::Status Validator::ValidateResolvedPipeIfScan(
                                   &output_visible_columns));
   }
 
-  {
-    // Intended difference: the annotations are deliberately looser here.
-    // They allow the columns of any case, because they can't select a case by
-    // index. This check enforces the stricter set, from the selected case.
-    ScopedSkipColumnVisibilityComparison skip_comparison(this);
-    GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, output_visible_columns));
-  }
+  // The column visibility annotations are looser than the actual requirement
+  // here: because they cannot index into `if_case_list` by `selected_case`,
+  // they would allow `column_list` to reference columns from any case rather
+  // than only the selected one. This check enforces the stricter rule that
+  // `column_list` only references `output_visible_columns` (the selected case,
+  // or `input_scan` when `selected_case` is -1).
+  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, output_visible_columns));
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedFinishScan(
-    const ResolvedFinishScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedFinishScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
   VALIDATOR_RET_CHECK_NE(scan->input_scan(), nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   VALIDATOR_RET_CHECK(scan->column_list().empty())
       << "ResolvedFinishScan must not emit columns";
@@ -9772,8 +8797,7 @@ absl::Status Validator::ValidateResolvedFinishScan(
 }
 
 absl::Status Validator::ValidateResolvedPipeForkScan(
-    const ResolvedPipeForkScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedPipeForkScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
@@ -9781,17 +8805,13 @@ absl::Status Validator::ValidateResolvedPipeForkScan(
   VALIDATOR_RET_CHECK(in_generalized_query_stmt_);
 
   VALIDATOR_RET_CHECK(scan->input_scan() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
-
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   VALIDATOR_RET_CHECK_GE(scan->subpipeline_list().size(), 1);
 
   for (const auto& subpipeline : scan->subpipeline_list()) {
     GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGeneralizedQuerySubpipeline(
-        subpipeline.get(), scan->input_scan(), visible_parameters));
+        subpipeline.get(), scan->input_scan()));
   }
 
   VALIDATOR_RET_CHECK(scan->column_list().empty());
@@ -9800,8 +8820,7 @@ absl::Status Validator::ValidateResolvedPipeForkScan(
 }
 
 absl::Status Validator::ValidateResolvedPipeTeeScan(
-    const ResolvedPipeTeeScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedPipeTeeScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
@@ -9809,27 +8828,20 @@ absl::Status Validator::ValidateResolvedPipeTeeScan(
   VALIDATOR_RET_CHECK(in_generalized_query_stmt_);
 
   VALIDATOR_RET_CHECK(scan->input_scan() != nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
-
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   VALIDATOR_RET_CHECK_GE(scan->subpipeline_list().size(), 1);
 
   for (const auto& subpipeline : scan->subpipeline_list()) {
     GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGeneralizedQuerySubpipeline(
-        subpipeline.get(), scan->input_scan(), visible_parameters));
+        subpipeline.get(), scan->input_scan()));
   }
-
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedPipeExportDataScan(
-    const ResolvedPipeExportDataScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedPipeExportDataScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
@@ -9838,8 +8850,7 @@ absl::Status Validator::ValidateResolvedPipeExportDataScan(
 
   VALIDATOR_RET_CHECK(scan->export_data_stmt()->query() != nullptr);
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExportDataStmt(scan->export_data_stmt(),
-                                                 visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExportDataStmt(scan->export_data_stmt()));
 
   VALIDATOR_RET_CHECK(scan->column_list().empty());
 
@@ -9847,22 +8858,20 @@ absl::Status Validator::ValidateResolvedPipeExportDataScan(
 }
 
 absl::Status Validator::ValidateResolvedPipeCreateTableScan(
-    const ResolvedPipeCreateTableScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedPipeCreateTableScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
   VALIDATOR_RET_CHECK(nullptr != scan->create_table_as_select_stmt());
   VALIDATOR_RET_CHECK(nullptr != scan->create_table_as_select_stmt()->query());
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedCreateTableAsSelectStmt(
-      scan->create_table_as_select_stmt(), visible_parameters));
+      scan->create_table_as_select_stmt()));
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedUpdateScan(
-    const ResolvedUpdateScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedUpdateScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
@@ -9870,7 +8879,6 @@ absl::Status Validator::ValidateResolvedUpdateScan(
 
   VALIDATOR_RET_CHECK(scan->update_stmt() != nullptr);
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedUpdateStmt(scan->update_stmt(),
-                                             /*outer_visible_columns=*/nullptr,
                                              /*array_element_column=*/nullptr));
 
   VALIDATOR_RET_CHECK_NE(scan->output_mode(),
@@ -9889,29 +8897,11 @@ absl::Status Validator::ValidateResolvedUpdateScan(
         "OUTPUT_UPDATED_ROWS");
   }
 
-  std::set<ResolvedColumn> output_visible_columns;
-  for (const ResolvedColumn& column :
-       scan->update_stmt()->from_scan()->column_list()) {
-    output_visible_columns.insert(column);
-  }
-  if (scan->update_stmt()->returning() != nullptr) {
-    for (const auto& output_column :
-         scan->update_stmt()->returning()->output_column_list()) {
-      output_visible_columns.insert(output_column->column());
-    }
-  }
-
-  for (const ResolvedColumn& column : scan->column_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(
-        CheckColumnIsPresentInColumnSet(column, output_visible_columns));
-  }
-
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedDeleteScan(
-    const ResolvedDeleteScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedDeleteScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
@@ -9919,30 +8909,15 @@ absl::Status Validator::ValidateResolvedDeleteScan(
 
   VALIDATOR_RET_CHECK(scan->delete_stmt() != nullptr);
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedDeleteStmt(scan->delete_stmt(),
-                                             /*outer_visible_columns=*/nullptr,
                                              /*array_element_column=*/nullptr));
 
   VALIDATOR_RET_CHECK(scan->delete_stmt()->using_scan() != nullptr);
-
-  std::set<ResolvedColumn> output_visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->delete_stmt()->using_scan()->column_list(),
-                    &output_visible_columns));
-  if (scan->delete_stmt()->returning() != nullptr) {
-    for (const auto& output_column :
-         scan->delete_stmt()->returning()->output_column_list()) {
-      output_visible_columns.insert(output_column->column());
-    }
-  }
-
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, output_visible_columns));
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedInsertScan(
-    const ResolvedInsertScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedInsertScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
@@ -9951,44 +8926,20 @@ absl::Status Validator::ValidateResolvedInsertScan(
   VALIDATOR_RET_CHECK(scan->insert_stmt()->query() != nullptr);
 
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedInsertStmt(scan->insert_stmt(),
-                                             /*outer_visible_columns=*/nullptr,
-                                             /*array_element_column=*/nullptr,
-                                             visible_parameters));
-
-  std::set<ResolvedColumn> visible_columns;
-  if (scan->insert_stmt()->returning() != nullptr) {
-    for (const auto& output_col :
-         scan->insert_stmt()->returning()->output_column_list()) {
-      visible_columns.insert(output_col->column());
-    }
-  }
-
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnList(scan->insert_stmt()->query()->column_list(),
-                                &visible_columns));
-  {
-    // Intended difference: the annotations are deliberately looser here.
-    // Through ResolvedInsertStmt's `provided_columns`, which covers every pipe
-    // DML use, they also allow the target table columns. This check enforces
-    // the stricter set: the input columns and the RETURNING output columns.
-    ScopedSkipColumnVisibilityComparison skip_comparison(this);
-    GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
-  }
+                                             /*array_element_column=*/nullptr));
 
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedSubpipeline(
-    const ResolvedSubpipeline* subpipeline,
-    absl::Span<const ResolvedColumn> visible_columns, bool input_is_ordered,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedSubpipeline* subpipeline, bool input_is_ordered) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, subpipeline);
 
-  subpipeline_info_stack_.emplace_back(visible_columns, input_is_ordered);
+  subpipeline_info_stack_.emplace_back(input_is_ordered);
   const int stack_size = subpipeline_info_stack_.size();
 
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedScan(subpipeline->scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(subpipeline->scan()));
 
   VALIDATOR_RET_CHECK_EQ(stack_size, subpipeline_info_stack_.size());
   VALIDATOR_RET_CHECK(subpipeline_info_stack_.back().saw_subpipeline_input_scan)
@@ -10003,18 +8954,14 @@ absl::Status Validator::ValidateResolvedSubpipelineStmt(
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, subpipeline_stmt);
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(subpipeline_stmt->table_scan(),
-                                       /*visible_parameters=*/{}));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(subpipeline_stmt->table_scan()));
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedSubpipeline(
-      subpipeline_stmt->subpipeline(),
-      subpipeline_stmt->table_scan()->column_list(),
-      /*input_is_ordered=*/false, /*visible_parameters=*/{}));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedSubpipeline(subpipeline_stmt->subpipeline(),
+                                              /*input_is_ordered=*/false));
 
   if (subpipeline_stmt->output_schema() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOutputSchema(
-        subpipeline_stmt->subpipeline()->scan()->column_list(),
-        subpipeline_stmt->output_schema()));
+    GOOGLESQL_RETURN_IF_ERROR(
+        ValidateResolvedOutputSchema(subpipeline_stmt->output_schema()));
   }
   return absl::OkStatus();
 }
@@ -10046,8 +8993,7 @@ absl::Status Validator::ValidateResolvedStatementWithPipeOperatorsStmt(
 }
 
 absl::Status Validator::ValidateResolvedSubpipelineInputScan(
-    const ResolvedSubpipelineInputScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedSubpipelineInputScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
@@ -10058,23 +9004,14 @@ absl::Status Validator::ValidateResolvedSubpipelineInputScan(
 
   subpipeline_info_stack_.back().saw_subpipeline_input_scan = true;
 
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnList(subpipeline_info_stack_.back().column_list,
-                                &visible_columns));
-
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
-
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedAuxLoadDataPartitionFilter(
-    const std::set<ResolvedColumn>& visible_columns,
     const ResolvedAuxLoadDataPartitionFilter* partition_filter) {
   VALIDATOR_RET_CHECK(partition_filter->filter()->type()->IsBool())
       << "PARTITIONS expects a boolean expression";
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns,
-                                       /*visible_parameters=*/{},
-                                       partition_filter->filter()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(partition_filter->filter()));
   return absl::OkStatus();
 }
 
@@ -10103,16 +9040,14 @@ absl::Status Validator::ValidateResolvedAuxLoadDataStmt(
     }
   }
   if (stmt->partition_filter() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAuxLoadDataPartitionFilter(
-        visible_columns, stmt->partition_filter()));
+    GOOGLESQL_RETURN_IF_ERROR(
+        ValidateResolvedAuxLoadDataPartitionFilter(stmt->partition_filter()));
   }
   for (const auto& partition_by_expr : stmt->partition_by_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        visible_columns, /*visible_parameters=*/{}, partition_by_expr.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(partition_by_expr.get()));
   }
   for (const auto& cluster_by_expr : stmt->cluster_by_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        visible_columns, /*visible_parameters=*/{}, cluster_by_expr.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(cluster_by_expr.get()));
   }
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedConnectionList(stmt->connection_list()));
   return ValidateOptionsList(stmt->from_files_option_list());
@@ -10146,13 +9081,9 @@ std::string Validator::FormatTemplatedCallStack() const {
   return result;
 }
 
-absl::Status Validator::ValidateBoolExpr(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
-    const ResolvedExpr* expr) {
+absl::Status Validator::ValidateBoolExpr(const ResolvedExpr* expr) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedExpr(visible_columns, visible_parameters, expr));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(expr));
   VALIDATOR_RET_CHECK(expr->type()->IsBool())
       << "Expects BOOL found: " << expr->type()->DebugString();
   return absl::OkStatus();
@@ -10339,14 +9270,9 @@ absl::Status Validator::ValidateResolvedGraphElementTable(
   ABSL_CHECK(element_table->input_scan() != nullptr);  // Crash OK
   VALIDATOR_RET_CHECK(!element_table->key_list().empty());
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(element_table->input_scan(),
-                                       /*visible_parameters=*/{}));
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnList(element_table->input_scan()->column_list(),
-                                &visible_columns));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(element_table->input_scan()));
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExprList(
-      visible_columns, /*visible_parameters=*/{}, element_table->key_list()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExprList(element_table->key_list()));
 
   // Node table doesn't have source/dest reference
   // Edge table need to validate both source&dest references
@@ -10358,11 +9284,9 @@ absl::Status Validator::ValidateResolvedGraphElementTable(
     VALIDATOR_RET_CHECK_NE(element_table->dest_node_reference(), nullptr);
 
     GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphNodeTableReference(
-        element_table->source_node_reference(), visible_columns,
-        node_table_scan_map));
+        element_table->source_node_reference(), node_table_scan_map));
     GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphNodeTableReference(
-        element_table->dest_node_reference(), visible_columns,
-        node_table_scan_map));
+        element_table->dest_node_reference(), node_table_scan_map));
   }
 
   VALIDATOR_RET_CHECK(!element_table->label_name_list().empty());
@@ -10377,35 +9301,34 @@ absl::Status Validator::ValidateResolvedGraphElementTable(
   for (const std::unique_ptr<const ResolvedGraphPropertyDefinition>&
            property_definition : element_table->property_definition_list()) {
     GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphPropertyDefinition(
-        property_definition.get(), visible_columns, all_property_name_set));
+        property_definition.get(), all_property_name_set));
   }
 
   if (language_options_.LanguageFeatureEnabled(
           FEATURE_SQL_GRAPH_DYNAMIC_LABEL_PROPERTIES_IN_DDL) &&
       element_table->dynamic_label() != nullptr) {
     GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphDynamicLabelSpecification(
-        element_table->dynamic_label(), is_node_table, visible_columns));
+        element_table->dynamic_label(), is_node_table));
   }
   if (language_options_.LanguageFeatureEnabled(
           FEATURE_SQL_GRAPH_DYNAMIC_LABEL_PROPERTIES_IN_DDL) &&
       element_table->dynamic_properties() != nullptr) {
     GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphDynamicPropertiesSpecification(
-        element_table->dynamic_properties(), visible_columns));
+        element_table->dynamic_properties()));
   }
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedGraphNodeTableReference(
     const ResolvedGraphNodeTableReference* node_reference,
-    const std::set<ResolvedColumn>& edge_visible_columns,
     const CaseInsensitiveMap<const ResolvedScan*>& node_table_scan_map) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, node_reference);
-  // Intended difference: the annotations are deliberately looser here. They
-  // allow the columns of all node tables, because they can't look up the node
-  // table by name. This check enforces the stricter set, from the referenced
-  // node table.
-  ScopedSkipColumnVisibilityComparison skip_comparison(this);
+  // The column visibility annotations are looser than the actual requirement
+  // here: because they cannot look up a node table by `node_table_identifier`,
+  // they would allow `node_table_column_list` to reference columns from any
+  // node table in the graph. This check enforces the stricter rule that only
+  // columns from the single referenced node table may be referenced.
 
   auto found =
       node_table_scan_map.find(node_reference->node_table_identifier());
@@ -10420,20 +9343,19 @@ absl::Status Validator::ValidateResolvedGraphNodeTableReference(
       << "Node reference " << node_reference->node_table_identifier()
       << " has no edge column list";
 
-  std::set<ResolvedColumn> node_visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(found->second->column_list(), &node_visible_columns));
+  ColumnVisibilityChecker::ColumnSet node_visible_columns(
+      found->second->column_list().begin(), found->second->column_list().end());
 
   for (const std::unique_ptr<const ResolvedExpr>& column_expr :
        node_reference->node_table_column_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        node_visible_columns, /*visible_parameters=*/{}, column_expr.get()));
+    GOOGLESQL_RETURN_IF_ERROR(
+        CheckColumnVisibility(column_expr.get(), &node_visible_columns));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(column_expr.get()));
   }
 
   for (const std::unique_ptr<const ResolvedExpr>& column_expr :
        node_reference->edge_table_column_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        edge_visible_columns, /*visible_parameters=*/{}, column_expr.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(column_expr.get()));
   }
 
   return absl::OkStatus();
@@ -10466,7 +9388,6 @@ absl::Status Validator::ValidateResolvedGraphElementLabel(
 
 absl::Status Validator::ValidateResolvedGraphPropertyDefinition(
     const ResolvedGraphPropertyDefinition* property_definition,
-    const std::set<ResolvedColumn>& visible_columns,
     const CaseInsensitiveMap<AnnotatedType>& all_property_name_set) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, property_definition);
@@ -10506,8 +9427,7 @@ absl::Status Validator::ValidateResolvedGraphPropertyDefinition(
 
   // TODO: Implementation validation when is_measure is true.
 
-  return ValidateResolvedExpr(visible_columns, /*visible_parameters=*/{},
-                              property_definition->expr());
+  return ValidateResolvedExpr(property_definition->expr());
 }
 
 bool IsStringArray(const Type* type) {
@@ -10516,7 +9436,7 @@ bool IsStringArray(const Type* type) {
 
 absl::Status Validator::ValidateResolvedGraphDynamicLabelSpecification(
     const ResolvedGraphDynamicLabelSpecification* label_specification,
-    bool is_node_table, const std::set<ResolvedColumn>& visible_columns) {
+    bool is_node_table) {
   VALIDATOR_RET_CHECK_NE(label_specification->label_expr(), nullptr);
   if (is_node_table) {
     VALIDATOR_RET_CHECK(
@@ -10529,15 +9449,12 @@ absl::Status Validator::ValidateResolvedGraphDynamicLabelSpecification(
   VALIDATOR_RET_CHECK(
       label_specification->label_expr()->Is<ResolvedColumnRef>() ||
       label_specification->label_expr()->Is<ResolvedCatalogColumnRef>());
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns,
-                                       /*visible_parameters=*/{},
-                                       label_specification->label_expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(label_specification->label_expr()));
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedGraphDynamicPropertiesSpecification(
-    const ResolvedGraphDynamicPropertiesSpecification* property_specification,
-    const std::set<ResolvedColumn>& visible_columns) {
+    const ResolvedGraphDynamicPropertiesSpecification* property_specification) {
   VALIDATOR_RET_CHECK_NE(property_specification->property_expr(), nullptr);
   VALIDATOR_RET_CHECK(
       property_specification->property_expr()->type()->IsJson());
@@ -10545,9 +9462,8 @@ absl::Status Validator::ValidateResolvedGraphDynamicPropertiesSpecification(
   VALIDATOR_RET_CHECK(
       property_specification->property_expr()->Is<ResolvedColumnRef>() ||
       property_specification->property_expr()->Is<ResolvedCatalogColumnRef>());
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-      visible_columns,
-      /*visible_parameters=*/{}, property_specification->property_expr()));
+  GOOGLESQL_RETURN_IF_ERROR(
+      ValidateResolvedExpr(property_specification->property_expr()));
   return absl::OkStatus();
 }
 
@@ -10764,8 +9680,7 @@ absl::Status Validator::ValidateTopLevelGraphLinearScanStructure(
 }
 
 absl::Status Validator::ValidateResolvedGraphTableScan(
-    const ResolvedGraphTableScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedGraphTableScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
   VALIDATOR_RET_CHECK(scan->property_graph() != nullptr);
@@ -10774,15 +9689,13 @@ absl::Status Validator::ValidateResolvedGraphTableScan(
     GOOGLESQL_RETURN_IF_ERROR(ValidateTopLevelGraphLinearScanStructure(
         scan->input_scan()->GetAs<ResolvedGraphLinearScan>()));
   }
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(
-      visible_columns, visible_parameters, scan->shape_expr_list()));
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->shape_expr_list(),
-                                                   &visible_columns));
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
+  // A nested GRAPH_TABLE (e.g. inside CALL { ... } or a scalar subquery)
+  // starts a fresh linear query and cannot see an enclosing GraphLinearScan's
+  // working table via ResolvedGraphRefScan.
+  googlesql_base::VarSetter<bool> graph_ref_input_setter(&has_graph_ref_input_, false);
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(scan->shape_expr_list()));
+  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->shape_expr_list()));
 
   // Verify that scan only outputs non-graph SQL type columns, unless
   // FEATURE_SQL_GRAPH_EXPOSE_GRAPH_ELEMENT is enabled.
@@ -10796,8 +9709,6 @@ absl::Status Validator::ValidateResolvedGraphTableScan(
 }
 
 absl::Status Validator::ValidateResolvedGraphDMLPropertyItem(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedGraphDMLPropertyItem* node) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, node);
@@ -10824,8 +9735,7 @@ absl::Status Validator::ValidateResolvedGraphDMLPropertyItem(
         << " but found " << node->property_value()->type()->DebugString();
   }
 
-  return ValidateResolvedExpr(visible_columns, visible_parameters,
-                              node->property_value());
+  return ValidateResolvedExpr(node->property_value());
 }
 
 absl::Status Validator::ValidateEdgeEndpointProperties(
@@ -10849,8 +9759,6 @@ absl::Status Validator::ValidateEdgeEndpointProperties(
 }
 
 absl::Status Validator::ValidateResolvedGraphInsertElement(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedGraphInsertElement* node) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, node);
@@ -10867,8 +9775,7 @@ absl::Status Validator::ValidateResolvedGraphInsertElement(
     }
   }
   for (const auto& property : node->property_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphDMLPropertyItem(
-        visible_columns, visible_parameters, property.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphDMLPropertyItem(property.get()));
     if (property->property() != nullptr) {
       const GraphPropertyDefinition* found_property = nullptr;
       VALIDATOR_RET_CHECK_OK(
@@ -10891,10 +9798,8 @@ absl::Status Validator::ValidateResolvedGraphInsertElement(
         << "Edge element must be inserted into an edge table";
     VALIDATOR_RET_CHECK_NE(node->source_node(), nullptr);
     VALIDATOR_RET_CHECK_NE(node->dest_node(), nullptr);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         node->source_node()));
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                         node->dest_node()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(node->source_node()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(node->dest_node()));
     VALIDATOR_RET_CHECK(node->source_node()->column().type()->IsGraphElement());
     VALIDATOR_RET_CHECK(
         node->source_node()->column().type()->AsGraphElement()->IsNode())
@@ -10935,19 +9840,15 @@ absl::Status Validator::ValidateResolvedGraphInsertElement(
 }
 
 absl::Status Validator::ValidateResolvedGraphInsertScan(
-    const ResolvedGraphInsertScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedGraphInsertScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
+  VALIDATOR_RET_CHECK(in_generalized_query_stmt_)
+      << "Graph insert scan must be in a generalized query statement";
   VALIDATOR_RET_CHECK_NE(scan->input_scan(), nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
-  // Only columns in `input_scan` are visible to `insert_node_list`.
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(
-      visible_columns, visible_parameters, scan->insert_node_list()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(scan->insert_node_list()));
 
   // Validate that inserted nodes are all node type.
   for (const auto& node : scan->insert_node_list()) {
@@ -10957,13 +9858,8 @@ absl::Status Validator::ValidateResolvedGraphInsertScan(
         << "Insert node list must contain graph node type column only";
   }
 
-  // Columns in both `input_scan` and `insert_node_list` are visible to
-  // `insert_edge_list`.
-  std::set<ResolvedColumn> visible_columns_for_edges = visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->insert_node_list(),
-                                                   &visible_columns_for_edges));
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(
-      visible_columns_for_edges, visible_parameters, scan->insert_edge_list()));
+  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->insert_node_list()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(scan->insert_edge_list()));
 
   // Validate that inserted edges are all edge type.
   for (const auto& edge : scan->insert_edge_list()) {
@@ -10973,20 +9869,15 @@ absl::Status Validator::ValidateResolvedGraphInsertScan(
         << "Insert edge list must contain graph edge type column only";
   }
 
-  // Columns from `input_scan`, `insert_node_list` and `insert_edge_list` are
-  // all visible to `path_element_list`.
-  // TODO: b/483141502 - Allow referencing external scope (e.g., correlated
-  // columns) in the future.
-  std::set<ResolvedColumn> all_available_columns = visible_columns_for_edges;
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->insert_edge_list(),
-                                                   &all_available_columns));
-  for (int i = 0; i < scan->path_element_list_size(); ++i) {
-    const ResolvedColumn& cur_col = scan->path_element_list(i);
-    GOOGLESQL_RETURN_IF_ERROR(
-        CheckColumnIsPresentInColumnSet(cur_col, all_available_columns));
+  GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(scan->insert_edge_list()));
+  for (const ResolvedColumn& cur_col : scan->path_element_list()) {
+    VALIDATOR_RET_CHECK(cur_col.IsInitialized());
     VALIDATOR_RET_CHECK(cur_col.type()->IsGraphElement())
         << "Path element must be a graph node or edge, but found type: "
         << cur_col.type()->DebugString();
+  }
+  for (int i = 0; i < scan->path_element_list_size(); ++i) {
+    const ResolvedColumn& cur_col = scan->path_element_list(i);
     if (i == 0 || i == scan->path_element_list_size() - 1) {
       VALIDATOR_RET_CHECK(cur_col.type()->AsGraphElement()->IsNode())
           << "Path element list must start and end with nodes, but found an "
@@ -11004,14 +9895,10 @@ absl::Status Validator::ValidateResolvedGraphInsertScan(
     }
   }
 
-  // Validate output columns of the current scan.
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, all_available_columns));
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedGraphUpdateElement(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedGraphUpdateElement* node) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, node);
@@ -11019,8 +9906,7 @@ absl::Status Validator::ValidateResolvedGraphUpdateElement(
   // 1. Validate the target graph element (must be a visible node or edge) and
   // the newly created output_column.
   VALIDATOR_RET_CHECK_NE(node->target_element(), nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       node->target_element()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(node->target_element()));
   VALIDATOR_RET_CHECK(node->target_element()->column().type()->IsGraphElement())
       << "Target of UPDATE element must be a graph node or edge";
 
@@ -11077,8 +9963,7 @@ absl::Status Validator::ValidateResolvedGraphUpdateElement(
           << node->property_update_mode();
     }
     for (const auto& prop : node->property_list()) {
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphDMLPropertyItem(
-          visible_columns, visible_parameters, prop.get()));
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphDMLPropertyItem(prop.get()));
       if (node->property_update_mode() ==
           ResolvedGraphUpdateElement::PROPERTY_REMOVE) {
         VALIDATOR_RET_CHECK(language_options_.LanguageFeatureEnabled(
@@ -11139,8 +10024,7 @@ absl::Status Validator::ValidateResolvedGraphUpdateLabel(
     const ResolvedExpr* label_name = label->label_name();
     VALIDATOR_RET_CHECK_NE(label_name, nullptr)
         << "label_name must be set for dynamic label removal";
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        /*visible_columns=*/{}, /*visible_parameters=*/{}, label_name));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(label_name));
     VALIDATOR_RET_CHECK(label_name->Is<ResolvedLiteral>());
     VALIDATOR_RET_CHECK(label_name->type()->IsString());
   } else if (mode == ResolvedGraphUpdateElement::LABEL_SET) {
@@ -11150,8 +10034,7 @@ absl::Status Validator::ValidateResolvedGraphUpdateLabel(
           << "label_name must be set for dynamic label";
     }
     if (label_name != nullptr) {
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-          /*visible_columns=*/{}, /*visible_parameters=*/{}, label_name));
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(label_name));
       VALIDATOR_RET_CHECK(label_name->Is<ResolvedLiteral>());
       VALIDATOR_RET_CHECK(label_name->type()->IsString());
       if (label->label() != nullptr) {
@@ -11168,46 +10051,40 @@ absl::Status Validator::ValidateResolvedGraphUpdateLabel(
 }
 
 absl::Status Validator::ValidateResolvedGraphUpdateScan(
-    const ResolvedGraphUpdateScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedGraphUpdateScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
+  VALIDATOR_RET_CHECK(in_generalized_query_stmt_)
+      << "Graph update scan must be in a generalized query statement";
   VALIDATOR_RET_CHECK_NE(scan->input_scan(), nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   VALIDATOR_RET_CHECK(!scan->update_element_list().empty())
       << "UPDATE scan must modify at least one element";
 
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &visible_columns));
-
-  std::set<ResolvedColumn> available_output_columns = visible_columns;
   absl::flat_hash_set<ResolvedColumn> seen_target_columns;
   for (const auto& elem : scan->update_element_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphUpdateElement(
-        visible_columns, visible_parameters, elem.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphUpdateElement(elem.get()));
     VALIDATOR_RET_CHECK(
         seen_target_columns.insert(elem->target_element()->column()).second)
         << "Target element column in update_element_list must be unique: "
         << elem->target_element()->column().DebugString();
-    available_output_columns.insert(elem->output_column());
   }
 
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, available_output_columns));
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedGraphDeleteScan(
-    const ResolvedGraphDeleteScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedGraphDeleteScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
+  VALIDATOR_RET_CHECK(in_generalized_query_stmt_)
+      << "Graph delete scan must be in a generalized query statement";
   const ResolvedScan* input_scan = scan->input_scan();
 
   // Validate input scan first.
   VALIDATOR_RET_CHECK_NE(input_scan, nullptr) << "Input scan must not be null";
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(input_scan, visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(input_scan));
 
   const std::vector<std::unique_ptr<const ResolvedComputedColumn>>&
       delete_item_list = scan->delete_item_list();
@@ -11215,20 +10092,12 @@ absl::Status Validator::ValidateResolvedGraphDeleteScan(
   VALIDATOR_RET_CHECK(!delete_item_list.empty())
       << "At least one graph element must be specified for deletion";
 
-  std::set<ResolvedColumn> visible_columns;
+  absl::flat_hash_set<ResolvedColumn> visible_columns;
   GOOGLESQL_RETURN_IF_ERROR(AddColumnList(input_scan->column_list(), &visible_columns));
 
-  // Validation includes checking that each `delete_item` is only of graph
-  // element type and that each `delete_item->expr()` must reference a column
-  // from the input scan. We only check `delete_item->expr()` because
-  // `ValidateResolvedComputedColumn` already checks that
-  // `delete_item->column().type()` == `delete_item->expr()->type()`.
-  // TODO - Allow referencing external scope (e.g., correlated
-  // columns) in the future.
   absl::flat_hash_set<ResolvedColumn> seen_input_scan_columns;
   for (const auto& delete_item : delete_item_list) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumn(
-        visible_columns, visible_parameters, delete_item.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumn(delete_item.get()));
     const ResolvedExpr* delete_item_expr = delete_item->expr();
     const Type* delete_item_expr_type = delete_item_expr->type();
     VALIDATOR_RET_CHECK(delete_item_expr->Is<ResolvedColumnRef>())
@@ -11258,26 +10127,17 @@ absl::Status Validator::ValidateResolvedGraphDeleteScan(
   // Checks that the output columns must be a subset of the visible columns,
   // which are the set of `input_scan` output columns not specified for deletion
   // and the new computed columns from `delete_item_list`.
-  {
-    // TODO: Set union with any of the column visibility
-    // annotations currently can't accurately express the exact node contract
-    // for ResolvedGraphDeleteScan, where we allow all the created columns but
-    // only a subset of the `input_scan` columns (the input columns not
-    // referenced in `delete_item_list`) in the output `column_list`.
-
-    // Intended difference: the annotations are deliberately looser here.
-    // They allow all `input_scan` columns, because they can't exclude the
-    // pre-delete columns referenced in `delete_item_list`. This check
-    // enforces the stricter set, excluding those pre-delete columns.
-    ScopedSkipColumnVisibilityComparison skip_comparison(this);
-    GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
-  }
+  // TODO: Set union with any of the column visibility annotations
+  // currently can't accurately express the exact node contract for
+  // ResolvedGraphDeleteScan, where we allow all the created columns but only a
+  // subset of the `input_scan` columns (the input columns not referenced in
+  // `delete_item_list`) in the output `column_list`.
+  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedGraphPathPatternQuantifier(
-    const ResolvedGraphPathPatternQuantifier* quantifier,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedGraphPathPatternQuantifier* quantifier) {
   if (quantifier == nullptr) return absl::OkStatus();
 
   GOOGLESQL_RETURN_IF_ERROR(ValidateArgumentIsInt64(quantifier->lower_bound(), true,
@@ -11295,8 +10155,7 @@ absl::Status Validator::ValidateResolvedGraphPathPatternQuantifier(
 }
 
 absl::Status Validator::ValidateResolvedGraphElementScan(
-    const ResolvedGraphElementScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedGraphElementScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
   // A NodePattern should create 1 unique output column of graph node type.
@@ -11307,11 +10166,8 @@ absl::Status Validator::ValidateResolvedGraphElementScan(
   VALIDATOR_RET_CHECK_EQ(output_column.type()->AsGraphElement()->IsNode(),
                          scan->Is<ResolvedGraphNodeScan>());
 
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnList(scan->column_list(), &visible_columns));
   if (scan->filter_expr() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(visible_columns, visible_parameters,
-                                     scan->filter_expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(scan->filter_expr()));
   }
   VALIDATOR_RET_CHECK_NE(scan->label_expr(), nullptr);
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphLabelExpr(scan->label_expr()));
@@ -11363,8 +10219,7 @@ absl::Status Validator::ValidateResolvedGraphLabel(
     VALIDATOR_RET_CHECK_EQ(label_name, nullptr);
   } else {
     VALIDATOR_RET_CHECK_NE(label_name, nullptr);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        /*visible_columns=*/{}, /*visible_parameters=*/{}, label_name));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(label_name));
     VALIDATOR_RET_CHECK(label_name->Is<ResolvedLiteral>());
     VALIDATOR_RET_CHECK(label_name->type()->IsString());
 
@@ -11387,21 +10242,19 @@ absl::Status Validator::ValidateResolvedGraphWildCardLabel(
 }
 
 absl::Status Validator::ValidateResolvedGraphNodeScan(
-    const ResolvedGraphNodeScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
-  return ValidateResolvedGraphElementScan(scan, visible_parameters);
+    const ResolvedGraphNodeScan* scan) {
+  return ValidateResolvedGraphElementScan(scan);
 }
 
 absl::Status Validator::ValidateResolvedGraphEdgeScan(
-    const ResolvedGraphEdgeScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedGraphEdgeScan* scan) {
   scan->MarkFieldsAccessed();  // Mark field as visited.
   GOOGLESQL_RETURN_IF_ERROR(ValidateHintList(scan->lhs_hint_list()));
   GOOGLESQL_RETURN_IF_ERROR(ValidateHintList(scan->rhs_hint_list()));
   if (scan->cost_expr() != nullptr) {
     VALIDATOR_RET_CHECK(scan->cost_expr()->type()->IsNumerical());
   }
-  return ValidateResolvedGraphElementScan(scan, visible_parameters);
+  return ValidateResolvedGraphElementScan(scan);
 }
 
 absl::Status Validator::ValidateResolvedGraphPathSearchPrefix(
@@ -11422,8 +10275,7 @@ absl::Status Validator::ValidateResolvedGraphPathSearchPrefix(
 }
 
 absl::Status Validator::ValidateResolvedGraphPathScan(
-    const ResolvedGraphPathScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedGraphPathScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   GOOGLESQL_RETURN_IF_ERROR(ValidateGraphPathMode(scan->path_mode()));
   VALIDATOR_RET_CHECK(!scan->input_scan_list().empty());
@@ -11490,7 +10342,7 @@ absl::Status Validator::ValidateResolvedGraphPathScan(
   std::set<ResolvedColumn> visible_columns;
   for (const std::unique_ptr<const ResolvedGraphPathScanBase>& input_scan :
        scan->input_scan_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(input_scan.get(), visible_parameters));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(input_scan.get()));
     GOOGLESQL_RETURN_IF_ERROR(AddColumnList(input_scan->column_list(), &visible_columns));
   }
   if (scan->path() != nullptr) {
@@ -11552,28 +10404,26 @@ absl::Status Validator::ValidateResolvedGraphPathScan(
         << " not found in visible columns";
   }
   if (scan->filter_expr() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(visible_columns, visible_parameters,
-                                     scan->filter_expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(scan->filter_expr()));
   }
   if (scan->path_cost() != nullptr) {
     VALIDATOR_RET_CHECK(scan->path_cost()->cost_supertype() != nullptr);
     VALIDATOR_RET_CHECK(scan->path_cost()->cost_supertype()->IsNumerical());
   }
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphPathPatternQuantifier(
-      scan->quantifier(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(
+      ValidateResolvedGraphPathPatternQuantifier(scan->quantifier()));
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphPathSearchPrefix(scan->search_prefix()));
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedGraphScan(
-    const ResolvedGraphScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedGraphScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   VALIDATOR_RET_CHECK(!scan->input_scan_list().empty());
   std::set<ResolvedColumn> visible_columns;
   for (const std::unique_ptr<const ResolvedGraphPathScan>& input_scan :
        scan->input_scan_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(input_scan.get(), visible_parameters));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(input_scan.get()));
     GOOGLESQL_RETURN_IF_ERROR(AddColumnList(input_scan->column_list(), &visible_columns));
   }
   if (scan->optional()) {
@@ -11581,8 +10431,7 @@ absl::Status Validator::ValidateResolvedGraphScan(
         << "OPTIONAL MATCH needs an input scan in order to do a left join";
   }
   if (scan->input_scan() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(
-        ValidateResolvedScan(scan->input_scan(), visible_parameters));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
     std::set<ResolvedColumn> left_visible_columns;
     GOOGLESQL_RETURN_IF_ERROR(AddColumnList(scan->input_scan()->column_list(),
@@ -11602,81 +10451,43 @@ absl::Status Validator::ValidateResolvedGraphScan(
           << "Input scan's columns should be the prefix of GraphScan's output "
              "columns";
     }
-    GOOGLESQL_RETURN_IF_ERROR(
-        AddColumnList(scan->input_scan()->column_list(), &visible_columns));
   }
 
   if (scan->filter_expr() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(visible_columns, visible_parameters,
-                                     scan->filter_expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(scan->filter_expr()));
   }
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedGraphLinearScan(
-    const ResolvedGraphLinearScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedGraphLinearScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
   VALIDATOR_RET_CHECK(!scan->scan_list().empty());
 
+  googlesql_base::VarSetter<bool> graph_ref_input_setter(&has_graph_ref_input_,
+                                         has_graph_ref_input_);
   for (int i = 0; i < scan->scan_list_size(); ++i) {
-    const ResolvedScan* child_scan = scan->scan_list(i);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(child_scan, visible_parameters));
-    // After validating the first child scan, push a new layer of output working
-    // table onto the stack. For other child scans, simply update the top of the
-    // stack.
-    if (i == 0) {
-      current_input_scan_in_graph_linear_scan_stack_.push_back(child_scan);
-    } else {
-      current_input_scan_in_graph_linear_scan_stack_.back() = child_scan;
-    }
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->scan_list(i)));
+    has_graph_ref_input_ = true;
   }
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnList(
-      current_input_scan_in_graph_linear_scan_stack_.back()->column_list(),
-      &visible_columns));
-  {
-    // Intended difference: the annotations are deliberately looser here.
-    // They allow the columns of any scan in `scan_list`, because they can't
-    // select the last one. This check enforces the stricter set, from the last
-    // scan.
-    ScopedSkipColumnVisibilityComparison skip_comparison(this);
-    GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
-  }
-
-  // Pop output working table produced by a linear query block from the stack.
-  current_input_scan_in_graph_linear_scan_stack_.pop_back();
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedGraphRefScan(
-    const ResolvedGraphRefScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedGraphRefScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
-  VALIDATOR_RET_CHECK(!current_input_scan_in_graph_linear_scan_stack_.empty());
-  VALIDATOR_RET_CHECK(current_input_scan_in_graph_linear_scan_stack_.back() !=
-                      nullptr);
-  std::set<ResolvedColumn> visible_columns;
-  GOOGLESQL_RETURN_IF_ERROR(AddColumnList(
-      current_input_scan_in_graph_linear_scan_stack_.back()->column_list(),
-      &visible_columns));
-  // Intended difference: the annotations are deliberately looser here. They
-  // allow the columns of any scan in the enclosing GraphLinearScan, because
-  // they can't select the previous one. This check enforces the stricter set,
-  // from the previous scan.
-  ScopedSkipColumnVisibilityComparison skip_comparison(this);
-  return CheckColumnList(scan, visible_columns);
+  VALIDATOR_RET_CHECK(has_graph_ref_input_);
+  return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedGraphCallScan(
-    const ResolvedGraphCallScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
+    const ResolvedGraphCallScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, scan);
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan()));
 
   if (scan->optional()) {
     absl::string_view err_text =
@@ -11690,7 +10501,6 @@ absl::Status Validator::ValidateResolvedGraphCallScan(
   GOOGLESQL_RETURN_IF_ERROR(
       AddColumnList(scan->input_scan()->column_list(), &left_visible_columns));
 
-  std::set<ResolvedColumn> visible_paramerters_for_rhs;
   for (const auto& col_ref : scan->parameter_list()) {
     if (!col_ref->is_correlated()) {
       // If the ref is not already correlated, it must be available from the
@@ -11704,7 +10514,6 @@ absl::Status Validator::ValidateResolvedGraphCallScan(
           !googlesql_base::ContainsKey(left_visible_columns, col_ref->column()))
           << "Column cannot come from the left scan";
     }
-    visible_paramerters_for_rhs.insert(col_ref->column());
   }
 
   // CALL subqueries are just like LATERAL joins, the RHS sees only the lateral
@@ -11719,8 +10528,7 @@ absl::Status Validator::ValidateResolvedGraphCallScan(
     VALIDATOR_RET_CHECK(scan->subquery()->Is<ResolvedTVFScan>());
   }
 
-  GOOGLESQL_RETURN_IF_ERROR(
-      ValidateResolvedScan(scan->subquery(), visible_paramerters_for_rhs));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->subquery()));
 
   std::set<ResolvedColumn> right_visible_columns;
   GOOGLESQL_RETURN_IF_ERROR(
@@ -11729,17 +10537,10 @@ absl::Status Validator::ValidateResolvedGraphCallScan(
   VALIDATOR_RET_CHECK(!googlesql_base::SortedContainersHaveIntersection(
       left_visible_columns, right_visible_columns));
 
-  const std::set<ResolvedColumn> visible_columns =
-      googlesql_base::STLSetUnion(left_visible_columns, right_visible_columns);
-
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, visible_columns));
-
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedGraphGetElementProperty(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedGraphGetElementProperty* get_element_prop_expr) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   VALIDATOR_RET_CHECK(get_element_prop_expr->expr()->type()->IsGraphElement());
@@ -11752,8 +10553,7 @@ absl::Status Validator::ValidateResolvedGraphGetElementProperty(
     VALIDATOR_RET_CHECK_EQ(property_name, nullptr);
   } else {
     VALIDATOR_RET_CHECK_NE(property_name, nullptr);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        /*visible_columns=*/{}, /*visible_parameters=*/{}, property_name));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(property_name));
     VALIDATOR_RET_CHECK(property_name->Is<ResolvedLiteral>());
     VALIDATOR_RET_CHECK(property_name->type()->IsString());
 
@@ -11765,8 +10565,7 @@ absl::Status Validator::ValidateResolvedGraphGetElementProperty(
     }
   }
 
-  return ValidateResolvedExpr(visible_columns, visible_parameters,
-                              get_element_prop_expr->expr());
+  return ValidateResolvedExpr(get_element_prop_expr->expr());
 }
 
 absl::Status Validator::ValidateResolvedGraphLabelNaryExpr(
@@ -11801,14 +10600,11 @@ absl::Status Validator::ValidateResolvedGraphLabelNaryExpr(
 }
 
 absl::Status Validator::ValidateResolvedGraphElementIdentifier(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedGraphElementIdentifier* argument, bool is_edge) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   VALIDATOR_RET_CHECK_NE(argument->element_table(), nullptr);
   for (const auto& key : argument->key_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(
-        ValidateResolvedExpr(visible_columns, visible_parameters, key.get()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(key.get()));
   }
 
   VALIDATOR_RET_CHECK_EQ(argument->source_node_identifier() != nullptr,
@@ -11816,39 +10612,31 @@ absl::Status Validator::ValidateResolvedGraphElementIdentifier(
   VALIDATOR_RET_CHECK_EQ(argument->dest_node_identifier() != nullptr, is_edge);
   if (is_edge) {
     GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphElementIdentifier(
-        visible_columns, visible_parameters, argument->source_node_identifier(),
-        /*is_edge=*/false));
+        argument->source_node_identifier(), /*is_edge=*/false));
     GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphElementIdentifier(
-        visible_columns, visible_parameters, argument->dest_node_identifier(),
-        /*is_edge=*/false));
+        argument->dest_node_identifier(), /*is_edge=*/false));
   }
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedGraphElementProperty(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedGraphElementProperty* argument) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   VALIDATOR_RET_CHECK_NE(argument->declaration(), nullptr);
   GOOGLESQL_RET_CHECK(argument->declaration()->Type()->Equals(argument->expr()->type()));
-  return ValidateResolvedExpr(visible_columns, visible_parameters,
-                              argument->expr());
+  return ValidateResolvedExpr(argument->expr());
 }
 
 absl::Status Validator::ValidateResolvedGraphMakeElement(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedGraphMakeElement* make_graph_element) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   VALIDATOR_RET_CHECK(make_graph_element->type()->IsGraphElement());
 
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphElementIdentifier(
-      visible_columns, visible_parameters, make_graph_element->identifier(),
+      make_graph_element->identifier(),
       make_graph_element->type()->AsGraphElement()->IsEdge()));
   for (const auto& property : make_graph_element->property_list()) {
-    GOOGLESQL_RET_CHECK_OK(ValidateResolvedGraphElementProperty(
-        visible_columns, visible_parameters, property.get()));
+    GOOGLESQL_RET_CHECK_OK(ValidateResolvedGraphElementProperty(property.get()));
   }
 
   if (!language_options_.LanguageFeatureEnabled(
@@ -11880,17 +10668,10 @@ absl::Status Validator::ValidateResolvedGraphMakeElement(
 }
 
 absl::Status Validator::ValidateResolvedArrayAggregate(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedArrayAggregate* array_aggregate) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       array_aggregate->array()));
-  // Everywhere else, the element_column is also visible
-  std::set<ResolvedColumn> columns = visible_columns;
-  columns.insert(array_aggregate->element_column());
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(array_aggregate->array()));
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(
-      columns, visible_parameters,
       array_aggregate->pre_aggregate_computed_column_list()));
 
   VALIDATOR_RET_CHECK(array_aggregate->array()->type()->IsArray())
@@ -11900,19 +10681,28 @@ absl::Status Validator::ValidateResolvedArrayAggregate(
       << "Element must have the same type as an array element";
 
   GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(
-      array_aggregate->pre_aggregate_computed_column_list(), &columns));
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateFunctionCall(
-      columns, visible_parameters, array_aggregate->aggregate()));
+      array_aggregate->pre_aggregate_computed_column_list()));
+  VALIDATOR_RET_CHECK(array_aggregate->aggregate() != nullptr);
+  GOOGLESQL_RETURN_IF_ERROR(
+      ValidateResolvedAggregateFunctionCall(array_aggregate->aggregate()));
   GOOGLESQL_RETURN_IF_ERROR(ValidateOrderByAndLimitClausesOfAggregateFunctionCall(
-      columns, visible_parameters, array_aggregate->aggregate()));
+      /*input_scan_visible_columns=*/nullptr, array_aggregate->aggregate()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateHintList(array_aggregate->aggregate()->hint_list()));
 
-  // If element_column isn't in the visible columns, validation should fail.
-  // Intended difference: this is an extra negative check, which deliberately
-  // uses a narrower set than the annotations.
-  ScopedSkipColumnVisibilityComparison skip_comparison(this);
-  absl::Status status = ValidateResolvedAggregateFunctionCall(
-      visible_columns, visible_parameters, array_aggregate->aggregate());
-  VALIDATOR_RET_CHECK(!status.ok())
+  absl::flat_hash_set<ResolvedColumn> element_columns = {
+      array_aggregate->element_column()};
+  for (const auto& computed_col :
+       array_aggregate->pre_aggregate_computed_column_list()) {
+    element_columns.insert(computed_col->column());
+  }
+  std::vector<std::unique_ptr<const ResolvedColumnRef>> column_refs;
+  GOOGLESQL_RETURN_IF_ERROR(
+      CollectColumnRefs(*array_aggregate->aggregate(), &column_refs));
+  VALIDATOR_RET_CHECK(absl::c_any_of(
+      column_refs,
+      [&](const std::unique_ptr<const ResolvedColumnRef>& ref) {
+        return !ref->is_correlated() && element_columns.contains(ref->column());
+      }))
       << "Aggregate must depend on the element_column: "
       << array_aggregate->element_column().DebugString();
 
@@ -11929,8 +10719,6 @@ absl::Status Validator::ValidateGraphPathMode(
 }
 
 absl::Status Validator::ValidateResolvedGraphIsLabeledPredicate(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedGraphIsLabeledPredicate* predicate) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   // Mark accessed
@@ -11938,61 +10726,38 @@ absl::Status Validator::ValidateResolvedGraphIsLabeledPredicate(
   VALIDATOR_RET_CHECK(predicate->type()->IsBool());
   VALIDATOR_RET_CHECK_NE(predicate->expr(), nullptr);
   VALIDATOR_RET_CHECK(predicate->expr()->type()->IsGraphElement());
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       predicate->expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(predicate->expr()));
   VALIDATOR_RET_CHECK_NE(predicate->label_expr(), nullptr);
   GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedGraphLabelExpr(predicate->label_expr()));
   return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedBarrierScan(
-    const ResolvedBarrierScan* scan,
-    const std::set<ResolvedColumn>& visible_parameters) {
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedScan(scan->input_scan(), visible_parameters));
-
-  // BarrierScan can only reference columns from the input scan.
-  std::set<ResolvedColumn> input_scan_columns;
-  GOOGLESQL_RETURN_IF_ERROR(
-      AddColumnList(scan->input_scan()->column_list(), &input_scan_columns));
-  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, input_scan_columns));
-  return absl::OkStatus();
+    const ResolvedBarrierScan* scan) {
+  return ValidateResolvedScan(scan->input_scan());
 }
 
 absl::Status Validator::ValidateResolvedUpdateConstructor(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
     const ResolvedUpdateConstructor* update_constructor) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   PushErrorContext push(this, update_constructor);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(visible_columns, visible_parameters,
-                                       update_constructor->expr()));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(update_constructor->expr()));
   VALIDATOR_RET_CHECK(update_constructor->expr()->type()->IsProto());
   VALIDATOR_RET_CHECK(
       update_constructor->type()->Equals(update_constructor->expr()->type()));
 
-  // `update_element_column` holds the value of `expr`. It is visible to the
-  // `expr` of each update field item, but not to the UPDATE constructor's own
-  // `expr`.
-  std::set<ResolvedColumn> update_visible_columns = visible_columns;
   if (update_constructor->update_element_column().IsInitialized()) {
     VALIDATOR_RET_CHECK(
         update_constructor->update_element_column().type()->Equals(
             update_constructor->expr()->type()));
     GOOGLESQL_RETURN_IF_ERROR(
         CheckUniqueColumnId(update_constructor->update_element_column()));
-    VALIDATOR_RET_CHECK(update_visible_columns
-                            .insert(update_constructor->update_element_column())
-                            .second);
   }
 
   for (const std::unique_ptr<const ResolvedUpdateFieldItem>& update_field_item :
        update_constructor->update_field_item_list()) {
     VALIDATOR_RET_CHECK(!update_field_item->proto_field_path().empty());
 
-    // `update_item_column` holds the value at `proto_field_path` before the
-    // update. It is visible to this item's `expr` only, not to sibling items
-    // or to the `expr` of the UPDATE constructor.
-    std::set<ResolvedColumn> item_visible_columns = update_visible_columns;
     if (update_field_item->update_item_column() != nullptr) {
       const ResolvedColumn& update_item_column =
           update_field_item->update_item_column()->column();
@@ -12000,11 +10765,8 @@ absl::Status Validator::ValidateResolvedUpdateConstructor(
       GOOGLESQL_RETURN_IF_ERROR(ValidateUpdateItemColumnType(
           update_item_column, update_field_item->proto_field_path().back(),
           update_field_item->operation()));
-      VALIDATOR_RET_CHECK(
-          item_visible_columns.insert(update_item_column).second);
     }
-    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(
-        item_visible_columns, visible_parameters, update_field_item->expr()));
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(update_field_item->expr()));
     const absl::string_view base_proto_name = update_constructor->expr()
                                                   ->type()
                                                   ->AsProto()
@@ -12049,49 +10811,6 @@ absl::Status Validator::ValidateUpdateItemColumnType(
     VALIDATOR_RET_CHECK_EQ(type->AsEnum()->enum_descriptor()->full_name(),
                            leaf_field->enum_type()->full_name());
   }
-  return absl::OkStatus();
-}
-
-absl::Status Validator::ValidateResolvedMakeColumnListSpec(
-    const std::set<ResolvedColumn>& visible_columns,
-    const std::set<ResolvedColumn>& visible_parameters,
-    const ResolvedMakeColumnListSpec* column_list_spec) {
-  RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
-  PushErrorContext push(this, column_list_spec);
-  VALIDATOR_RET_CHECK(
-      language_options_.LanguageFeatureEnabled(FEATURE_COLUMN_LIST_SPEC));
-  VALIDATOR_RET_CHECK(column_list_spec->type()->IsColumnListSpec());
-  const ResolvedExpr* column_name_list = column_list_spec->column_name_list();
-  VALIDATOR_RET_CHECK_NE(column_name_list, nullptr);
-  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(/*visible_columns=*/{},
-                                       /*visible_parameters=*/{},
-                                       column_name_list));
-  const bool is_empty_array_literal =
-      column_name_list->Is<ResolvedLiteral>() &&
-      column_name_list->GetAs<ResolvedLiteral>()->value().is_empty_array();
-  VALIDATOR_RET_CHECK(is_empty_array_literal ||
-                      IsStringArray(column_name_list->type()));
-  VALIDATOR_RET_CHECK(IsAnalysisConstant(column_name_list));
-
-  std::optional<Value> array_value;
-  if (column_name_list->Is<ResolvedLiteral>()) {
-    array_value = column_name_list->GetAs<ResolvedLiteral>()->value();
-  } else if (column_name_list->Is<ResolvedConstant>()) {
-    const Constant* constant =
-        column_name_list->GetAs<ResolvedConstant>()->constant();
-    if (constant->HasValue()) {
-      GOOGLESQL_ASSIGN_OR_RETURN(array_value, constant->GetValue());
-    }
-  }
-  VALIDATOR_RET_CHECK(array_value.has_value());
-  VALIDATOR_RET_CHECK(!array_value->is_null());
-  for (int i = 0; i < array_value->num_elements(); ++i) {
-    const Value& element = array_value->element(i);
-    VALIDATOR_RET_CHECK(!element.is_null());
-    VALIDATOR_RET_CHECK(element.type()->IsString());
-    VALIDATOR_RET_CHECK(!element.string_value().empty());
-  }
-
   return absl::OkStatus();
 }
 

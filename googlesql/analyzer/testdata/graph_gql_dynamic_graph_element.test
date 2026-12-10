@@ -9751,3 +9751,428 @@ FROM
 |> SELECT
      aml_dynamic_1.a_5 AS code,
      aml_dynamic_1.a_6 AS dynamic_property;
+==
+
+# Dynamic property specifications with reserved keywords and special characters
+# on a node scan.
+GRAPH aml_dynamic
+MATCH (n {
+  `select`: 1,
+  `from`: "a",
+  `foo bar`: 2,
+  `a\`b`: 3,
+  `123`: 4,
+  normal_prop: 5
+})
+RETURN n.code
+--
+QueryStmt
++-output_column_list=
+| +-$graph_table.code#2 AS code [INT64]
++-query=
+  +-GraphTableScan
+    +-column_list=[$graph_table.code#2]
+    +-property_graph=aml_dynamic
+    +-input_scan=
+      +-GraphLinearScan
+        +-column_list=[$graph_table.code#2]
+        +-scan_list=
+          +-GraphLinearScan
+            +-column_list=[$graph_table.code#2]
+            +-scan_list=
+              +-GraphScan
+              | +-column_list=[$element_table.n#1]
+              | +-input_scan_list=
+              | | +-GraphPathScan
+              | |   +-column_list=[$element_table.n#1]
+              | |   +-input_scan_list=
+              | |   | +-GraphNodeScan
+              | |   |   +-column_list=[$element_table.n#1]
+              | |   |   +-filter_expr=
+              | |   |   | +-FunctionCall(GoogleSQL:$and(BOOL, repeated(5) BOOL) -> BOOL)
+              | |   |   |   +-FunctionCall(GoogleSQL:$dynamic_property_equals(GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, STRING, INT64) -> BOOL)
+              | |   |   |   | +-ColumnRef(type=GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, column=$element_table.n#1)
+              | |   |   |   | +-Literal(type=STRING, value="select", has_explicit_type=TRUE)
+              | |   |   |   | +-Literal(type=INT64, value=1)
+              | |   |   |   +-FunctionCall(GoogleSQL:$dynamic_property_equals(GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, STRING, STRING) -> BOOL)
+              | |   |   |   | +-ColumnRef(type=GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, column=$element_table.n#1)
+              | |   |   |   | +-Literal(type=STRING, value="from", has_explicit_type=TRUE)
+              | |   |   |   | +-Literal(type=STRING, value="a")
+              | |   |   |   +-FunctionCall(GoogleSQL:$dynamic_property_equals(GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, STRING, INT64) -> BOOL)
+              | |   |   |   | +-ColumnRef(type=GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, column=$element_table.n#1)
+              | |   |   |   | +-Literal(type=STRING, value="foo bar", has_explicit_type=TRUE)
+              | |   |   |   | +-Literal(type=INT64, value=2)
+              | |   |   |   +-FunctionCall(GoogleSQL:$dynamic_property_equals(GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, STRING, INT64) -> BOOL)
+              | |   |   |   | +-ColumnRef(type=GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, column=$element_table.n#1)
+              | |   |   |   | +-Literal(type=STRING, value="a`b", has_explicit_type=TRUE)
+              | |   |   |   | +-Literal(type=INT64, value=3)
+              | |   |   |   +-FunctionCall(GoogleSQL:$dynamic_property_equals(GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, STRING, INT64) -> BOOL)
+              | |   |   |   | +-ColumnRef(type=GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, column=$element_table.n#1)
+              | |   |   |   | +-Literal(type=STRING, value="123", has_explicit_type=TRUE)
+              | |   |   |   | +-Literal(type=INT64, value=4)
+              | |   |   |   +-FunctionCall(GoogleSQL:$dynamic_property_equals(GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, STRING, INT64) -> BOOL)
+              | |   |   |     +-ColumnRef(type=GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, column=$element_table.n#1)
+              | |   |   |     +-Literal(type=STRING, value="normal_prop", has_explicit_type=TRUE)
+              | |   |   |     +-Literal(type=INT64, value=5)
+              | |   |   +-label_expr=
+              | |   |   | +-GraphLabelNaryExpr
+              | |   |   |   +-op=OR
+              | |   |   |   +-operand_list=
+              | |   |   |     +-GraphWildCardLabel
+              | |   |   |     +-GraphLabelNaryExpr
+              | |   |   |       +-op=NOT
+              | |   |   |       +-operand_list=
+              | |   |   |         +-GraphWildCardLabel
+              | |   |   +-target_element_table_list=[aml_dynamic.DynamicGraphNode]
+              | |   +-head=$element_table.n#1
+              | |   +-tail=$element_table.n#1
+              | +-input_scan=
+              |   +-SingleRowScan
+              +-ProjectScan
+                +-column_list=[$graph_table.code#2]
+                +-expr_list=
+                | +-code#2 :=
+                |   +-GraphGetElementProperty
+                |     +-type=INT64
+                |     +-expr=
+                |     | +-ColumnRef(type=GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, column=$element_table.n#1)
+                |     +-property=code(INT64)
+                |     +-property_name=
+                |       +-Literal(type=STRING, value="code", has_explicit_type=TRUE)
+                +-input_scan=
+                  +-GraphRefScan(column_list=[$element_table.n#1])
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  aml_dynamic_1.a_3 AS code
+FROM
+  GRAPH_TABLE(
+    aml_dynamic
+    MATCH
+      (a_2 IS (% | ! %) { `select` : 1, `from` : "a", `foo bar` : 2, `a\`b` : 3, `123` : 4, normal_prop : 5 })
+    RETURN
+      a_2.code AS a_3
+  ) AS aml_dynamic_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+FROM
+  GRAPH_TABLE(
+    aml_dynamic
+    MATCH
+      (a_2 IS (% | ! %) { `select` : 1, `from` : "a", `foo bar` : 2, `a\`b` : 3, `123` : 4, normal_prop : 5 })
+    RETURN
+      a_2.code AS a_3
+  ) AS aml_dynamic_1
+|> SELECT
+     aml_dynamic_1.a_3 AS code;
+==
+
+# Dynamic property specification with a reserved keyword on an edge scan.
+GRAPH aml_dynamic
+MATCH (n1)-[e {`where`: 1}]->(n2)
+RETURN e.id
+--
+QueryStmt
++-output_column_list=
+| +-$graph_table.id#4 AS id [INT64]
++-query=
+  +-GraphTableScan
+    +-column_list=[$graph_table.id#4]
+    +-property_graph=aml_dynamic
+    +-input_scan=
+      +-GraphLinearScan
+        +-column_list=[$graph_table.id#4]
+        +-scan_list=
+          +-GraphLinearScan
+            +-column_list=[$graph_table.id#4]
+            +-scan_list=
+              +-GraphScan
+              | +-column_list=$element_table.[n1#1, e#2, n2#3]
+              | +-input_scan_list=
+              | | +-GraphPathScan
+              | |   +-column_list=$element_table.[n1#1, e#2, n2#3]
+              | |   +-input_scan_list=
+              | |   | +-GraphNodeScan
+              | |   | | +-column_list=[$element_table.n1#1]
+              | |   | | +-label_expr=
+              | |   | | | +-GraphLabelNaryExpr
+              | |   | | |   +-op=OR
+              | |   | | |   +-operand_list=
+              | |   | | |     +-GraphWildCardLabel
+              | |   | | |     +-GraphLabelNaryExpr
+              | |   | | |       +-op=NOT
+              | |   | | |       +-operand_list=
+              | |   | | |         +-GraphWildCardLabel
+              | |   | | +-target_element_table_list=[aml_dynamic.DynamicGraphNode]
+              | |   | +-GraphEdgeScan
+              | |   | | +-column_list=[$element_table.e#2]
+              | |   | | +-filter_expr=
+              | |   | | | +-FunctionCall(GoogleSQL:$dynamic_property_equals(GRAPH_EDGE(aml_dynamic)<category STRING, dst_id INT64, edgeJsonProp JSON, edgeLabelCol STRING, id INT64, DYNAMIC>, STRING, INT64) -> BOOL)
+              | |   | | |   +-ColumnRef(type=GRAPH_EDGE(aml_dynamic)<category STRING, dst_id INT64, edgeJsonProp JSON, edgeLabelCol STRING, id INT64, DYNAMIC>, column=$element_table.e#2)
+              | |   | | |   +-Literal(type=STRING, value="where", has_explicit_type=TRUE)
+              | |   | | |   +-Literal(type=INT64, value=1)
+              | |   | | +-label_expr=
+              | |   | | | +-GraphLabelNaryExpr
+              | |   | | |   +-op=OR
+              | |   | | |   +-operand_list=
+              | |   | | |     +-GraphWildCardLabel
+              | |   | | |     +-GraphLabelNaryExpr
+              | |   | | |       +-op=NOT
+              | |   | | |       +-operand_list=
+              | |   | | |         +-GraphWildCardLabel
+              | |   | | +-target_element_table_list=[aml_dynamic.DynamicGraphEdge]
+              | |   | | +-orientation=RIGHT
+              | |   | +-GraphNodeScan
+              | |   |   +-column_list=[$element_table.n2#3]
+              | |   |   +-label_expr=
+              | |   |   | +-GraphLabelNaryExpr
+              | |   |   |   +-op=OR
+              | |   |   |   +-operand_list=
+              | |   |   |     +-GraphWildCardLabel
+              | |   |   |     +-GraphLabelNaryExpr
+              | |   |   |       +-op=NOT
+              | |   |   |       +-operand_list=
+              | |   |   |         +-GraphWildCardLabel
+              | |   |   +-target_element_table_list=[aml_dynamic.DynamicGraphNode]
+              | |   +-head=$element_table.n1#1
+              | |   +-tail=$element_table.n2#3
+              | +-input_scan=
+              |   +-SingleRowScan
+              +-ProjectScan
+                +-column_list=[$graph_table.id#4]
+                +-expr_list=
+                | +-id#4 :=
+                |   +-GraphGetElementProperty
+                |     +-type=INT64
+                |     +-expr=
+                |     | +-ColumnRef(type=GRAPH_EDGE(aml_dynamic)<category STRING, dst_id INT64, edgeJsonProp JSON, edgeLabelCol STRING, id INT64, DYNAMIC>, column=$element_table.e#2)
+                |     +-property=id(INT64)
+                |     +-property_name=
+                |       +-Literal(type=STRING, value="id", has_explicit_type=TRUE)
+                +-input_scan=
+                  +-GraphRefScan(column_list=$element_table.[n1#1, e#2, n2#3])
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  aml_dynamic_1.a_5 AS id
+FROM
+  GRAPH_TABLE(
+    aml_dynamic
+    MATCH
+      (a_2 IS (% | ! %))
+      -[a_3 IS (% | ! %) { `where` : 1 }]->
+      (a_4 IS (% | ! %))
+    RETURN
+      a_3.id AS a_5
+  ) AS aml_dynamic_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+FROM
+  GRAPH_TABLE(
+    aml_dynamic
+    MATCH
+      (a_2 IS (% | ! %))
+      -[a_3 IS (% | ! %) { `where` : 1 }]->
+      (a_4 IS (% | ! %))
+    RETURN
+      a_3.id AS a_5
+  ) AS aml_dynamic_1
+|> SELECT
+     aml_dynamic_1.a_5 AS id;
+==
+
+# Mixed static and dynamic property specifications with a reserved keyword
+# dynamic property name.
+GRAPH aml_dynamic
+MATCH (n {code: 1, `select`: 2})
+RETURN n.code
+--
+QueryStmt
++-output_column_list=
+| +-$graph_table.code#2 AS code [INT64]
++-query=
+  +-GraphTableScan
+    +-column_list=[$graph_table.code#2]
+    +-property_graph=aml_dynamic
+    +-input_scan=
+      +-GraphLinearScan
+        +-column_list=[$graph_table.code#2]
+        +-scan_list=
+          +-GraphLinearScan
+            +-column_list=[$graph_table.code#2]
+            +-scan_list=
+              +-GraphScan
+              | +-column_list=[$element_table.n#1]
+              | +-input_scan_list=
+              | | +-GraphPathScan
+              | |   +-column_list=[$element_table.n#1]
+              | |   +-input_scan_list=
+              | |   | +-GraphNodeScan
+              | |   |   +-column_list=[$element_table.n#1]
+              | |   |   +-filter_expr=
+              | |   |   | +-FunctionCall(GoogleSQL:$and(BOOL, repeated(1) BOOL) -> BOOL)
+              | |   |   |   +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+              | |   |   |   | +-GraphGetElementProperty
+              | |   |   |   | | +-type=INT64
+              | |   |   |   | | +-expr=
+              | |   |   |   | | | +-ColumnRef(type=GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, column=$element_table.n#1)
+              | |   |   |   | | +-property=code(INT64)
+              | |   |   |   | | +-property_name=
+              | |   |   |   | |   +-Literal(type=STRING, value="code", has_explicit_type=TRUE)
+              | |   |   |   | +-Literal(type=INT64, value=1)
+              | |   |   |   +-FunctionCall(GoogleSQL:$dynamic_property_equals(GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, STRING, INT64) -> BOOL)
+              | |   |   |     +-ColumnRef(type=GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, column=$element_table.n#1)
+              | |   |   |     +-Literal(type=STRING, value="select", has_explicit_type=TRUE)
+              | |   |   |     +-Literal(type=INT64, value=2)
+              | |   |   +-label_expr=
+              | |   |   | +-GraphLabelNaryExpr
+              | |   |   |   +-op=OR
+              | |   |   |   +-operand_list=
+              | |   |   |     +-GraphWildCardLabel
+              | |   |   |     +-GraphLabelNaryExpr
+              | |   |   |       +-op=NOT
+              | |   |   |       +-operand_list=
+              | |   |   |         +-GraphWildCardLabel
+              | |   |   +-target_element_table_list=[aml_dynamic.DynamicGraphNode]
+              | |   +-head=$element_table.n#1
+              | |   +-tail=$element_table.n#1
+              | +-input_scan=
+              |   +-SingleRowScan
+              +-ProjectScan
+                +-column_list=[$graph_table.code#2]
+                +-expr_list=
+                | +-code#2 :=
+                |   +-GraphGetElementProperty
+                |     +-type=INT64
+                |     +-expr=
+                |     | +-ColumnRef(type=GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, column=$element_table.n#1)
+                |     +-property=code(INT64)
+                |     +-property_name=
+                |       +-Literal(type=STRING, value="code", has_explicit_type=TRUE)
+                +-input_scan=
+                  +-GraphRefScan(column_list=[$element_table.n#1])
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  aml_dynamic_1.a_3 AS code
+FROM
+  GRAPH_TABLE(
+    aml_dynamic
+    MATCH
+      (a_2 IS (% | ! %) { code : 1, `select` : 2 })
+    RETURN
+      a_2.code AS a_3
+  ) AS aml_dynamic_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+FROM
+  GRAPH_TABLE(
+    aml_dynamic
+    MATCH
+      (a_2 IS (% | ! %) { code : 1, `select` : 2 })
+    RETURN
+      a_2.code AS a_3
+  ) AS aml_dynamic_1
+|> SELECT
+     aml_dynamic_1.a_3 AS code;
+==
+
+# ARRAY graph subquery with a reserved keyword dynamic property (b/592253153).
+SELECT ARRAY {
+  GRAPH aml_dynamic
+  MATCH (n {`select`: 1})
+  RETURN n.code
+}
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#3]
+    +-expr_list=
+    | +-$col1#3 :=
+    |   +-SubqueryExpr
+    |     +-type=ARRAY<INT64>
+    |     +-subquery_type=ARRAY
+    |     +-subquery=
+    |       +-GraphTableScan
+    |         +-column_list=[$graph_table.code#2]
+    |         +-property_graph=aml_dynamic
+    |         +-input_scan=
+    |           +-GraphLinearScan
+    |             +-column_list=[$graph_table.code#2]
+    |             +-scan_list=
+    |               +-GraphLinearScan
+    |                 +-column_list=[$graph_table.code#2]
+    |                 +-scan_list=
+    |                   +-GraphScan
+    |                   | +-column_list=[$element_table.n#1]
+    |                   | +-input_scan_list=
+    |                   | | +-GraphPathScan
+    |                   | |   +-column_list=[$element_table.n#1]
+    |                   | |   +-input_scan_list=
+    |                   | |   | +-GraphNodeScan
+    |                   | |   |   +-column_list=[$element_table.n#1]
+    |                   | |   |   +-filter_expr=
+    |                   | |   |   | +-FunctionCall(GoogleSQL:$dynamic_property_equals(GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, STRING, INT64) -> BOOL)
+    |                   | |   |   |   +-ColumnRef(type=GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, column=$element_table.n#1)
+    |                   | |   |   |   +-Literal(type=STRING, value="select", has_explicit_type=TRUE)
+    |                   | |   |   |   +-Literal(type=INT64, value=1)
+    |                   | |   |   +-label_expr=
+    |                   | |   |   | +-GraphLabelNaryExpr
+    |                   | |   |   |   +-op=OR
+    |                   | |   |   |   +-operand_list=
+    |                   | |   |   |     +-GraphWildCardLabel
+    |                   | |   |   |     +-GraphLabelNaryExpr
+    |                   | |   |   |       +-op=NOT
+    |                   | |   |   |       +-operand_list=
+    |                   | |   |   |         +-GraphWildCardLabel
+    |                   | |   |   +-target_element_table_list=[aml_dynamic.DynamicGraphNode]
+    |                   | |   +-head=$element_table.n#1
+    |                   | |   +-tail=$element_table.n#1
+    |                   | +-input_scan=
+    |                   |   +-SingleRowScan
+    |                   +-ProjectScan
+    |                     +-column_list=[$graph_table.code#2]
+    |                     +-expr_list=
+    |                     | +-code#2 :=
+    |                     |   +-GraphGetElementProperty
+    |                     |     +-type=INT64
+    |                     |     +-expr=
+    |                     |     | +-ColumnRef(type=GRAPH_NODE(aml_dynamic)<code INT64, id INT64, nodeJsonProp JSON, nodeLabelCol STRING, DYNAMIC>, column=$element_table.n#1)
+    |                     |     +-property=code(INT64)
+    |                     |     +-property_name=
+    |                     |       +-Literal(type=STRING, value="code", has_explicit_type=TRUE)
+    |                     +-input_scan=
+    |                       +-GraphRefScan(column_list=[$element_table.n#1])
+    +-input_scan=
+      +-SingleRowScan
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY {
+    GRAPH aml_dynamic
+    MATCH
+      (a_2 IS (% | ! %) { `select` : 1 })
+    RETURN
+      a_2.code AS a_3
+  } AS a_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY {
+    GRAPH aml_dynamic
+    MATCH
+      (a_2 IS (% | ! %) { `select` : 1 })
+    RETURN
+      a_2.code AS a_3
+  } AS a_1;

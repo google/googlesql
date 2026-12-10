@@ -2451,4 +2451,90 @@ QueryStmt
                 | +-r#12 := Literal(type=INT64, value=1)
                 +-input_scan=
                   +-GraphRefScan(column_list=$element_table.[a#1, t#6, a2#10])
+==
+
+# Horizontal aggregate referencing the array variable only in ORDER BY.
+[language_features=NONE,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+ORDER_BY_IN_AGGREGATE]
+SELECT * FROM graph_table(aml
+  LET x = [3, 1, 2]
+  LET single = 42
+  LET z1 = ARRAY_AGG(single ORDER BY x),
+      z2 = ARRAY_AGG(single ORDER BY x + 1)
+  RETURN z1, z2
+)
+--
+QueryStmt
++-output_column_list=
+| +-$graph_table.z1#8 AS z1 [ARRAY<INT64>]
+| +-$graph_table.z2#9 AS z2 [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=$graph_table.[z1#8, z2#9]
+    +-input_scan=
+      +-GraphTableScan
+        +-column_list=$graph_table.[z1#8, z2#9]
+        +-property_graph=aml
+        +-input_scan=
+          +-GraphLinearScan
+            +-column_list=$graph_table.[z1#8, z2#9]
+            +-scan_list=
+              +-GraphLinearScan
+                +-column_list=$graph_table.[z1#8, z2#9]
+                +-scan_list=
+                  +-ProjectScan
+                  | +-column_list=[$graph_table.x#1]
+                  | +-expr_list=
+                  | | +-x#1 := Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+                  | +-input_scan=
+                  |   +-SingleRowScan
+                  +-ProjectScan
+                  | +-column_list=$graph_table.[x#1, single#2]
+                  | +-expr_list=
+                  | | +-single#2 := Literal(type=INT64, value=42)
+                  | +-input_scan=
+                  |   +-GraphRefScan(column_list=[$graph_table.x#1])
+                  +-ProjectScan
+                  | +-column_list=$graph_table.[x#1, single#2, z1#4, z2#7]
+                  | +-expr_list=
+                  | | +-z1#4 :=
+                  | | | +-ArrayAggregate
+                  | | |   +-type=ARRAY<INT64>
+                  | | |   +-array=
+                  | | |   | +-ColumnRef(type=ARRAY<INT64>, column=$graph_table.x#1)
+                  | | |   +-element_column=$horizontal_aggregate.x#3
+                  | | |   +-aggregate=
+                  | | |     +-AggregateFunctionCall(GoogleSQL:array_agg(INT64) -> ARRAY<INT64>)
+                  | | |       +-ColumnRef(type=INT64, column=$graph_table.single#2)
+                  | | |       +-order_by_item_list=
+                  | | |         +-OrderByItem
+                  | | |           +-column_ref=
+                  | | |             +-ColumnRef(type=INT64, column=$horizontal_aggregate.x#3)
+                  | | +-z2#7 :=
+                  | |   +-ArrayAggregate
+                  | |     +-type=ARRAY<INT64>
+                  | |     +-array=
+                  | |     | +-ColumnRef(type=ARRAY<INT64>, column=$graph_table.x#1)
+                  | |     +-element_column=$horizontal_aggregate.x#5
+                  | |     +-pre_aggregate_computed_column_list=
+                  | |     | +-$orderbycol1#6 :=
+                  | |     |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                  | |     |     +-ColumnRef(type=INT64, column=$horizontal_aggregate.x#5)
+                  | |     |     +-Literal(type=INT64, value=1)
+                  | |     +-aggregate=
+                  | |       +-AggregateFunctionCall(GoogleSQL:array_agg(INT64) -> ARRAY<INT64>)
+                  | |         +-ColumnRef(type=INT64, column=$graph_table.single#2)
+                  | |         +-order_by_item_list=
+                  | |           +-OrderByItem
+                  | |             +-column_ref=
+                  | |               +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#6)
+                  | +-input_scan=
+                  |   +-GraphRefScan(column_list=$graph_table.[x#1, single#2])
+                  +-ProjectScan
+                    +-column_list=$graph_table.[z1#8, z2#9]
+                    +-expr_list=
+                    | +-z1#8 := ColumnRef(type=ARRAY<INT64>, column=$graph_table.z1#4)
+                    | +-z2#9 := ColumnRef(type=ARRAY<INT64>, column=$graph_table.z2#7)
+                    +-input_scan=
+                      +-GraphRefScan(column_list=$graph_table.[x#1, single#2, z1#4, z2#7])
+
 

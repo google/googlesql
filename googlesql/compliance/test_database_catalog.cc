@@ -324,22 +324,14 @@ static std::unique_ptr<SimpleTable> MakeSimpleTable(
   return simple_table;
 }
 
-void TestDatabaseCatalog::AddTable(const std::string& table_name,
-                                   const TestTable& table) {
-  if (!table.measure_column_defs.empty()) {
-    return;
-  }
-  std::unique_ptr<SimpleTable> simple_table =
-      MakeSimpleTable(table_name, table, owned_resolved_exprs_);
-  catalog_->AddOwnedTable(simple_table.release());
-}
-
-absl::Status TestDatabaseCatalog::AddTableWithStatus(
+absl::Status TestDatabaseCatalog::AddTable(
     const std::string& table_name, const TestTable& table,
-    const LanguageOptions& language_options) {
+    const LanguageOptions& language_options,
+    Table::ColumnListMode column_list_mode) {
   if (table.measure_column_defs.empty()) {
     std::unique_ptr<SimpleTable> simple_table =
         MakeSimpleTable(table_name, table, owned_resolved_exprs_);
+    simple_table->set_column_list_mode(column_list_mode);
     catalog_->AddOwnedTable(simple_table.release());
     return absl::OkStatus();
   }
@@ -379,6 +371,7 @@ absl::Status TestDatabaseCatalog::AddTableWithStatus(
       sql_object_artifacts_.end(),
       std::make_move_iterator(measure_expr_analyzer_outputs.begin()),
       std::make_move_iterator(measure_expr_analyzer_outputs.end()));
+  simple_table->set_column_list_mode(column_list_mode);
   catalog_->AddOwnedTable(simple_table.release());
   return absl::OkStatus();
 }
@@ -433,7 +426,7 @@ absl::Status TestDatabaseCatalog::GetTypes(
 }
 
 absl::Status TestDatabaseCatalog::SetTestDatabaseWithLeakyDescriptors(
-    const TestDatabase& test_db) {
+    const TestDatabase& test_db, const LanguageOptions& language_options) {
   importer_ = std::make_unique<ProtoImporter>(test_db.runs_as_test);
   catalog_ =
       std::make_unique<SimpleCatalog>("root_catalog", type_factory_.get());
@@ -445,7 +438,11 @@ absl::Status TestDatabaseCatalog::SetTestDatabaseWithLeakyDescriptors(
   for (const auto& t : test_db.tables) {
     const std::string& table_name = t.first;
     const TestTable& test_table = t.second;
-    AddTable(table_name, test_table);
+    GOOGLESQL_RETURN_IF_ERROR(AddTable(table_name, test_table, language_options));
+  }
+  for (const auto& [table_name, test_table] : test_db.lazy_tables) {
+    GOOGLESQL_RETURN_IF_ERROR(AddTable(table_name, test_table, language_options,
+                             Table::ColumnListMode::LAZY));
   }
   is_initialized_ = true;
   return absl::OkStatus();
@@ -493,8 +490,11 @@ absl::Status TestDatabaseCatalog::SetTestDatabase(
   for (const auto& t : test_db.tables) {
     const std::string& table_name = t.first;
     const TestTable& test_table = t.second;
-    GOOGLESQL_RETURN_IF_ERROR(
-        AddTableWithStatus(table_name, test_table, language_options));
+    GOOGLESQL_RETURN_IF_ERROR(AddTable(table_name, test_table, language_options));
+  }
+  for (const auto& [table_name, test_table] : test_db.lazy_tables) {
+    GOOGLESQL_RETURN_IF_ERROR(AddTable(table_name, test_table, language_options,
+                             Table::ColumnListMode::LAZY));
   }
   return absl::OkStatus();
 }

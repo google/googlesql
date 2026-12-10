@@ -98,6 +98,26 @@ absl::StatusOr<Value> UpdateTableRowsWithMeasureValues(
     std::vector<int> table_level_row_identity_columns,
     TypeFactory* type_factory, const LanguageOptions& language_options);
 
+// Same as above, but takes and returns the rows as vectors of column values,
+// the form `SimpleTable::SetContents` accepts.
+//
+// Input:
+// - `rows`: One entry per row. Each row holds a value for every non-measure
+//   column of `simple_table`, in column order with types matching the table's
+//   columns, and no values for the measure columns.
+// - `simple_table` and `type_factory` must be non-null. All the other
+//   requirements of the overload above apply.
+//
+// Returns:
+// - `rows` in the same order, with a measure value appended for each measure
+//   column of `simple_table`.
+absl::StatusOr<std::vector<std::vector<Value>>>
+UpdateTableRowsWithMeasureValues(
+    absl::Span<const std::vector<Value>> rows, const SimpleTable* simple_table,
+    absl::Span<const MeasureColumnDef> measure_column_defs,
+    std::vector<int> table_level_row_identity_columns,
+    TypeFactory* type_factory, const LanguageOptions& language_options);
+
 }  // namespace googlesql
 
 #endif  // GOOGLESQL_COMMON_MEASURE_ANALYSIS_UTILS_H_

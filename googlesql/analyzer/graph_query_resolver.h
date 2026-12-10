@@ -94,7 +94,10 @@ class GraphTableQueryResolver {
   GraphTableQueryResolver(const GraphTableQueryResolver&) = delete;
   GraphTableQueryResolver& operator=(const GraphTableQueryResolver&) = delete;
 
-  // Resolves a graph table query.
+  // Resolves a graph query (`GRAPH_TABLE(...)` or `ASTGqlQuery`).
+  // `is_standalone_statement` is true only for a standalone top-level
+  // graph statement, and false for a GRAPH_TABLE TVF, a GQL subquery, or a
+  // graph query embedded in a read-only statement.
   // The graph_reference can be from two places:
   // 1. if graph_table_query_ above declares a graph table, then it will be set
   //    as the graph_reference_
@@ -102,7 +105,7 @@ class GraphTableQueryResolver {
   //    will be implied from the parent context
   absl::Status ResolveGraphTableQuery(
       const ASTGraphTableQuery* graph_table_query, const NameScope* scope,
-      bool is_nested, std::unique_ptr<const ResolvedScan>* output,
+      bool is_standalone_statement, std::unique_ptr<const ResolvedScan>* output,
       NameListPtr* output_name_list);
 
   // Resolves a GQL EXISTS {graph_pattern} subquery.

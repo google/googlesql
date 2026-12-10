@@ -18,12 +18,12 @@
 
 #include <memory>
 
+#include "googlesql/base/testing/status_matchers.h"
 #include "googlesql/parser/parser.h"
 #include "googlesql/public/language_options.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "googlesql/base/status_macros.h"
-#include "googlesql/base/testing/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 
@@ -44,45 +44,45 @@ TEST(GraphDmlParseUtilTest, HasGraphDmlReturnsTrueForInsert) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       const std::unique_ptr<ParserOutput> result1,
       ParseQuery("GRAPH Fin MATCH (a) INSERT (a)-[:Edge]->(:Node)"));
-  EXPECT_THAT(HasGraphDml(result1->node()), absl_testing::IsOkAndHolds(true));
+  EXPECT_TRUE(HasGraphDml(result1->node()));
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       const std::unique_ptr<ParserOutput> result2,
       ParseQuery("GRAPH Fin MATCH (a) INSERT (a)-[:Edge]->(:Node) RETURN a"));
-  EXPECT_THAT(HasGraphDml(result2->node()), absl_testing::IsOkAndHolds(true));
+  EXPECT_TRUE(HasGraphDml(result2->node()));
 }
 
 TEST(GraphDmlParseUtilTest, HasGraphDmlReturnsFalseForPureMatch) {
   // Identical query structure but without the terminal INSERT operator.
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::unique_ptr<ParserOutput> result,
                        ParseQuery("GRAPH Fin MATCH (a) RETURN a"));
-  EXPECT_THAT(HasGraphDml(result->node()), absl_testing::IsOkAndHolds(false));
+  EXPECT_FALSE(HasGraphDml(result->node()));
 }
 
 TEST(GraphDmlParseUtilTest, HasGraphDmlReturnsTrueForSet) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::unique_ptr<ParserOutput> result,
                        ParseQuery("GRAPH Fin MATCH (a) SET a.prop = 1"));
-  EXPECT_THAT(HasGraphDml(result->node()), absl_testing::IsOkAndHolds(true));
+  EXPECT_TRUE(HasGraphDml(result->node()));
 }
 
 TEST(GraphDmlParseUtilTest, HasGraphDmlReturnsTrueForRemove) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::unique_ptr<ParserOutput> result,
                        ParseQuery("GRAPH Fin MATCH (a) REMOVE a.prop"));
-  EXPECT_THAT(HasGraphDml(result->node()), absl_testing::IsOkAndHolds(true));
+  EXPECT_TRUE(HasGraphDml(result->node()));
 }
 
 TEST(GraphDmlParseUtilTest, HasGraphDmlReturnsTrueForDelete) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::unique_ptr<ParserOutput> result1,
                        ParseQuery("GRAPH Fin MATCH (a) DELETE a"));
-  EXPECT_THAT(HasGraphDml(result1->node()), absl_testing::IsOkAndHolds(true));
+  EXPECT_TRUE(HasGraphDml(result1->node()));
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::unique_ptr<ParserOutput> result2,
                        ParseQuery("GRAPH Fin MATCH (a) NODETACH DELETE a"));
-  EXPECT_THAT(HasGraphDml(result2->node()), absl_testing::IsOkAndHolds(true));
+  EXPECT_TRUE(HasGraphDml(result2->node()));
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::unique_ptr<ParserOutput> result3,
                        ParseQuery("GRAPH Fin MATCH (a) DETACH DELETE a"));
-  EXPECT_THAT(HasGraphDml(result3->node()), absl_testing::IsOkAndHolds(true));
+  EXPECT_TRUE(HasGraphDml(result3->node()));
 }
 
 }  // namespace

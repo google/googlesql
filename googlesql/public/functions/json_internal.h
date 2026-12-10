@@ -66,9 +66,9 @@ class JSONPathIterator {
     is_valid_ = true;
   }
 
-  size_t Depth() { return depth_; }
+  size_t Depth() const { return depth_; }
 
-  bool End() { return !is_valid_; }
+  bool End() const { return !is_valid_; }
 
   bool operator--() {
     if (ABSL_PREDICT_TRUE(depth_ > 0)) {
@@ -90,9 +90,9 @@ class JSONPathIterator {
     return tokens_[i];
   }
 
-  bool NoSuffixToken() { return depth_ == tokens_.size(); }
+  bool NoSuffixToken() const { return depth_ == tokens_.size(); }
 
-  size_t Size() { return tokens_.size(); }
+  size_t Size() const { return tokens_.size(); }
 
   ABSL_DEPRECATED("JSON paths are scanned during initialization.")
   // This function simply moves the current token position to the end of the
@@ -214,11 +214,23 @@ class ParsedJsonPath {
     if (step.is_wildcard() || step.is_descendant()) {
       has_wildcard_or_descendant_ = true;
     }
+    if (step.is_descendant()) {
+      if (has_first_descendant_ && !second_descendant_step_idx_.has_value()) {
+        second_descendant_step_idx_ = steps_.size();
+      }
+      has_first_descendant_ = true;
+    }
     steps_.push_back(std::move(step));
   }
 
   bool has_wildcard_or_descendant() const {
     return has_wildcard_or_descendant_;
+  }
+
+  // Returns the 0-based index of the second descendant (`..`) step in
+  // `steps()`, or `std::nullopt` if the path has fewer than 2 descendant steps.
+  std::optional<size_t> second_descendant_step_idx() const {
+    return second_descendant_step_idx_;
   }
 
   // Converts the parsed steps into the legacy flat string-token vector format
@@ -233,6 +245,8 @@ class ParsedJsonPath {
  private:
   std::vector<JsonPathStep> steps_;
   bool has_wildcard_or_descendant_ = false;
+  bool has_first_descendant_ = false;
+  std::optional<size_t> second_descendant_step_idx_;
 };
 
 // Parses a non-lax default JSONPath string into a structured ParsedJsonPath.
@@ -290,16 +304,18 @@ absl::StatusOr<ParsedJsonPath> ParseJsonPath(
 // returning matched nodes in depth-first pre-order, with object members
 // visited in sorted key order and array elements in index order.
 //
-// If `max_matches` is set, stops traversing as soon as `*max_matches` matches
-// have been collected (returning an empty vector if `*max_matches == 0`). If
-// `max_matches` is `std::nullopt`, collects all matches.
+// Stops traversing as soon as `max_matches` matches have been collected
+// (returning an empty vector if `max_matches == 0`). Requiring a finite
+// `max_matches` bounds runtime to O(max_matches * |steps| * |nodes|) even on
+// chained recursive descendant (`..`) paths whose full RFC 9535 match list
+// would be exponentially large.
 //
 // Precondition: `path.steps()` is non-empty, starts with a `kRoot` step at
 // index 0, and contains no `kRoot` steps at index > 0 (as guaranteed by
 // `ParseJsonPath()`).
-std::vector<JSONValueConstRef> EvaluateJsonPath(
-    const ParsedJsonPath& path, JSONValueConstRef input,
-    std::optional<size_t> max_matches = std::nullopt);
+std::vector<JSONValueConstRef> EvaluateJsonPath(const ParsedJsonPath& path,
+                                                JSONValueConstRef input,
+                                                size_t max_matches);
 
 // Checks if the given JSON path is supported and valid.
 absl::Status IsValidJSONPath(absl::string_view text, bool sql_standard_mode,

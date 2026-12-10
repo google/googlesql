@@ -340,7 +340,7 @@ absl::StatusOr<Value> EvaluateVariantType(const Value& variant,
 
   GOOGLESQL_ASSIGN_OR_RETURN(VariantValueView view, variant.variant_value());
   if (view.IsVariantNull()) {
-    return Value::String("null");
+    return Value::String("VARIANT_NULL");
   }
   if (view.IsObject()) {
     return Value::String("OBJECT");
@@ -357,7 +357,7 @@ absl::StatusOr<Value> EvaluateVariantType(const Value& variant,
   if (!unprojected_type->IsJson()) {
     return Value::String(unprojected_type->TypeName(product_mode));
   }
-  // Valid JSON values are always projected as null, OBJECT, ARRAY, or a
+  // Valid JSON values are always projected as VARIANT_NULL, OBJECT, ARRAY, or a
   // primitive above. Reaching here with TYPE_JSON means unvalidated JSON
   // failed to parse; surface that parse error and never return "JSON".
   GOOGLESQL_RETURN_IF_ERROR(view.GetUnprojectedValue().status());

@@ -2658,16 +2658,16 @@ std::vector<VariantTypeRefImplTestCase> GetVariantTypeRefImplTestCases() {
           .variant_arg = MakeVariant(Value::NullInt64()),
           .expected_result = Value::NullString(),
       },
-      // Explicit Variant null -> "null"
+      // Explicit Variant null -> "VARIANT_NULL"
       {
-          .test_name = "VariantNullReturnsLowercaseNull",
+          .test_name = "VariantNullReturnsVariantNull",
           .variant_arg = Value::VariantNull(),
-          .expected_result = Value::String("null"),
+          .expected_result = Value::String("VARIANT_NULL"),
       },
       {
-          .test_name = "JsonNullReturnsLowercaseNull",
+          .test_name = "JsonNullReturnsVariantNull",
           .variant_arg = MakeJsonVariant("null"),
-          .expected_result = Value::String("null"),
+          .expected_result = Value::String("VARIANT_NULL"),
       },
       // Objects -> "OBJECT" (PROTO, STRUCT, JSON object, MAP<STRING, V>)
       {
@@ -2817,9 +2817,9 @@ std::vector<VariantTypeRefImplTestCase> GetVariantTypeRefImplTestCases() {
           .expected_result = Value::String("ARRAY"),
       },
       {
-          .test_name = "UnvalidatedJsonNullReturnsLowercaseNull",
+          .test_name = "UnvalidatedJsonNullReturnsVariantNull",
           .variant_arg = MakeVariant(Value::UnvalidatedJsonString("null")),
-          .expected_result = Value::String("null"),
+          .expected_result = Value::String("VARIANT_NULL"),
       },
       {
           .test_name = "UnvalidatedJsonIntReturnsInt64",
@@ -3213,16 +3213,16 @@ GetVariantTypeCompositionTestCases() {
           .expected_result = Value::NullString(),
       },
       {
-          .test_name = "JsonNullPropertyReturnsLowercaseNull",
+          .test_name = "JsonNullPropertyReturnsVariantNull",
           .variant_arg = json_variant,
           .path = "$.n",
-          .expected_result = Value::String("null"),
+          .expected_result = Value::String("VARIANT_NULL"),
       },
       {
-          .test_name = "JsonNullArrayElementReturnsLowercaseNull",
+          .test_name = "JsonNullArrayElementReturnsVariantNull",
           .variant_arg = json_variant,
           .path = "$.arr[1]",
-          .expected_result = Value::String("null"),
+          .expected_result = Value::String("VARIANT_NULL"),
       },
       {
           .test_name = "JsonNestedObjectReturnsObject",
@@ -3249,10 +3249,10 @@ GetVariantTypeCompositionTestCases() {
           .expected_result = Value::String("INT64"),
       },
       {
-          .test_name = "SqlStructNullFieldReturnsLowercaseNull",
+          .test_name = "SqlStructNullFieldReturnsVariantNull",
           .variant_arg = struct_variant,
           .path = "$.n",
-          .expected_result = Value::String("null"),
+          .expected_result = Value::String("VARIANT_NULL"),
       },
       {
           .test_name = "SqlStructMissingFieldReturnsNullString",
@@ -3261,10 +3261,10 @@ GetVariantTypeCompositionTestCases() {
           .expected_result = Value::NullString(),
       },
       {
-          .test_name = "SqlArrayNullElementReturnsLowercaseNull",
+          .test_name = "SqlArrayNullElementReturnsVariantNull",
           .variant_arg = array_variant,
           .path = "$[1]",
-          .expected_result = Value::String("null"),
+          .expected_result = Value::String("VARIANT_NULL"),
       },
       {
           .test_name = "SqlArrayOutOfBoundsReturnsNullString",

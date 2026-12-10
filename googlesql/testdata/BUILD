@@ -44,11 +44,14 @@ filegroup(
         "bad_test_schema.proto",
         "external_extension.proto",
         "keyword_in_package_name.proto",
+        "public_import_case_collision_schema.proto",
+        "public_import_schema.proto",
         "recursive_schema.proto",
         "referenced_schema.proto",
         "referencing_schema.proto",
         "test_proto3.proto",
         "test_schema.proto",
+        "transitive_public_import_schema.proto",
     ],
 )
 
@@ -354,7 +357,6 @@ cc_library(
         "//googlesql/base:status",
         "//googlesql/public:catalog",
         "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:status_builder",
         "@com_google_absl//absl/strings:string_view",
         "@com_google_absl//absl/types:span",
     ],

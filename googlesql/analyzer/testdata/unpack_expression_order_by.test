@@ -408,7 +408,7 @@ SELECT k1.Key, k2.Key
 FROM KeyValue k1 JOIN KeyValue k2 ON k1.Key = k2.Key
 ORDER BY **COLUMNS(['Key'])
 --
-ERROR: Name Key provided to ** does not refer to a column or field [at 3:12]
+ERROR: Column name Key is ambiguous [at 3:12]
 ORDER BY **COLUMNS(['Key'])
            ^
 ==
@@ -420,7 +420,7 @@ FROM KeyValue
 GROUP BY Value
 ORDER BY **COLUMNS(['Key'])
 --
-ERROR: Name Key provided to ** does not refer to a column or field [at 4:12]
+ERROR: ORDER BY clause expression references column Key which is neither grouped nor aggregated [at 4:12]
 ORDER BY **COLUMNS(['Key'])
            ^
 ==
@@ -646,7 +646,7 @@ FROM
 --
 ALTERNATION GROUP: Key
 --
-ERROR: Name Key provided to ** does not refer to a column or field [at 1:53]
+ERROR: multi-level aggregate expression references column Key which is neither grouped nor aggregated [at 1:53]
 SELECT ARRAY_AGG(MAX(Key) GROUP BY Value ORDER BY **COLUMNS(['Key']))
                                                     ^
 ==
@@ -715,3 +715,131 @@ ALTERNATION GROUP: k
 ERROR: Unrecognized name: k [at 1:43]
 SELECT Key AS k, ARRAY_AGG(Value ORDER BY k)
                                           ^
+==
+
+# A name that exists only in an outer query is an error, not a correlated
+# reference; a value table without fields is addressable by its alias. The
+# same holds in the ORDER BY of an aggregate function.
+SELECT ARRAY(SELECT x FROM (SELECT 1 AS x) ORDER BY **COLUMNS(['Key']))
+FROM KeyValue
+--
+ERROR: Name Key provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 1:55]
+SELECT ARRAY(SELECT x FROM (SELECT 1 AS x) ORDER BY **COLUMNS(['Key']))
+                                                      ^
+==
+
+SELECT (SELECT ARRAY_AGG(x ORDER BY **COLUMNS(['Key'])) FROM (SELECT 1 AS x))
+FROM KeyValue
+--
+ERROR: Name Key provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 1:39]
+SELECT (SELECT ARRAY_AGG(x ORDER BY **COLUMNS(['Key'])) FROM (SELECT 1 AS x))
+                                      ^
+==
+
+# When the value table's alias is in the SELECT list, ORDER BY finds it as a
+# column; when it is not, ORDER BY finds the range variable itself.
+SELECT {{e|1}} FROM UNNEST([2, 1]) AS e ORDER BY **COLUMNS(['e'])
+--
+ALTERNATION GROUP: e
+--
+QueryStmt
++-output_column_list=
+| +-$array.e#1 AS e [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$array.e#1]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ArrayScan
+    |   +-column_list=[$array.e#1]
+    |   +-array_expr_list=
+    |   | +-Literal(type=ARRAY<INT64>, value=[2, 1])
+    |   +-element_column_list=[$array.e#1]
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$array.e#1)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  arrayscan_2.a_1 AS e
+FROM
+  (
+    SELECT
+      a_1 AS a_1
+    FROM
+      UNNEST(ARRAY< INT64 >[2, 1] AS a_1)
+  ) AS arrayscan_2
+ORDER BY arrayscan_2.a_1;
+--
+ALTERNATION GROUP: 1
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2 AS `$col1` [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$query.$col1#2]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$array.e#1, $query.$col1#2]
+    |   +-expr_list=
+    |   | +-$col1#2 := Literal(type=INT64, value=1)
+    |   +-input_scan=
+    |     +-ArrayScan
+    |       +-column_list=[$array.e#1]
+    |       +-array_expr_list=
+    |       | +-Literal(type=ARRAY<INT64>, value=[2, 1])
+    |       +-element_column_list=[$array.e#1]
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$array.e#1)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  projectscan_3.a_2 AS a_2
+FROM
+  (
+    SELECT
+      a_1 AS a_1,
+      1 AS a_2
+    FROM
+      UNNEST(ARRAY< INT64 >[2, 1] AS a_1)
+  ) AS projectscan_3
+ORDER BY projectscan_3.a_1;
+==
+
+SELECT ARRAY_AGG(e ORDER BY **COLUMNS(['e'])) FROM UNNEST([2, 1]) AS e
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#2 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#2]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#2]
+        +-input_scan=
+        | +-ArrayScan
+        |   +-column_list=[$array.e#1]
+        |   +-array_expr_list=
+        |   | +-Literal(type=ARRAY<INT64>, value=[2, 1])
+        |   +-element_column_list=[$array.e#1]
+        +-aggregate_list=
+          +-$agg1#2 :=
+            +-AggregateFunctionCall(GoogleSQL:array_agg(INT64) -> ARRAY<INT64>)
+              +-ColumnRef(type=INT64, column=$array.e#1)
+              +-order_by_item_list=
+                +-OrderByItem
+                  +-column_ref=
+                    +-ColumnRef(type=INT64, column=$array.e#1)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_AGG(a_1
+    ORDER BY a_1) AS a_2
+FROM
+  UNNEST(ARRAY< INT64 >[2, 1] AS a_1);

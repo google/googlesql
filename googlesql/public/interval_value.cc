@@ -50,7 +50,7 @@ namespace googlesql {
 
 namespace {
 
-::googlesql_base::StatusBuilder MakeIntervalParsingError(absl::string_view input) {
+googlesql_base::StatusBuilder MakeIntervalParsingError(absl::string_view input) {
   return ::googlesql_base::OutOfRangeErrorBuilder()
          << "Invalid INTERVAL value '" << input << "'";
 }

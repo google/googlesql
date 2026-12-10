@@ -318,3 +318,85 @@ ALTER TABLE KeyValue ALTER COLUMN Value SET DATA TYPE STRING COLLATE 'und:ci';
 ERROR: COLLATE is not supported [at 1:62]
 ALTER TABLE KeyValue ALTER COLUMN Value SET DATA TYPE STRING COLLATE 'und:ci';
                                                              ^
+==
+
+# Non-existing table with IF EXISTS: the updated type is still resolved
+# (regression test: b/593592750).
+ALTER TABLE IF EXISTS non_existing_table
+    ALTER COLUMN c
+    SET DATA TYPE {{INT64|NUMERIC(5,1)|STRING COLLATE 'und:ci'}};
+--
+ALTERNATION GROUP: INT64
+--
+AlterTableStmt
++-name_path=non_existing_table
++-alter_action_list=
+| +-AlterColumnSetDataTypeAction(column="c", updated_type=INT64)
++-is_if_exists=TRUE
+--
+ALTERNATION GROUP: NUMERIC(5,1)
+--
+AlterTableStmt
++-name_path=non_existing_table
++-alter_action_list=
+| +-AlterColumnSetDataTypeAction
+|   +-column="c"
+|   +-updated_type=NUMERIC
+|   +-updated_type_parameters=(precision=5,scale=1)
+|   +-updated_annotations=
+|     +-ColumnAnnotations(type_parameters=(precision=5,scale=1))
++-is_if_exists=TRUE
+--
+ALTERNATION GROUP: STRING COLLATE 'und:ci'
+--
+AlterTableStmt
++-name_path=non_existing_table
++-alter_action_list=
+| +-AlterColumnSetDataTypeAction
+|   +-column="c"
+|   +-updated_type=STRING
+|   +-updated_annotations=
+|     +-ColumnAnnotations
+|       +-collation_name=
+|         +-Literal(type=STRING, value="und:ci")
++-is_if_exists=TRUE
+==
+
+# Non-existing table with IF EXISTS and column-level IF EXISTS
+# (regression test: b/593592750).
+ALTER TABLE IF EXISTS non_existing_table
+    ALTER COLUMN IF EXISTS c SET DATA TYPE INT64;
+--
+AlterTableStmt
++-name_path=non_existing_table
++-alter_action_list=
+| +-AlterColumnSetDataTypeAction(is_if_exists=TRUE, column="c", updated_type=INT64)
++-is_if_exists=TRUE
+==
+
+# Non-existing table with IF EXISTS: invalid updated type
+# (regression test: b/593592750).
+ALTER TABLE IF EXISTS non_existing_table
+    ALTER COLUMN c SET DATA TYPE not_a_type;
+--
+ERROR: Type not found: not_a_type [at 2:34]
+    ALTER COLUMN c SET DATA TYPE not_a_type;
+                                 ^
+==
+
+# Non-existing table with IF EXISTS: NOT NULL and OPTIONS are still disallowed
+# (regression test: b/593592750).
+ALTER TABLE IF EXISTS non_existing_table ALTER COLUMN c SET DATA TYPE
+    {{STRUCT<a INT64 NOT NULL>|STRUCT<a INT64 OPTIONS (description="d")>}};
+--
+ALTERNATION GROUP: STRUCT<a INT64 NOT NULL>
+--
+ERROR: For ALTER TABLE ALTER COLUMN SET DATA TYPE, the updated data type cannot contain NOT NULL [at 2:5]
+    STRUCT<a INT64 NOT NULL>;
+    ^
+--
+ALTERNATION GROUP: STRUCT<a INT64 OPTIONS (description="d")>
+--
+ERROR: For ALTER TABLE ALTER COLUMN SET DATA TYPE, the updated data type cannot contain OPTIONS [at 2:5]
+    STRUCT<a INT64 OPTIONS (description="d")>;
+    ^

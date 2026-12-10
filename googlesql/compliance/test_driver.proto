@@ -45,6 +45,11 @@ message TestDatabaseProto {
   // Set of CREATE [AGGREGATE] FUNCTION statements that should be executed
   // prior to adding MEASURE column definitions to a table.
   repeated string measure_function_defs = 9;
+
+  // Tables that should be registered as lazy resolution tables (with
+  // Table::ColumnListMode::LAZY). Names must be unique across both
+  // `test_tables` and `lazy_tables`.
+  repeated TestTableProto lazy_tables = 10;
 }
 
 message TestTableOptionsProto {

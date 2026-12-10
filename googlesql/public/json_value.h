@@ -36,6 +36,12 @@ namespace googlesql {
 class JSONValueConstRef;
 class JSONValueRef;
 
+namespace functions {
+namespace json_internal {
+struct JsonPathNodeIdentity;
+}  // namespace json_internal
+}  // namespace functions
+
 // Max array size. This is a soft limit only enforced on InsertArrayElement(s),
 // as a user can accidentally enter a large value. This limit is not enforced on
 // parsing as an accident is much less likely.
@@ -302,6 +308,9 @@ class JSONValueConstRef {
   const JSONValue::Impl* impl_;
 
   friend class JSONValue;
+  // Allows GoogleSQL-internal JSONPath evaluation to distinguish tree nodes by
+  // identity (rather than JSON value equality).
+  friend struct functions::json_internal::JsonPathNodeIdentity;
 };
 
 // JSONValueRef is a read/write reference to a JSON document stored by

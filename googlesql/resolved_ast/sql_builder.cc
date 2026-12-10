@@ -927,7 +927,8 @@ static absl::StatusOr<std::string> GetAnnotatedVectorLiteralSQL(
         "[",
         absl::StrJoin(elements, ", ",
                       [](std::string* out, float element) {
-                        absl::StrAppend(out, RoundTripFloatToString(element));
+                        absl::StrAppend(out,
+                                        RoundTripFloatToSQLString(element));
                       }),
         "]");
   }
@@ -1403,7 +1404,6 @@ bool MayInferImplicitAlias(const ResolvedExpr* expr) {
     case RESOLVED_DMLDEFAULT:
     case RESOLVED_UPDATE_CONSTRUCTOR:
     case RESOLVED_GRAPH_INSERT_ELEMENT:
-    case RESOLVED_MAKE_COLUMN_LIST_SPEC:
       return false;
 
     // `VisitResolvedCast` can drop casts (e.g., for graph element types) and
@@ -2334,127 +2334,146 @@ SQLBuilder::PendingColumnsAutoRestorer::~PendingColumnsAutoRestorer() {
 absl::Status SQLBuilder::VisitResolvedSubqueryExpr(
     const ResolvedSubqueryExpr* node) {
   std::string text;
-  switch (node->subquery_type()) {
-    case ResolvedSubqueryExpr::SCALAR:
-      break;
-    case ResolvedSubqueryExpr::ARRAY:
-      absl::StrAppend(&text, "ARRAY");
-      break;
-    case ResolvedSubqueryExpr::EXISTS:
-      absl::StrAppend(&text, "EXISTS");
-      break;
-    case ResolvedSubqueryExpr::IN: {
-      GOOGLESQL_RET_CHECK(node->in_expr() != nullptr)
-          << "ResolvedSubqueryExpr of IN type does not have an associated "
-             "in_expr:\n"
-          << node->DebugString();
-      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
-                       ProcessNode(node->in_expr()));
-      absl::StrAppend(&text, "((", result->GetSQL(), ") IN");
-      break;
+  {
+    // Temporarily hide this subquery's GROUP ROWS scope while unparsing
+    // `in_expr` (the LHS of IN/ANY/ALL), since only enclosing outer GROUP ROWS
+    // scopes are in scope on the LHS. Restored automatically when this block
+    // exits (including on early error returns).
+    std::optional<CopyableState::GroupRowsScope> hidden_group_rows_scope;
+    if (!state_.group_rows_scopes.empty() &&
+        state_.group_rows_scopes.back().subquery_expr == node) {
+      hidden_group_rows_scope = std::move(state_.group_rows_scopes.back());
+      state_.group_rows_scopes.pop_back();
     }
-    case ResolvedSubqueryExpr::EQ_ANY:
-    case ResolvedSubqueryExpr::EQ_ALL:
-    case ResolvedSubqueryExpr::NE_ANY:
-    case ResolvedSubqueryExpr::NE_ALL:
-    case ResolvedSubqueryExpr::LT_ANY:
-    case ResolvedSubqueryExpr::LT_ALL:
-    case ResolvedSubqueryExpr::LE_ANY:
-    case ResolvedSubqueryExpr::LE_ALL:
-    case ResolvedSubqueryExpr::GT_ANY:
-    case ResolvedSubqueryExpr::GT_ALL:
-    case ResolvedSubqueryExpr::GE_ANY:
-    case ResolvedSubqueryExpr::GE_ALL: {
-      GOOGLESQL_RET_CHECK(node->in_expr() != nullptr)
-          << "ResolvedSubqueryExpr of quantified comparison type does not "
-             "have an associated in_expr:\n"
-          << node->DebugString();
-      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
-                       ProcessNode(node->in_expr()));
-      absl::string_view quantified_comparison;
-      switch (node->subquery_type()) {
-        case ResolvedSubqueryExpr::EQ_ANY:
-          quantified_comparison = "= ANY";
-          break;
-        case ResolvedSubqueryExpr::EQ_ALL:
-          quantified_comparison = "= ALL";
-          break;
-        case ResolvedSubqueryExpr::NE_ANY:
-          quantified_comparison = "!= ANY";
-          break;
-        case ResolvedSubqueryExpr::NE_ALL:
-          quantified_comparison = "!= ALL";
-          break;
-        case ResolvedSubqueryExpr::LT_ANY:
-          quantified_comparison = "< ANY";
-          break;
-        case ResolvedSubqueryExpr::LT_ALL:
-          quantified_comparison = "< ALL";
-          break;
-        case ResolvedSubqueryExpr::LE_ANY:
-          quantified_comparison = "<= ANY";
-          break;
-        case ResolvedSubqueryExpr::LE_ALL:
-          quantified_comparison = "<= ALL";
-          break;
-        case ResolvedSubqueryExpr::GT_ANY:
-          quantified_comparison = "> ANY";
-          break;
-        case ResolvedSubqueryExpr::GT_ALL:
-          quantified_comparison = "> ALL";
-          break;
-        case ResolvedSubqueryExpr::GE_ANY:
-          quantified_comparison = ">= ANY";
-          break;
-        case ResolvedSubqueryExpr::GE_ALL:
-          quantified_comparison = ">= ALL";
-          break;
-        default:
-          GOOGLESQL_RET_CHECK_FAIL();
+    absl::Cleanup restore_group_rows_scope =
+        [this, scope = std::move(hidden_group_rows_scope)]() mutable {
+          if (scope.has_value()) {
+            state_.group_rows_scopes.push_back(std::move(*scope));
+          }
+        };
+
+    switch (node->subquery_type()) {
+      case ResolvedSubqueryExpr::SCALAR:
+        break;
+      case ResolvedSubqueryExpr::ARRAY:
+        absl::StrAppend(&text, "ARRAY");
+        break;
+      case ResolvedSubqueryExpr::EXISTS:
+        absl::StrAppend(&text, "EXISTS");
+        break;
+      case ResolvedSubqueryExpr::IN: {
+        GOOGLESQL_RET_CHECK(node->in_expr() != nullptr)
+            << "ResolvedSubqueryExpr of IN type does not have an associated "
+               "in_expr:\n"
+            << node->DebugString();
+        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
+                         ProcessNode(node->in_expr()));
+        absl::StrAppend(&text, "((", result->GetSQL(), ") IN");
+        break;
       }
-      absl::StrAppend(&text, "((", result->GetSQL(), ") ",
-                      quantified_comparison);
-      break;
-    }
-    case ResolvedSubqueryExpr::LIKE_ANY: {
-      GOOGLESQL_RET_CHECK(node->in_expr() != nullptr)
-          << "ResolvedSubqueryExpr of LIKE ANY|SOME type does not have an "
-             "associated left hand side expression (in_expr):\n"
-          << node->DebugString();
-      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> like_result,
-                       ProcessNode(node->in_expr()));
-      absl::StrAppend(&text, "((", like_result->GetSQL(), ") LIKE ANY");
-      break;
-    }
-    case ResolvedSubqueryExpr::LIKE_ALL: {
-      GOOGLESQL_RET_CHECK(node->in_expr() != nullptr)
-          << "ResolvedSubqueryExpr of LIKE ALL type does not have an "
-             "associated left hand side expression (in_expr):\n"
-          << node->DebugString();
-      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> like_result,
-                       ProcessNode(node->in_expr()));
-      absl::StrAppend(&text, "((", like_result->GetSQL(), ") LIKE ALL");
-      break;
-    }
-    case ResolvedSubqueryExpr::NOT_LIKE_ANY: {
-      GOOGLESQL_RET_CHECK(node->in_expr() != nullptr)
-          << "ResolvedSubqueryExpr of NOT LIKE ANY type does not have an "
-             "associated left hand side expression (in_expr):\n"
-          << node->DebugString();
-      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> like_result,
-                       ProcessNode(node->in_expr()));
-      absl::StrAppend(&text, "((", like_result->GetSQL(), ") NOT LIKE ANY");
-      break;
-    }
-    case ResolvedSubqueryExpr::NOT_LIKE_ALL: {
-      GOOGLESQL_RET_CHECK(node->in_expr() != nullptr)
-          << "ResolvedSubqueryExpr of NOT LIKE ALL type does not have an "
-             "associated left hand side expression (in_expr):\n"
-          << node->DebugString();
-      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> like_result,
-                       ProcessNode(node->in_expr()));
-      absl::StrAppend(&text, "((", like_result->GetSQL(), ") NOT LIKE ALL");
-      break;
+      case ResolvedSubqueryExpr::EQ_ANY:
+      case ResolvedSubqueryExpr::EQ_ALL:
+      case ResolvedSubqueryExpr::NE_ANY:
+      case ResolvedSubqueryExpr::NE_ALL:
+      case ResolvedSubqueryExpr::LT_ANY:
+      case ResolvedSubqueryExpr::LT_ALL:
+      case ResolvedSubqueryExpr::LE_ANY:
+      case ResolvedSubqueryExpr::LE_ALL:
+      case ResolvedSubqueryExpr::GT_ANY:
+      case ResolvedSubqueryExpr::GT_ALL:
+      case ResolvedSubqueryExpr::GE_ANY:
+      case ResolvedSubqueryExpr::GE_ALL: {
+        GOOGLESQL_RET_CHECK(node->in_expr() != nullptr)
+            << "ResolvedSubqueryExpr of quantified comparison type does not "
+               "have an associated in_expr:\n"
+            << node->DebugString();
+        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
+                         ProcessNode(node->in_expr()));
+        absl::string_view quantified_comparison;
+        switch (node->subquery_type()) {
+          case ResolvedSubqueryExpr::EQ_ANY:
+            quantified_comparison = "= ANY";
+            break;
+          case ResolvedSubqueryExpr::EQ_ALL:
+            quantified_comparison = "= ALL";
+            break;
+          case ResolvedSubqueryExpr::NE_ANY:
+            quantified_comparison = "!= ANY";
+            break;
+          case ResolvedSubqueryExpr::NE_ALL:
+            quantified_comparison = "!= ALL";
+            break;
+          case ResolvedSubqueryExpr::LT_ANY:
+            quantified_comparison = "< ANY";
+            break;
+          case ResolvedSubqueryExpr::LT_ALL:
+            quantified_comparison = "< ALL";
+            break;
+          case ResolvedSubqueryExpr::LE_ANY:
+            quantified_comparison = "<= ANY";
+            break;
+          case ResolvedSubqueryExpr::LE_ALL:
+            quantified_comparison = "<= ALL";
+            break;
+          case ResolvedSubqueryExpr::GT_ANY:
+            quantified_comparison = "> ANY";
+            break;
+          case ResolvedSubqueryExpr::GT_ALL:
+            quantified_comparison = "> ALL";
+            break;
+          case ResolvedSubqueryExpr::GE_ANY:
+            quantified_comparison = ">= ANY";
+            break;
+          case ResolvedSubqueryExpr::GE_ALL:
+            quantified_comparison = ">= ALL";
+            break;
+          default:
+            GOOGLESQL_RET_CHECK_FAIL();
+        }
+        absl::StrAppend(&text, "((", result->GetSQL(), ") ",
+                        quantified_comparison);
+        break;
+      }
+      case ResolvedSubqueryExpr::LIKE_ANY: {
+        GOOGLESQL_RET_CHECK(node->in_expr() != nullptr)
+            << "ResolvedSubqueryExpr of LIKE ANY|SOME type does not have an "
+               "associated left hand side expression (in_expr):\n"
+            << node->DebugString();
+        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> like_result,
+                         ProcessNode(node->in_expr()));
+        absl::StrAppend(&text, "((", like_result->GetSQL(), ") LIKE ANY");
+        break;
+      }
+      case ResolvedSubqueryExpr::LIKE_ALL: {
+        GOOGLESQL_RET_CHECK(node->in_expr() != nullptr)
+            << "ResolvedSubqueryExpr of LIKE ALL type does not have an "
+               "associated left hand side expression (in_expr):\n"
+            << node->DebugString();
+        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> like_result,
+                         ProcessNode(node->in_expr()));
+        absl::StrAppend(&text, "((", like_result->GetSQL(), ") LIKE ALL");
+        break;
+      }
+      case ResolvedSubqueryExpr::NOT_LIKE_ANY: {
+        GOOGLESQL_RET_CHECK(node->in_expr() != nullptr)
+            << "ResolvedSubqueryExpr of NOT LIKE ANY type does not have an "
+               "associated left hand side expression (in_expr):\n"
+            << node->DebugString();
+        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> like_result,
+                         ProcessNode(node->in_expr()));
+        absl::StrAppend(&text, "((", like_result->GetSQL(), ") NOT LIKE ANY");
+        break;
+      }
+      case ResolvedSubqueryExpr::NOT_LIKE_ALL: {
+        GOOGLESQL_RET_CHECK(node->in_expr() != nullptr)
+            << "ResolvedSubqueryExpr of NOT LIKE ALL type does not have an "
+               "associated left hand side expression (in_expr):\n"
+            << node->DebugString();
+        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> like_result,
+                         ProcessNode(node->in_expr()));
+        absl::StrAppend(&text, "((", like_result->GetSQL(), ") NOT LIKE ALL");
+        break;
+      }
     }
   }
 
@@ -11073,15 +11092,6 @@ absl::StatusOr<std::string> SQLBuilder::GetUpdateConstructorSQL(
   return text;
 }
 
-absl::Status SQLBuilder::VisitResolvedMakeColumnListSpec(
-    const ResolvedMakeColumnListSpec* node) {
-  GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> column_name_list,
-                   ProcessNode(node->column_name_list()));
-  PushQueryFragment(node,
-                    absl::StrCat("COLUMNS(", column_name_list->GetSQL(), ")"));
-  return absl::OkStatus();
-}
-
 absl::Status SQLBuilder::VisitResolvedCreatePropertyGraphStmt(
     const ResolvedCreatePropertyGraphStmt* node) {
   std::string sql;
@@ -12613,16 +12623,18 @@ absl::Status SQLBuilder::VisitResolvedGraphElementScanInternal(
                        ToPropertySpecifications(property_specifications));
       if (!name_value_pairs.empty()) {
         absl::StrAppend(&graph_element_filter_clause, " {");
-        GOOGLESQL_RETURN_IF_ERROR(
-            StrJoin(&graph_element_filter_clause, name_value_pairs, ", ",
-                    [this](std::string* out,
-                           std::pair<std::string, const ResolvedExpr*> part)
-                        -> absl::Status {
-                      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
-                                       ProcessNode(part.second));
-                      absl::StrAppend(out, part.first, ":", result->GetSQL());
-                      return absl::OkStatus();
-                    }));
+        GOOGLESQL_RETURN_IF_ERROR(StrJoin(
+            &graph_element_filter_clause, name_value_pairs, ", ",
+            [this](std::string* out,
+                   const std::pair<std::string, const ResolvedExpr*>& part)
+                -> absl::Status {
+              GOOGLESQL_RET_CHECK(!part.first.empty());
+              GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
+                               ProcessNode(part.second));
+              absl::StrAppend(out, ToIdentifierLiteral(part.first), ":",
+                              result->GetSQL());
+              return absl::OkStatus();
+            }));
         absl::StrAppend(&graph_element_filter_clause, "}");
       }
     } else {

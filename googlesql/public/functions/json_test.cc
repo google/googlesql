@@ -1004,6 +1004,17 @@ TEST(JsonPathExtractorTest, ValidValueAccessNonStandardSql) {
   EXPECT_EQ(iptr->GetToken(5), "3");
 }
 
+TEST(JsonPathExtractorTest, ConstAccessors) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ValidJSONPathIterator> iptr,
+                       ValidJSONPathIterator::Create(
+                           "$[0].a.b[1].c", /*sql_standard_mode=*/true));
+  const ValidJSONPathIterator& const_itr = *iptr;
+  EXPECT_EQ(const_itr.Size(), 6);
+  EXPECT_EQ(const_itr.Depth(), 1);
+  EXPECT_FALSE(const_itr.End());
+  EXPECT_FALSE(const_itr.NoSuffixToken());
+}
+
 class JSONPathIteratorTest
     : public ::testing::TestWithParam<
           std::tuple</*path=*/std::string, /*is_sql_standard_mode=*/bool>> {
@@ -7325,6 +7336,11 @@ INSTANTIATE_TEST_SUITE_P(
         std::make_tuple("null", std::vector<std::string>{"null"}),
         std::make_tuple("[]", std::vector<std::string>{}),
         std::make_tuple("[[]]", std::vector<std::string>{}),
+        std::make_tuple("[1]", std::vector<std::string>{"1"}),
+        std::make_tuple("[1, []]", std::vector<std::string>{"1"}),
+        std::make_tuple("[1, [2, 3]]", std::vector<std::string>{"1", "2", "3"}),
+        std::make_tuple("[[[[[[[[[[[[1, 2], []]]]]]]]]]]]",
+                        std::vector<std::string>{"1", "2"}),
         std::make_tuple("10", std::vector<std::string>{"10"}),
         std::make_tuple(R"({"foo": 10})",
                         std::vector<std::string>{R"({"foo":10})"}),
@@ -7346,6 +7362,19 @@ INSTANTIATE_TEST_SUITE_P(
 
 TEST_P(JsonFlattenTest, Success) {
   EXPECT_THAT(JsonFlatten(GetJsonInput()), Pointwise(JsonEq(), GetExpected()));
+}
+
+TEST(JsonFlattenDeepTest, DeeplyNestedArray) {
+  constexpr int kDepth = 300;
+  std::string json_str(kDepth, '[');
+  absl::StrAppend(&json_str, "1, 2", std::string(kDepth, ']'));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue input, JSONValue::ParseJSONString(json_str));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue one, JSONValue::ParseJSONString("1"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue two, JSONValue::ParseJSONString("2"));
+
+  EXPECT_THAT(JsonFlatten(input.GetConstRef()),
+              Pointwise(JsonEq(), std::vector<JSONValueConstRef>{
+                                      one.GetConstRef(), two.GetConstRef()}));
 }
 
 absl::StatusOr<std::unique_ptr<JsonPathEvaluator>> CreateJsonPathEvaluator(
@@ -7485,7 +7514,7 @@ TEST(JsonWildcardsAndDescendantsTest, ArrayAndObjectWildcards) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto path_price,
                        ParseStandardJsonPathWithWildcards("$..price"));
   std::vector<JSONValueConstRef> matches_price =
-      EvaluateJsonPath(path_price, ref);
+      EvaluateJsonPath(path_price, ref, /*max_matches=*/10);
   ASSERT_EQ(matches_price.size(), 3);
   EXPECT_EQ(matches_price[0].ToString(), "19.95");
   EXPECT_EQ(matches_price[1].ToString(), "8.95");
@@ -7648,7 +7677,7 @@ TEST(JsonWildcardsAndDescendantsTest, LaxModeInteractions) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto path_default_dot,
                        ParseStandardJsonPathWithWildcards("$.arr.*"));
   std::vector<JSONValueConstRef> res_default_dot =
-      EvaluateJsonPath(path_default_dot, ref);
+      EvaluateJsonPath(path_default_dot, ref, /*max_matches=*/10);
   EXPECT_TRUE(res_default_dot.empty());
 
   // Negative tests: Lax mode does NOT support wildcard or descendant operators.
@@ -7703,7 +7732,8 @@ TEST(JsonWildcardsAndDescendantsTest, RecursiveDescendantVariants) {
 
   // $..b (k=2 matches: [10, 20] and [30, 40])
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto path_b, ParseStandardJsonPathWithWildcards("$..b"));
-  std::vector<JSONValueConstRef> matches_b = EvaluateJsonPath(path_b, ref);
+  std::vector<JSONValueConstRef> matches_b =
+      EvaluateJsonPath(path_b, ref, /*max_matches=*/10);
   ASSERT_EQ(matches_b.size(), 2);
   EXPECT_EQ(matches_b[0].ToString(), "[10,20]");
   EXPECT_EQ(matches_b[1].ToString(), "[30,40]");
@@ -7717,7 +7747,8 @@ TEST(JsonWildcardsAndDescendantsTest, RecursiveDescendantVariants) {
   // $..b[0] (k=2 matches: 10 and 30)
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto path_b0,
                        ParseStandardJsonPathWithWildcards("$..b[0]"));
-  std::vector<JSONValueConstRef> matches_b0 = EvaluateJsonPath(path_b0, ref);
+  std::vector<JSONValueConstRef> matches_b0 =
+      EvaluateJsonPath(path_b0, ref, /*max_matches=*/10);
   ASSERT_EQ(matches_b0.size(), 2);
   EXPECT_EQ(matches_b0[0].ToString(), "10");
   EXPECT_EQ(matches_b0[1].ToString(), "30");
@@ -7731,7 +7762,8 @@ TEST(JsonWildcardsAndDescendantsTest, RecursiveDescendantVariants) {
   // $..[0] (k=3 matches: 10, {"b": [30, 40]}, 30)
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto path_0,
                        ParseStandardJsonPathWithWildcards("$..[0]"));
-  std::vector<JSONValueConstRef> matches_0 = EvaluateJsonPath(path_0, ref);
+  std::vector<JSONValueConstRef> matches_0 =
+      EvaluateJsonPath(path_0, ref, /*max_matches=*/10);
   ASSERT_EQ(matches_0.size(), 3);
   EXPECT_EQ(matches_0[0].ToString(), "10");
   EXPECT_EQ(matches_0[1].ToString(), R"({"b":[30,40]})");
@@ -7748,7 +7780,7 @@ TEST(JsonWildcardsAndDescendantsTest, RecursiveDescendantVariants) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto path_obj_wild,
                        ParseStandardJsonPathWithWildcards("$..*"));
   std::vector<JSONValueConstRef> matches_obj_wild =
-      EvaluateJsonPath(path_obj_wild, ref);
+      EvaluateJsonPath(path_obj_wild, ref, /*max_matches=*/10);
   ASSERT_EQ(matches_obj_wild.size(), 4);
   EXPECT_EQ(matches_obj_wild[0].ToString(), R"({"b":[10,20]})");
   EXPECT_EQ(matches_obj_wild[1].ToString(), R"([{"b":[30,40]}])");
@@ -7760,7 +7792,7 @@ TEST(JsonWildcardsAndDescendantsTest, RecursiveDescendantVariants) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto path_sub_wild,
                        ParseStandardJsonPathWithWildcards("$..[*]"));
   std::vector<JSONValueConstRef> matches_sub_wild =
-      EvaluateJsonPath(path_sub_wild, ref);
+      EvaluateJsonPath(path_sub_wild, ref, /*max_matches=*/10);
   ASSERT_EQ(matches_sub_wild.size(), 5);
   EXPECT_EQ(matches_sub_wild[0].ToString(), "10");
   EXPECT_EQ(matches_sub_wild[1].ToString(), "20");
@@ -7791,7 +7823,8 @@ TEST(JsonWildcardsAndDescendantsTest,
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(ParsedJsonPath path_desc_a,
                        ParseStandardJsonPathWithWildcards("$..a"));
   std::vector<JSONValueConstRef> nested_matches =
-      EvaluateJsonPath(path_desc_a, nested_a_json.GetConstRef());
+      EvaluateJsonPath(path_desc_a, nested_a_json.GetConstRef(),
+                       /*max_matches=*/10);
   ASSERT_EQ(nested_matches.size(), 2);
   EXPECT_EQ(nested_matches[0].ToString(), R"({"a":1})");
   EXPECT_EQ(nested_matches[1].ToString(), "1");
@@ -7807,7 +7840,8 @@ TEST(JsonWildcardsAndDescendantsTest,
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue null_a_json,
                        JSONValue::ParseJSONString(R"({"a": null})"));
   std::vector<JSONValueConstRef> null_matches =
-      EvaluateJsonPath(path_desc_a, null_a_json.GetConstRef());
+      EvaluateJsonPath(path_desc_a, null_a_json.GetConstRef(),
+                       /*max_matches=*/10);
   ASSERT_EQ(null_matches.size(), 1);
   EXPECT_TRUE(null_matches[0].IsNull());
   EXPECT_EQ(null_matches[0].ToString(), "null");
@@ -7827,7 +7861,8 @@ TEST(JsonWildcardsAndDescendantsTest,
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(ParsedJsonPath path_obj_wild,
                        ParseStandardJsonPathWithWildcards("$.*"));
   std::vector<JSONValueConstRef> sorted_member_matches =
-      EvaluateJsonPath(path_obj_wild, unsorted_obj_json.GetConstRef());
+      EvaluateJsonPath(path_obj_wild, unsorted_obj_json.GetConstRef(),
+                       /*max_matches=*/10);
   ASSERT_EQ(sorted_member_matches.size(), 2);
   EXPECT_EQ(sorted_member_matches[0].ToString(), "2");
   EXPECT_EQ(sorted_member_matches[1].ToString(), "1");
@@ -7838,8 +7873,9 @@ TEST(JsonWildcardsAndDescendantsTest,
                        JSONValue::ParseJSONString(R"({"a": {}})"));
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(ParsedJsonPath path_a_obj_wild,
                        ParseStandardJsonPathWithWildcards("$.a.*"));
-  EXPECT_TRUE(
-      EvaluateJsonPath(path_a_obj_wild, empty_obj_json.GetConstRef()).empty());
+  EXPECT_TRUE(EvaluateJsonPath(path_a_obj_wild, empty_obj_json.GetConstRef(),
+                               /*max_matches=*/10)
+                  .empty());
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto eval_a_obj_wild,
                        CreateStandardEvaluatorWithWildcards("$.a.*"));
   EXPECT_FALSE(eval_a_obj_wild->ExtractExists(empty_obj_json.GetConstRef()));
@@ -7850,8 +7886,9 @@ TEST(JsonWildcardsAndDescendantsTest,
                        JSONValue::ParseJSONString(R"({"a": []})"));
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(ParsedJsonPath path_a_arr_wild,
                        ParseStandardJsonPathWithWildcards("$.a[*]"));
-  EXPECT_TRUE(
-      EvaluateJsonPath(path_a_arr_wild, empty_arr_json.GetConstRef()).empty());
+  EXPECT_TRUE(EvaluateJsonPath(path_a_arr_wild, empty_arr_json.GetConstRef(),
+                               /*max_matches=*/10)
+                  .empty());
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto eval_a_arr_wild,
                        CreateStandardEvaluatorWithWildcards("$.a[*]"));
   EXPECT_FALSE(eval_a_arr_wild->ExtractExists(empty_arr_json.GetConstRef()));
@@ -7865,10 +7902,10 @@ TEST(JsonWildcardsAndDescendantsTest, EvaluateJsonPathMaxMatches) {
       JSONValue::ParseJSONString(R"({"a": [10, 20], "b": {"a": 30}})"));
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(ParsedJsonPath path,
                        ParseStandardJsonPathWithWildcards("$..*"));
-  // Unbounded evaluation returns all 3 object member values in depth-first
+  // max_matches = 3 returns all 3 object member values in depth-first
   // pre-order: [10, 20] (from "a"), {"a": 30} (from "b"), and 30 (from "b.a").
   const std::vector<JSONValueConstRef> all_matches =
-      EvaluateJsonPath(path, doc.GetConstRef());
+      EvaluateJsonPath(path, doc.GetConstRef(), /*max_matches=*/3);
   ASSERT_EQ(all_matches.size(), 3);
   EXPECT_EQ(all_matches[0].ToString(), "[10,20]");
   EXPECT_EQ(all_matches[1].ToString(), R"({"a":30})");
@@ -7918,8 +7955,8 @@ TEST(JsonWildcardsAndDescendantsTest, DeeplyNestedJsonSucceeds) {
           nested, JSONParsingOptions{.max_nesting = kDeepDepth + 5}));
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(ParsedJsonPath path_desc_a,
                        ParseStandardJsonPathWithWildcards("$..a"));
-  std::vector<JSONValueConstRef> matches =
-      EvaluateJsonPath(path_desc_a, deep_json.GetConstRef());
+  std::vector<JSONValueConstRef> matches = EvaluateJsonPath(
+      path_desc_a, deep_json.GetConstRef(), /*max_matches=*/kDeepDepth + 1);
   ASSERT_EQ(matches.size(), kDeepDepth);
   EXPECT_EQ(matches.back().ToString(), "1");
 
@@ -8466,6 +8503,95 @@ TEST(JsonWildcardsAndDescendantsTest, DefaultStructuralFilterSemantics) {
       eval_no_wrap_idx->Extract(nested_arr_doc.GetConstRef());
   ASSERT_TRUE(nested_arr_idx_res.has_value());
   EXPECT_EQ(nested_arr_idx_res->ToString(), "1");
+}
+
+TEST(JsonWildcardsAndDescendantsTest, ChainedRecursiveDescendantsDoNotBlowUp) {
+  // Regression test for b/589824856: chained recursive descendant steps (`..*`)
+  // on a deeply nested JSON document must not exponentially re-traverse
+  // identical `(step_idx, node)` states.
+  constexpr int kDepth = 40;
+  std::string nested = "1";
+  for (int i = 0; i < kDepth; ++i) {
+    nested = absl::StrCat(R"({"a":)", nested, "}");
+  }
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue doc, JSONValue::ParseJSONString(nested));
+
+  constexpr absl::string_view kMissingPath =
+      "$..*..*..*..*..*..*..*..*..*..*..*..*..z";
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(ParsedJsonPath parsed_missing,
+                       ParseStandardJsonPathWithWildcards(kMissingPath));
+  EXPECT_TRUE(
+      EvaluateJsonPath(parsed_missing, doc.GetConstRef(), /*max_matches=*/2)
+          .empty());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<JsonPathEvaluator> eval_missing,
+                       CreateStandardEvaluatorWithWildcards(kMissingPath));
+  EXPECT_FALSE(eval_missing->ExtractExists(doc.GetConstRef()));
+  EXPECT_FALSE(eval_missing->Extract(doc.GetConstRef()).has_value());
+
+  // Bounded evaluation (`Extract` / `ExtractExists`, i.e. `max_matches` = 1/2)
+  // finishes in polynomial time even when matches exist under chained `..*`
+  // steps, while preserving RFC 9535 duplicate-match cardinality.
+  constexpr absl::string_view kMatchingPath =
+      "$..*..*..*..*..*..*..*..*..*..*..*..*..a";
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(ParsedJsonPath parsed_matching,
+                       ParseStandardJsonPathWithWildcards(kMatchingPath));
+  EXPECT_EQ(
+      EvaluateJsonPath(parsed_matching, doc.GetConstRef(), /*max_matches=*/1)
+          .size(),
+      1);
+  EXPECT_EQ(
+      EvaluateJsonPath(parsed_matching, doc.GetConstRef(), /*max_matches=*/2)
+          .size(),
+      2);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<JsonPathEvaluator> eval_matching,
+                       CreateStandardEvaluatorWithWildcards(kMatchingPath));
+  EXPECT_TRUE(eval_matching->ExtractExists(doc.GetConstRef()));
+  EXPECT_FALSE(eval_matching->Extract(doc.GetConstRef()).has_value());
+
+  // A single leaf key `"z"` at the bottom of a depth-40 chain is reachable via
+  // multiple chained `..*` derivations; revisiting a 1-match state detects the
+  // 2nd match immediately without re-expanding exponentially.
+  std::string nested_with_z = R"({"z":1})";
+  for (int i = 0; i < kDepth; ++i) {
+    nested_with_z = absl::StrCat(R"({"a":)", nested_with_z, "}");
+  }
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue doc_with_z,
+                       JSONValue::ParseJSONString(nested_with_z));
+  EXPECT_TRUE(eval_missing->ExtractExists(doc_with_z.GetConstRef()));
+  EXPECT_FALSE(eval_missing->Extract(doc_with_z.GetConstRef()).has_value());
+
+  // RFC 9535 duplicate-match semantics: `$..a..c` on `{"a": {"a": {"c": 1}}}`
+  // reaches `1` via two derivations (outer `a` -> `..c` and inner `a` -> `..c`)
+  // and must preserve both matches (`Extract` returns nullopt).
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue overlapping_a_doc,
+                       JSONValue::ParseJSONString(R"({"a": {"a": {"c": 1}}})"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(ParsedJsonPath parsed_a_c,
+                       ParseStandardJsonPathWithWildcards("$..a..c"));
+  const std::vector<JSONValueConstRef> overlapping_matches = EvaluateJsonPath(
+      parsed_a_c, overlapping_a_doc.GetConstRef(), /*max_matches=*/10);
+  ASSERT_EQ(overlapping_matches.size(), 2);
+  EXPECT_EQ(overlapping_matches[0].ToString(), "1");
+  EXPECT_EQ(overlapping_matches[1].ToString(), "1");
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<JsonPathEvaluator> eval_a_c,
+                       CreateStandardEvaluatorWithWildcards("$..a..c"));
+  EXPECT_TRUE(eval_a_c->ExtractExists(overlapping_a_doc.GetConstRef()));
+  EXPECT_FALSE(eval_a_c->Extract(overlapping_a_doc.GetConstRef()).has_value());
+  EXPECT_FALSE(
+      eval_a_c->ExtractScalar(overlapping_a_doc.GetConstRef()).has_value());
+
+  // Memoization must use node identity rather than JSON value equality, so
+  // distinct nodes with identical values are all visited.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      JSONValue equal_siblings,
+      JSONValue::ParseJSONString(R"([{"a": {"b": 1}}, {"a": {"b": 1}}])"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(ParsedJsonPath parsed_desc_wild_b,
+                       ParseStandardJsonPathWithWildcards("$..*..b"));
+  const std::vector<JSONValueConstRef> sibling_matches = EvaluateJsonPath(
+      parsed_desc_wild_b, equal_siblings.GetConstRef(), /*max_matches=*/10);
+  ASSERT_EQ(sibling_matches.size(), 2);
+  EXPECT_EQ(sibling_matches[0].ToString(), "1");
+  EXPECT_EQ(sibling_matches[1].ToString(), "1");
 }
 
 }  // namespace

@@ -30,7 +30,6 @@
 #include "googlesql/base/arena_allocator.h"
 #include "googlesql/common/thread_stack.h"
 #include "googlesql/parser/macros/diagnostic.h"
-#include "googlesql/parser/macros/macro_catalog.h"
 #include "googlesql/parser/macros/quoting.h"
 #include "googlesql/parser/macros/standalone_macro_expansion.h"
 #include "googlesql/parser/macros/token_provider_base.h"
@@ -41,6 +40,7 @@
 #include "googlesql/proto/internal_error_location.pb.h"
 #include "googlesql/public/catalog.h"
 #include "googlesql/public/error_helpers.h"
+#include "googlesql/public/multi_catalog.h"
 #include "googlesql/public/parse_location.h"
 #include "googlesql/public/strings.h"
 #include "absl/base/nullability.h"
@@ -194,6 +194,18 @@ static absl::StatusOr<ParseLocationRange> GetUnexpandedArgumentLocation(
   return unexpanded_arg_frame.location;
 }
 
+namespace {
+
+// In lenient mode, `$m.macro` resolves to local macro `m` unless there is no
+// local `m` or `$m.macro()` matches a public module macro.
+bool ShouldCombineModuleMacro(const bool has_parentheses,
+                              const bool is_local_macro,
+                              const bool public_macro_available) {
+  return !is_local_macro || (has_parentheses && public_macro_available);
+}
+
+}  // namespace
+
 absl::Status MacroExpander::WarningCollector::AddWarning(absl::Status status) {
   GOOGLESQL_RET_CHECK(!status.ok());
   if (warnings_.size() < max_warning_count_) {
@@ -260,11 +272,13 @@ absl::StatusOr<ExpansionOutput> MacroExpander::ExpandMacros(
       // Only the top-level comments should be preserved.
       /*out_max_arg_ref_index=*/nullptr, /*drop_comments=*/false));
   expansion_output.warnings = warning_collector.ReleaseWarnings();
+  expansion_output.has_module_macro_expanded =
+      expansion_state.HasModuleMacroExpanded();
   return expansion_output;
 }
 
 absl::Status MacroExpander::MakeSqlErrorAt(const ParseLocationPoint& location,
-                                           absl::string_view message) {
+                                           absl::string_view message) const {
   return MakeSqlErrorWithStackFrame(location, message, token_provider_->input(),
                                     parent_location_,
                                     token_provider_->offset_in_original_input(),
@@ -465,11 +479,12 @@ absl::Status MacroExpander::LoadPotentiallySplicingTokens() {
       RecordMacroInvocation(splicing_buffer_.front().start_offset());
     }
 
-    if (IsMacroInvocation(token.kind)) {
+    if (token.kind == Token::MACRO_INVOCATION) {
+      GOOGLESQL_RETURN_IF_ERROR(TryCombineModuleMacroInvocation());
+    }
+    last_was_macro_invocation = IsMacroInvocation(token.kind);
+    if (last_was_macro_invocation) {
       GOOGLESQL_RETURN_IF_ERROR(LoadArgsIfAny());
-      last_was_macro_invocation = true;
-    } else {
-      last_was_macro_invocation = false;
     }
   }
 
@@ -522,6 +537,11 @@ absl::Status MacroExpander::LoadUntilParenthesesBalance() {
         break;
     }
     splicing_buffer_.push(token);
+    if (token.kind == Token::MACRO_INVOCATION) {
+      // Needed here for unexpanded argument checks (`$$STRING($m.pub())`) and
+      // lenient fallback when the outer macro is unresolved.
+      GOOGLESQL_RETURN_IF_ERROR(TryCombineModuleMacroInvocation());
+    }
   }
 
   return absl::OkStatus();
@@ -583,32 +603,26 @@ absl::StatusOr<TokenWithLocation> MacroExpander::ExpandAndMaybeSpliceMacroItem(
         ExpandMacroArgumentReference(unexpanded_macro_token, expanded_tokens));
   } else {
     GOOGLESQL_RET_CHECK(IsMacroInvocation(unexpanded_macro_token.kind));
-    GOOGLESQL_ASSIGN_OR_RETURN(absl::string_view macro_name,
+    GOOGLESQL_ASSIGN_OR_RETURN(const absl::string_view macro_name,
                      GetMacroName(unexpanded_macro_token));
-    GOOGLESQL_ASSIGN_OR_RETURN(StackFrame * invocation_stack_frame,
-                     MakeInvocationStackFrame(unexpanded_macro_token));
-    std::vector<TokenWithLocation> unexpanded_args;
-    std::vector<std::vector<TokenWithLocation>> expanded_args;
-    const Macro* macro = nullptr;
 
-    // The following check exists to prevent arguments from being parsed
-    // and expanded if the invoked macro does not exist. This applies only to
-    // user macro invocations in LENIENT mode.
+    std::optional<ResolvedMacro> resolved_macro;
     if (unexpanded_macro_token.kind == Token::MACRO_INVOCATION) {
-      if (catalog_ != nullptr) {
-        GOOGLESQL_RETURN_IF_ERROR(catalog_->GetMacro(std::string(macro_name), &macro));
-      }
-      if (macro == nullptr) {
-        GOOGLESQL_RETURN_IF_ERROR(RaiseErrorOrAddWarning(MakeSqlErrorAt(
-            unexpanded_macro_token.location.start(),
-            absl::StrFormat("Macro '%s' not found.", macro_name))));
-        // In lenient mode, just return this token as is, and let the argument
-        // list expand as if it were just normal text.
+      const bool has_parens = !splicing_buffer_.empty() &&
+                              splicing_buffer_.front().kind == Token::LPAREN;
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          resolved_macro,
+          ResolveMacroInfo(macro_name, unexpanded_macro_token, has_parens));
+      if (!resolved_macro.has_value()) {
         return AdvancePendingToken(std::move(pending_token),
                                    std::move(unexpanded_macro_token));
       }
     }
 
+    GOOGLESQL_ASSIGN_OR_RETURN(StackFrame * invocation_stack_frame,
+                     MakeInvocationStackFrame(unexpanded_macro_token));
+    std::vector<TokenWithLocation> unexpanded_args;
+    std::vector<std::vector<TokenWithLocation>> expanded_args;
     GOOGLESQL_RETURN_IF_ERROR(ParseAndExpandArgs(unexpanded_macro_token, unexpanded_args,
                                        expanded_args, *invocation_stack_frame));
 
@@ -617,10 +631,11 @@ absl::StatusOr<TokenWithLocation> MacroExpander::ExpandAndMaybeSpliceMacroItem(
           macro_name, *invocation_stack_frame, unexpanded_args, expanded_args,
           expanded_tokens));
     } else {
-      GOOGLESQL_RET_CHECK_NE(macro, nullptr);
-      GOOGLESQL_RETURN_IF_ERROR(ExpandUserMacroInvocation(*macro, *invocation_stack_frame,
-                                                unexpanded_args, expanded_args,
-                                                expanded_tokens));
+      GOOGLESQL_RET_CHECK_NE(resolved_macro->macro, nullptr);
+      GOOGLESQL_RETURN_IF_ERROR(ExpandUserMacroInvocation(
+          *resolved_macro->macro, resolved_macro->catalog_for_expansion,
+          *invocation_stack_frame, unexpanded_args, expanded_args,
+          expanded_tokens));
     }
   }
 
@@ -785,13 +800,21 @@ absl::Status MacroExpander::ParseAndExpandArgs(
   int out_invocation_end_offset =
       unexpanded_macro_invocation_token.location.end().GetByteOffset();
 
-  // The first argument is the macro name
-  GOOGLESQL_ASSIGN_OR_RETURN(absl::string_view macro_name,
+  // The first argument is the macro name.
+  GOOGLESQL_ASSIGN_OR_RETURN(const absl::string_view macro_name,
                    GetMacroName(unexpanded_macro_invocation_token));
+  // `TryCombineModuleMacroInvocation` produces at most one '.' in `macro_name`.
+  const size_t dot_pos = macro_name.find('.');
+  if (dot_pos != absl::string_view::npos) {
+    GOOGLESQL_RET_CHECK_EQ(macro_name.find('.', dot_pos + 1), absl::string_view::npos);
+  }
+  const absl::string_view unqualified_macro_name =
+      dot_pos == absl::string_view::npos ? macro_name
+                                         : macro_name.substr(dot_pos + 1);
   expanded_args.push_back(std::vector<TokenWithLocation>{
       {.kind = Token::IDENTIFIER,
        .location = unexpanded_macro_invocation_token.location,
-       .text = macro_name,
+       .text = unqualified_macro_name,
        .preceding_whitespaces = ""},
       {.kind = Token::EOI,
        .location = unexpanded_macro_invocation_token.location,
@@ -1294,7 +1317,8 @@ absl::Status MacroExpander::ValidateStringBuiltinInvocation(
 // REQUIRES: The macro definition must have already been loaded from the
 //           macro catalog.
 absl::Status MacroExpander::ExpandUserMacroInvocation(
-    const Macro& macro, StackFrame& macro_invocation_stack_frame,
+    const Macro& macro, Catalog* macro_catalog_for_expansion,
+    StackFrame& macro_invocation_stack_frame,
     absl::Span<const TokenWithLocation> unexpanded_args,
     const std::vector<std::vector<TokenWithLocation>>& expanded_args,
     std::vector<TokenWithLocation>& expanded_tokens) {
@@ -1327,18 +1351,22 @@ absl::Status MacroExpander::ExpandUserMacroInvocation(
 
   int max_arg_ref_in_definition;
   // Before expanding, mark the macro as visited and check for cycles.
-  if (!expansion_state_.MarkAsVisited(macro_invocation_stack_frame.name)) {
+  const std::string visited_macro_name(macro.Name());
+  if (!expansion_state_.MarkAsVisited(macro_catalog_for_expansion,
+                                      visited_macro_name)) {
     return MakeSqlErrorAt(macro_invocation_stack_frame.location.start(),
                           "Cycle detected in macro expansion");
   }
   GOOGLESQL_RETURN_IF_ERROR(ExpandMacrosInternal(
-      std::move(child_token_provider), catalog_, stack_frame_factory_,
-      expansion_state_, std::move(expanded_args), child_macro_expander_options,
-      &macro_invocation_stack_frame, location_map_, expanded_tokens,
-      warning_collector_, &max_arg_ref_in_definition,
+      std::move(child_token_provider), macro_catalog_for_expansion,
+      stack_frame_factory_, expansion_state_, std::move(expanded_args),
+      child_macro_expander_options, &macro_invocation_stack_frame,
+      location_map_, expanded_tokens, warning_collector_,
+      &max_arg_ref_in_definition,
       /*drop_comments=*/true));
   // Track that we are no longer in a cycle including this macro.
-  expansion_state_.UnmarkAsVisited(macro_invocation_stack_frame.name);
+  expansion_state_.UnmarkAsVisited(macro_catalog_for_expansion,
+                                   visited_macro_name);
   if (!unexpanded_args.empty() &&
       num_explicit_args > max_arg_ref_in_definition) {
     GOOGLESQL_RETURN_IF_ERROR(RaiseErrorOrAddWarning(MakeSqlErrorAt(
@@ -1442,6 +1470,9 @@ absl::StatusOr<TokenWithLocation> MacroExpander::ExpandLiteral(
                            "Builtin macros are not expanded inside literals")));
       }
 
+      // TODO: b/450496548 -  Implement support for resolving and expanding
+      // module macros (e.g., "$module.macro()") inside string literals for
+      // lenient modes.
       do {
         end_index++;
       } while (end_index < literal_contents.size() &&
@@ -1652,6 +1683,277 @@ absl::Status MacroExpander::ExpandMacrosInternal(
     *out_max_arg_ref_index = expander->max_arg_ref_index_;
   }
   return absl::OkStatus();
+}
+
+absl::StatusOr<bool> MacroExpander::HasImportedModuleCatalog(
+    absl::string_view module_name) const {
+  GOOGLESQL_ASSIGN_OR_RETURN(internal::ModuleCatalogInterface * imported_module_catalog,
+                   GetImportedModuleCatalog(module_name));
+  return imported_module_catalog != nullptr;
+}
+
+absl::StatusOr<internal::ModuleCatalogInterface*>
+MacroExpander::FindImportedModuleCatalog(Catalog* /*absl_nullable*/ catalog,
+                                         const std::string& module_name) {
+  RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
+  if (catalog == nullptr) {
+    return nullptr;
+  }
+  if (catalog->Is<MultiCatalog>()) {
+    for (Catalog* sub_catalog : catalog->GetAs<MultiCatalog>()->catalogs()) {
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          internal::ModuleCatalogInterface * imported_module_catalog,
+          FindImportedModuleCatalog(sub_catalog, module_name));
+      if (imported_module_catalog != nullptr) {
+        return imported_module_catalog;
+      }
+    }
+    return nullptr;
+  }
+  Catalog* imported_module_catalog = nullptr;
+  GOOGLESQL_RETURN_IF_ERROR(catalog->GetCatalog(module_name, &imported_module_catalog));
+  if (imported_module_catalog != nullptr &&
+      imported_module_catalog->Is<internal::ModuleCatalogInterface>()) {
+    return imported_module_catalog->GetAs<internal::ModuleCatalogInterface>();
+  }
+  return nullptr;
+}
+
+absl::StatusOr<const Macro*> MacroExpander::FindLocalMacro(
+    absl::string_view macro_name) const {
+  if (catalog_ == nullptr) {
+    return nullptr;
+  }
+  const Macro* macro = nullptr;
+  GOOGLESQL_RETURN_IF_ERROR(catalog_->GetMacro(std::string(macro_name), &macro));
+  return macro;
+}
+
+absl::StatusOr<MacroExpander::ModuleMacroLookup>
+MacroExpander::LookupModuleMacro(absl::string_view module_alias,
+                                 absl::string_view macro_name) const {
+  GOOGLESQL_ASSIGN_OR_RETURN(internal::ModuleCatalogInterface * module_catalog,
+                   GetImportedModuleCatalog(module_alias));
+  if (module_catalog == nullptr) {
+    return ModuleMacroLookup{.result =
+                                 ModuleMacroLookupResult::kModuleNotFound};
+  }
+
+  Catalog* internal_catalog =
+      module_catalog->GetInternalMacroResolutionCatalog();
+  const std::string macro_name_str(macro_name);
+
+  const Macro* public_macro = nullptr;
+  GOOGLESQL_RETURN_IF_ERROR(module_catalog->GetMacro(macro_name_str, &public_macro));
+  if (public_macro != nullptr) {
+    GOOGLESQL_RET_CHECK(internal_catalog != nullptr);
+    return ModuleMacroLookup{.result = ModuleMacroLookupResult::kFoundPublic,
+                             .macro = public_macro,
+                             .expansion_catalog = internal_catalog};
+  }
+
+  if (internal_catalog != nullptr) {
+    const Macro* internal_macro = nullptr;
+    GOOGLESQL_RETURN_IF_ERROR(
+        internal_catalog->GetMacro(macro_name_str, &internal_macro));
+    if (internal_macro != nullptr) {
+      return ModuleMacroLookup{.result = ModuleMacroLookupResult::kFoundPrivate,
+                               .macro = internal_macro,
+                               .expansion_catalog = nullptr};
+    }
+  }
+
+  return ModuleMacroLookup{.result =
+                               ModuleMacroLookupResult::kMacroNotFoundInModule};
+}
+
+absl::Status MacroExpander::ValidateStrictModuleMacroInvocation(
+    const TokenWithLocation& unexpanded_macro_token,
+    const absl::string_view module_alias,
+    const absl::string_view module_member_name, const bool module_exists,
+    const bool local_macro_exists, const bool has_parens) const {
+  const ParseLocationPoint error_location =
+      unexpanded_macro_token.location.start();
+  if (!module_exists) {
+    if (local_macro_exists) {
+      return MakeSqlErrorAt(
+          error_location,
+          absl::StrFormat("Module '%s' is not imported. A local macro '%s' is "
+                          "available. Use $%s().%s to invoke the local macro.",
+                          module_alias, module_alias, module_alias,
+                          module_member_name));
+    }
+    if (!has_parens) {
+      return MakeSqlErrorAt(
+          error_location,
+          absl::StrFormat(
+              "Module or local macro '%s' not found. Ensure the module "
+              "is imported or the macro is defined locally.",
+              module_alias));
+    }
+    return MakeSqlErrorAt(
+        error_location,
+        absl::StrFormat("Module '%s' is not imported", module_alias));
+  }
+
+  if (!has_parens) {
+    if (local_macro_exists) {
+      return MakeSqlErrorAt(
+          error_location,
+          absl::StrFormat(
+              "Ambiguous invocation without parentheses. '%s' is both an "
+              "imported module and a local macro. Use $%s.%s() for the "
+              "module macro, or $%s().%s for the local macro.",
+              module_alias, module_alias, module_member_name, module_alias,
+              module_member_name));
+    }
+    return MakeSqlErrorAt(
+        error_location,
+        absl::StrFormat("Invocation of module macro %s requires an "
+                        "argument list in STRICT mode. Use %s().",
+                        unexpanded_macro_token.text,
+                        unexpanded_macro_token.text));
+  }
+
+  return absl::OkStatus();
+}
+
+absl::Status MacroExpander::TryCombineModuleMacroInvocation() {
+  GOOGLESQL_RET_CHECK(!splicing_buffer_.empty());
+  if (inside_macro_definition_) {
+    return absl::OkStatus();
+  }
+  const TokenWithLocation token = splicing_buffer_.back();
+  GOOGLESQL_RET_CHECK_EQ(token.kind, Token::MACRO_INVOCATION);
+
+  absl::StatusOr<TokenWithLocation> peek_dot = token_provider_->PeekNextToken();
+  absl::StatusOr<TokenWithLocation> peek_id = token_provider_->PeekLookahead2();
+  if (!peek_dot.ok() || !peek_id.ok() || peek_dot->kind != Token::DOT ||
+      !TokenCanBeKeywordOrUnquotedIdentifier(*peek_id) ||
+      peek_dot->start_offset() != token.end_offset() ||
+      peek_id->start_offset() != peek_dot->end_offset()) {
+    return absl::OkStatus();
+  }
+
+  bool should_combine = true;
+  if (!macro_expander_options_.is_strict) {
+    const absl::string_view macro_name_or_alias = token.text.substr(1);
+    GOOGLESQL_ASSIGN_OR_RETURN(const Macro* local_macro,
+                     FindLocalMacro(macro_name_or_alias));
+    const bool is_local_macro = local_macro != nullptr;
+
+    bool has_parentheses = false;
+    bool public_macro_available = false;
+    if (is_local_macro) {
+      absl::StatusOr<TokenWithLocation> peek_lparen =
+          token_provider_->PeekLookahead3();
+      has_parentheses = peek_lparen.ok() &&
+                        peek_lparen->kind == Token::LPAREN &&
+                        peek_lparen->start_offset() == peek_id->end_offset();
+      if (has_parentheses) {
+        GOOGLESQL_ASSIGN_OR_RETURN(ModuleMacroLookup lookup,
+                         LookupModuleMacro(macro_name_or_alias, peek_id->text));
+        public_macro_available =
+            (lookup.result == ModuleMacroLookupResult::kFoundPublic);
+      }
+    }
+    should_combine = ShouldCombineModuleMacro(has_parentheses, is_local_macro,
+                                              public_macro_available);
+  }
+
+  if (should_combine) {
+    GOOGLESQL_RETURN_IF_ERROR(ConsumeInputToken().status());
+    GOOGLESQL_ASSIGN_OR_RETURN(TokenWithLocation id_token, ConsumeInputToken());
+
+    splicing_buffer_.back().text =
+        AllocateString(absl::StrCat(token.text, ".", id_token.text),
+                       stack_frame_factory_->arena());
+    splicing_buffer_.back().location.set_end(id_token.location.end());
+  }
+  return absl::OkStatus();
+}
+
+absl::StatusOr<std::optional<MacroExpander::ResolvedMacro>>
+MacroExpander::ResolveMacroInfo(absl::string_view macro_name,
+                                const TokenWithLocation& unexpanded_macro_token,
+                                const bool has_parens) {
+  const absl::string_view::size_type dot_pos = macro_name.find('.');
+
+  if (dot_pos == absl::string_view::npos) {
+    GOOGLESQL_ASSIGN_OR_RETURN(const Macro* macro, FindLocalMacro(macro_name));
+    if (macro == nullptr) {
+      GOOGLESQL_RETURN_IF_ERROR(RaiseErrorOrAddWarning(MakeSqlErrorAt(
+          unexpanded_macro_token.location.start(),
+          absl::StrFormat("Macro '%s' not found.", macro_name))));
+      return std::nullopt;
+    }
+    GOOGLESQL_ASSIGN_OR_RETURN(const bool has_imported_module,
+                     HasImportedModuleCatalog(macro_name));
+    if (has_imported_module) {
+      GOOGLESQL_RETURN_IF_ERROR(warning_collector_.AddWarning(MakeSqlErrorAt(
+          unexpanded_macro_token.location.start(),
+          absl::StrFormat(
+              "Name conflict between imported module '%s' and local macro; "
+              "consider renaming either the local macro or the imported module",
+              macro_name))));
+    }
+    return ResolvedMacro{.macro = macro, .catalog_for_expansion = catalog_};
+  }
+
+  GOOGLESQL_RET_CHECK_EQ(macro_name.find('.', dot_pos + 1), absl::string_view::npos);
+  const absl::string_view module_alias = macro_name.substr(0, dot_pos);
+  const absl::string_view module_member_name = macro_name.substr(dot_pos + 1);
+
+  GOOGLESQL_ASSIGN_OR_RETURN(const Macro* local_macro, FindLocalMacro(module_alias));
+  const bool local_macro_exists = (local_macro != nullptr);
+
+  GOOGLESQL_ASSIGN_OR_RETURN(const ModuleMacroLookup lookup,
+                   LookupModuleMacro(module_alias, module_member_name));
+  const bool module_exists =
+      (lookup.result != ModuleMacroLookupResult::kModuleNotFound);
+
+  if (macro_expander_options_.is_strict) {
+    GOOGLESQL_RETURN_IF_ERROR(ValidateStrictModuleMacroInvocation(
+        unexpanded_macro_token, module_alias, module_member_name, module_exists,
+        local_macro_exists, has_parens));
+  } else if (!module_exists && !local_macro_exists) {
+    GOOGLESQL_RETURN_IF_ERROR(RaiseErrorOrAddWarning(
+        MakeSqlErrorAt(unexpanded_macro_token.location.start(),
+                       absl::StrFormat("Macro '%s' not found.", macro_name))));
+    return std::nullopt;
+  }
+
+  if (local_macro_exists && module_exists) {
+    GOOGLESQL_RETURN_IF_ERROR(warning_collector_.AddWarning(MakeSqlErrorAt(
+        unexpanded_macro_token.location.start(),
+        absl::StrFormat(
+            "Name conflict between imported module '%s' and local macro; "
+            "consider renaming either the local macro or the imported module",
+            module_alias))));
+  }
+
+  switch (lookup.result) {
+    case ModuleMacroLookupResult::kFoundPublic:
+      expansion_state_.MarkHasModuleMacroExpanded();
+      return ResolvedMacro{.macro = lookup.macro,
+                           .catalog_for_expansion = lookup.expansion_catalog};
+
+    case ModuleMacroLookupResult::kFoundPrivate:
+      return MakeSqlErrorAt(
+          unexpanded_macro_token.location.start(),
+          absl::StrFormat("Macro '%s' is marked PRIVATE in module '%s' and "
+                          "cannot be accessed externally",
+                          module_member_name, module_alias));
+
+    case ModuleMacroLookupResult::kMacroNotFoundInModule:
+      return MakeSqlErrorAt(
+          unexpanded_macro_token.location.start(),
+          absl::StrFormat("Macro '%s' not found in module '%s'",
+                          module_member_name, module_alias));
+
+    case ModuleMacroLookupResult::kModuleNotFound:
+      GOOGLESQL_RET_CHECK_FAIL();
+  }
 }
 
 absl::StatusOr<StackFrame*> MacroExpander::MakeInvocationStackFrame(

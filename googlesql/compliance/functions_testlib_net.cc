@@ -487,6 +487,19 @@ std::vector<FunctionTestCall> GetFunctionTestsNet() {
       // The output should be the original form, not the encoded result.
       {"http://例子.卷筒纸.xn--fiqs8s", "例子.卷筒纸.xn--fiqs8s",
        "卷筒纸.xn--fiqs8s", "xn--fiqs8s"},
+      // IDNA Unicode dot equivalents (U+3002, U+FF0E, U+FF61) must be treated
+      // as label separators when slicing the original host.
+      {"http://foo.com。example.com", "foo.com。example.com", "example.com",
+       "com"},
+      {"http://sub.foo。co.uk", "sub.foo。co.uk", "foo。co.uk", "co.uk"},
+      {"http://foo.com．example.com", "foo.com．example.com", "example.com",
+       "com"},
+      {"http://foo.com｡example.com", "foo.com｡example.com", "example.com",
+       "com"},
+      {"http://sub.example.com。", "sub.example.com。", "example.com。",
+       "com。"},
+      {"http://例子。卷筒纸。中国", "例子。卷筒纸。中国", "卷筒纸。中国",
+       "中国"},
       {"mailto://somebody@email.com", "email.com", "email.com", "com"},
       {"javascript://alert('hi')", "alert('hi')", NullString(), NullString()},
 

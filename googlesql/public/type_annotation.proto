@@ -19,7 +19,7 @@ syntax = "proto2";
 
 package googlesql.storage;
 
-import "googlesql/public/proto/type_annotation.proto";
+import public "googlesql/public/proto/type_annotation.proto";
 
 option java_package = "com.google.googlesql";
 

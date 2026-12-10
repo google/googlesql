@@ -121,8 +121,8 @@ class GraphDmlResolver {
   //      have writable backing columns.
   //    - Setting multiple distinct dynamic labels requires every candidate
   //      element table to support multiple dynamic labels.
-  //    - Updated properties must not be backed by any of the element key or
-  //      edge endpoint key columns.
+  //    - Updated properties and dynamic labels must not be backed by any of the
+  //      element key or edge endpoint key columns.
   //    - Within a SET, a static property must not share a backing column with
   //      another updated static property or an updated dynamic label/property.
   // See (broken link):dml-update for more details.
@@ -160,6 +160,8 @@ class GraphDmlResolver {
   //    - Each table must be updatable.
   //    - Removed dynamic properties and labels require writable backing
   //      columns.
+  //    - Removed dynamic labels must not be backed by any of the element key or
+  //      edge endpoint key columns.
   // See (broken link):dml-update for more details.
   absl::StatusOr<ResolvedGraphWithNameList<const ResolvedScan>>
   ResolveGqlRemove(const ASTGqlRemove& ast_remove, const NameScope* input_scope,

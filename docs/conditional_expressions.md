@@ -92,8 +92,9 @@ semantics of their inputs:
   <td><a href="#nullif"><code>NULLIF</code></a>
 </td>
   <td>
-    Produces <code>NULL</code> if the first expression that matches another
-    evaluates to <code>TRUE</code>, otherwise returns the first expression.
+    Produces <code>NULL</code> if the first expression matches another
+    expression or satisfies a lambda predicate. Otherwise, returns the first
+    expression.
   </td>
 </tr>
 
@@ -469,6 +470,14 @@ SELECT IFNULL(10, 1 / 0) as result
 ### `NULLIF` 
 <a id="nullif"></a>
 
+*   [Signature 1][nullif-signature1]:
+    `NULLIF(expr, expr_to_match)`
+*   [Signature 2][nullif-signature2]:
+    `NULLIF(expr, lambda_expression)`
+
+#### Signature 1 
+<a id="nullif_signature1"></a>
+
 ```googlesql
 NULLIF(expr, expr_to_match)
 ```
@@ -511,7 +520,71 @@ SELECT NULLIF(10, 0) as result
  +--------*/
 ```
 
+#### Signature 2 
+<a id="nullif_signature2"></a>
+
+```googlesql
+NULLIF(expr, lambda_expression)
+
+lambda_expression: element_alias -> boolean_expression
+```
+
+**Description**
+
+Returns `NULL` if `lambda_expression` evaluates to `TRUE`. Otherwise, returns
+`expr`.
+
+*   `expr`: A typed input expression of any data type. You can't pass an untyped
+    `NULL` literal or an untyped empty array literal (`[]`) because type
+    inference for `element_alias` fails. Cast untyped literals first (for
+    example, `CAST(NULL AS INT64)`).
+*   `lambda_expression`: The [lambda expression][lambda-definition] evaluated
+    against `expr`.
+*   `element_alias`: An alias that represents `expr`.
+*   `boolean_expression`: The predicate that returns a `BOOL` value.
+
+If a typed `expr` evaluates to `NULL`, `NULLIF` doesn't evaluate
+`lambda_expression` and returns `NULL`. If `lambda_expression` evaluates to
+`NULL`, `NULLIF` returns `expr`. `NULLIF` evaluates `expr` only once.
+
+When you call `NULLIF` with the `SAFE.` prefix (`SAFE.NULLIF`), `SAFE.NULLIF`
+catches errors that occur when evaluating `lambda_expression` and returns
+`NULL`. However, errors that occur when evaluating `expr` still cause the query
+to fail.
+
+**Return Data Type**
+
+The same data type as `expr`.
+
+**Examples**
+
+```googlesql
+SELECT NULLIF(12, x -> x > 5) AS result
+
+/*--------+
+ | result |
+ +--------+
+ | NULL   |
+ +--------*/
+```
+
+```googlesql
+SELECT NULLIF(12, x -> x < 5) AS result
+
+/*--------+
+ | result |
+ +--------+
+ | 12     |
+ +--------*/
+```
+
 [cond-exp-supertype]: https://github.com/google/googlesql/blob/master/docs/conversion_rules.md#supertypes
+
+[nullif-signature1]: #nullif_signature1
+
+[nullif-signature2]: #nullif_signature2
+
+[lambda-definition]: https://github.com/google/googlesql/blob/master/docs/functions-reference.md#lambdas
 
 ### `NULLIFZERO` 
 <a id="nullifzero"></a>

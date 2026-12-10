@@ -658,9 +658,8 @@ void SimpleCatalog::AddOwnedModel(absl::string_view name, const Model* model) {
 
 void SimpleCatalog::AddOwnedCatalog(absl::string_view name,
                                     std::unique_ptr<Catalog> catalog) {
-  AddCatalog(name, catalog.get());
-  absl::MutexLock l(&mutex_);
-  owned_catalogs_.push_back(std::move(catalog));
+  absl::MutexLock l(mutex_);
+  AddOwnedCatalogLocked(name, std::move(catalog));
 }
 
 void SimpleCatalog::AddOwnedCatalog(absl::string_view name, Catalog* catalog) {

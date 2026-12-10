@@ -1101,5 +1101,205 @@ TEST_F(AddMeasureColumnsToTableTest,
   EXPECT_EQ(captured_struct_type->field(1).name, "ValCol");
 }
 
+void ExpectMeasuresEqual(const Value& actual, const Value& expected) {
+  ASSERT_TRUE(actual.type()->Equals(expected.type()));
+  ASSERT_TRUE(actual.type()->IsMeasureType());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<int> actual_grain_locking_indices,
+                       InternalValue::GetMeasureGrainLockingIndices(actual));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<int> expected_grain_locking_indices,
+                       InternalValue::GetMeasureGrainLockingIndices(expected));
+  EXPECT_EQ(actual_grain_locking_indices, expected_grain_locking_indices);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value actual_struct,
+                       InternalValue::GetMeasureAsStructValue(actual));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value expected_struct,
+                       InternalValue::GetMeasureAsStructValue(expected));
+  ASSERT_TRUE(actual_struct.type()->Equals(expected_struct.type()));
+  ASSERT_EQ(actual_struct.num_fields(), expected_struct.num_fields());
+  for (int k = 0; k < actual_struct.num_fields(); ++k) {
+    if (actual_struct.field(k).type()->IsMeasureType()) {
+      ExpectMeasuresEqual(actual_struct.field(k), expected_struct.field(k));
+    } else {
+      EXPECT_EQ(actual_struct.field(k), expected_struct.field(k));
+    }
+  }
+}
+
+// Tests that the row-vector overload keeps the input values and appends one
+// measure value per measure column, equal to what the ARRAY overload produces.
+TEST_F(AddMeasureColumnsToTableTest, UpdateTableRowsWithMeasureValuesRows) {
+  GOOGLESQL_ASSERT_OK(base_table_->SetRowIdentityColumns({0}));
+  std::vector<MeasureColumnDef> measures = {
+      {.name = "m1", .expression = "SUM(y)"},
+      {.name = "m2", .expression = "AGG(m1) + 1"},
+  };
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::vector<std::unique_ptr<const AnalyzerOutput>> analyzer_outputs,
+      AddMeasureColumnsToTable(*base_table_, measures, type_factory_,
+                               *catalog_->catalog(), options_));
+
+  const std::vector<std::vector<Value>> rows = {
+      {Value::Int64(1), Value::Int64(10)}, {Value::Int64(2), Value::Int64(20)}};
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::vector<std::vector<Value>> updated_rows,
+      UpdateTableRowsWithMeasureValues(rows, base_table_.get(), measures,
+                                       /*table_level_row_identity_columns=*/{0},
+                                       &type_factory_, options_.language()));
+
+  const StructType* row_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory_.MakeStructType(
+      {{"x", type_factory_.get_int64()}, {"y", type_factory_.get_int64()}},
+      &row_type));
+  const ArrayType* array_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory_.MakeArrayType(row_type, &array_type));
+  std::vector<Value> row_values;
+  for (const std::vector<Value>& row : rows) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value row_value, Value::MakeStruct(row_type, row));
+    row_values.push_back(std::move(row_value));
+  }
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value array_value,
+                       Value::MakeArray(array_type, row_values));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value expected,
+      UpdateTableRowsWithMeasureValues(array_value, base_table_.get(), measures,
+                                       /*table_level_row_identity_columns=*/{0},
+                                       &type_factory_, options_.language()));
+
+  ASSERT_EQ(updated_rows.size(), expected.num_elements());
+  for (int i = 0; i < updated_rows.size(); ++i) {
+    ASSERT_EQ(updated_rows[i].size(), 4);
+    EXPECT_EQ(updated_rows[i][0], rows[i][0]);
+    EXPECT_EQ(updated_rows[i][1], rows[i][1]);
+    for (int j = 2; j < 4; ++j) {
+      ExpectMeasuresEqual(updated_rows[i][j], expected.element(i).field(j));
+      GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+          std::vector<int> grain_locking_indices,
+          InternalValue::GetMeasureGrainLockingIndices(updated_rows[i][j]));
+      EXPECT_EQ(grain_locking_indices, std::vector<int>{0});
+    }
+    // Verify `m1` captures `(x, y)` and `m2` captures `(x, m1)`.
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        Value m1_captured,
+        InternalValue::GetMeasureAsStructValue(updated_rows[i][2]));
+    ASSERT_EQ(m1_captured.num_fields(), 2);
+    EXPECT_EQ(m1_captured.field(0), rows[i][0]);
+    EXPECT_EQ(m1_captured.field(1), rows[i][1]);
+
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        Value m2_captured,
+        InternalValue::GetMeasureAsStructValue(updated_rows[i][3]));
+    ASSERT_EQ(m2_captured.num_fields(), 2);
+    EXPECT_EQ(m2_captured.field(0), rows[i][0]);
+    ExpectMeasuresEqual(m2_captured.field(1), updated_rows[i][2]);
+  }
+}
+
+// Tests that both overloads handle empty row sets and that the ARRAY<STRUCT>
+// overload preserves the input struct's field names while appending measures.
+TEST_F(AddMeasureColumnsToTableTest, UpdateTableRowsWithMeasureValuesEmpty) {
+  GOOGLESQL_ASSERT_OK(base_table_->SetRowIdentityColumns({0}));
+  std::vector<MeasureColumnDef> measures = {
+      {.name = "m1", .expression = "SUM(y)"},
+  };
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::vector<std::unique_ptr<const AnalyzerOutput>> analyzer_outputs,
+      AddMeasureColumnsToTable(*base_table_, measures, type_factory_,
+                               *catalog_->catalog(), options_));
+
+  const std::vector<std::vector<Value>> empty_rows;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::vector<std::vector<Value>> updated_rows,
+      UpdateTableRowsWithMeasureValues(empty_rows, base_table_.get(), measures,
+                                       /*table_level_row_identity_columns=*/{0},
+                                       &type_factory_, options_.language()));
+  EXPECT_TRUE(updated_rows.empty());
+
+  const StructType* custom_row_type = nullptr;
+  GOOGLESQL_ASSERT_OK(
+      type_factory_.MakeStructType({{"custom_x", type_factory_.get_int64()},
+                                    {"custom_y", type_factory_.get_int64()}},
+                                   &custom_row_type));
+  const ArrayType* empty_array_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory_.MakeArrayType(custom_row_type, &empty_array_type));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value updated_array,
+      UpdateTableRowsWithMeasureValues(Value::EmptyArray(empty_array_type),
+                                       base_table_.get(), measures,
+                                       /*table_level_row_identity_columns=*/{0},
+                                       &type_factory_, options_.language()));
+  EXPECT_EQ(updated_array.num_elements(), 0);
+  const StructType* updated_row_type =
+      updated_array.type()->AsArray()->element_type()->AsStruct();
+  ASSERT_EQ(updated_row_type->num_fields(), 3);
+  EXPECT_EQ(updated_row_type->field(0).name, "custom_x");
+  EXPECT_EQ(updated_row_type->field(1).name, "custom_y");
+  EXPECT_EQ(updated_row_type->field(2).name, "m1");
+  EXPECT_TRUE(updated_row_type->field(2).type->IsMeasureType());
+}
+
+// Tests that the row-vector overload rejects rows with mismatched arity,
+// invalid or wrong-typed column values, and invalid row identity column
+// indices.
+TEST_F(AddMeasureColumnsToTableTest,
+       UpdateTableRowsWithMeasureValuesRowsValidationErrors) {
+  GOOGLESQL_ASSERT_OK(base_table_->SetRowIdentityColumns({0}));
+  std::vector<MeasureColumnDef> measures = {
+      {.name = "m1", .expression = "SUM(y)"},
+  };
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::vector<std::unique_ptr<const AnalyzerOutput>> analyzer_outputs,
+      AddMeasureColumnsToTable(*base_table_, measures, type_factory_,
+                               *catalog_->catalog(), options_));
+
+  // Row with too few columns.
+  EXPECT_THAT(
+      UpdateTableRowsWithMeasureValues(
+          std::vector<std::vector<Value>>{{Value::Int64(1)}}, base_table_.get(),
+          measures, /*table_level_row_identity_columns=*/{0}, &type_factory_,
+          options_.language()),
+      StatusIs(absl::StatusCode::kInternal));
+
+  // Row with too many columns.
+  EXPECT_THAT(UpdateTableRowsWithMeasureValues(
+                  std::vector<std::vector<Value>>{
+                      {Value::Int64(1), Value::Int64(10), Value::Int64(100)}},
+                  base_table_.get(), measures,
+                  /*table_level_row_identity_columns=*/{0}, &type_factory_,
+                  options_.language()),
+              StatusIs(absl::StatusCode::kInternal));
+
+  // Row with wrong column value type.
+  EXPECT_THAT(
+      UpdateTableRowsWithMeasureValues(
+          std::vector<std::vector<Value>>{
+              {Value::Int64(1), Value::String("not_an_int")}},
+          base_table_.get(), measures, /*table_level_row_identity_columns=*/{0},
+          &type_factory_, options_.language()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("type mismatch")));
+
+  // Row with an invalid (default-constructed) Value.
+  EXPECT_THAT(
+      UpdateTableRowsWithMeasureValues(
+          std::vector<std::vector<Value>>{{Value::Int64(1), Value()}},
+          base_table_.get(), measures, /*table_level_row_identity_columns=*/{0},
+          &type_factory_, options_.language()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("value must be valid")));
+
+  // Row identity column pointing to a measure column or negative index.
+  const std::vector<std::vector<Value>> valid_rows = {
+      {Value::Int64(1), Value::Int64(10)}};
+  EXPECT_THAT(
+      UpdateTableRowsWithMeasureValues(valid_rows, base_table_.get(), measures,
+                                       /*table_level_row_identity_columns=*/{2},
+                                       &type_factory_, options_.language()),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("must be a non-measure column")));
+  EXPECT_THAT(UpdateTableRowsWithMeasureValues(
+                  valid_rows, base_table_.get(), measures,
+                  /*table_level_row_identity_columns=*/{-1}, &type_factory_,
+                  options_.language()),
+              StatusIs(absl::StatusCode::kInternal, HasSubstr("must be >= 0")));
+}
+
 }  // namespace
 }  // namespace googlesql

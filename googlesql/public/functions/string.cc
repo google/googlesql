@@ -1169,14 +1169,58 @@ bool ReplaceBytesWithSearcher(absl::string_view str,
   return GlobalStringReplace(str, oldsub, newsub, out, error);
 }
 
+namespace {
+
+template <class Container>
+bool SplitByNonEmptyDelimiter(absl::string_view str,
+                              const SubstringSearcher& delimiter,
+                              int64_t max_elements, Container* out,
+                              absl::Status* error) {
+  if (ABSL_PREDICT_FALSE(max_elements == 0)) {
+    return internal::SplitMaxElementsExceededError(max_elements, out, error);
+  }
+  internal::PrepareSplitOutput(out);
+  if (ABSL_PREDICT_FALSE(str.empty())) {
+    out->emplace_back("");
+    return true;
+  }
+  const size_t delim_size = delimiter.needle().size();
+  const uint64_t max_elems = static_cast<uint64_t>(max_elements);
+  size_t pos = 0;
+  while (true) {
+    const size_t found = delimiter.Find(str, pos);
+    if (found == absl::string_view::npos) {
+      out->emplace_back(str.substr(pos));
+      return true;
+    }
+    if (ABSL_PREDICT_FALSE(static_cast<uint64_t>(out->size()) + 1 >=
+                           max_elems)) {
+      return internal::SplitMaxElementsExceededError(max_elements, out, error);
+    }
+    out->emplace_back(str.substr(pos, found - pos));
+    pos = found + delim_size;
+  }
+}
+
 template <class Container>
 bool SplitUtf8Impl(absl::string_view str, const SubstringSearcher& delimiter,
-                   Container* out, absl::Status* error) {
+                   int64_t max_elements, Container* out, absl::Status* error) {
+  if (ABSL_PREDICT_FALSE(max_elements < 0)) {
+    return internal::SplitNegativeMaxElementsError(max_elements, out, error);
+  }
   if (delimiter.needle().empty()) {
-    out->clear();
+    if (ABSL_PREDICT_FALSE(max_elements == 0)) {
+      return internal::SplitMaxElementsExceededError(max_elements, out, error);
+    }
+    internal::PrepareSplitOutput(out);
     if (str.empty()) {
-      out->push_back("");
+      out->emplace_back("");
       return true;
+    }
+    const uint64_t max_elems = static_cast<uint64_t>(max_elements);
+    const uint64_t min_chars = (str.size() - 1) / 4 + 1;
+    if (ABSL_PREDICT_FALSE(min_chars > max_elems)) {
+      return internal::SplitMaxElementsExceededError(max_elements, out, error);
     }
     size_t offset = 0;
     const size_t length = str.length();
@@ -1185,94 +1229,171 @@ bool SplitUtf8Impl(absl::string_view str, const SubstringSearcher& delimiter,
       const size_t prev = offset;
       UChar32 character;
       U8_NEXT(str.data(), offset, length, character);
-      if (character < 0) {
+      if (ABSL_PREDICT_FALSE(character < 0)) {
+        internal::PrepareSplitOutput(out);
         return internal::UpdateError(error, kBadUtf8);
-      } else {
-        out->emplace_back(str.substr(prev, offset - prev));
       }
+      if (ABSL_PREDICT_FALSE(static_cast<uint64_t>(out->size()) >= max_elems)) {
+        return internal::SplitMaxElementsExceededError(max_elements, out,
+                                                       error);
+      }
+      out->emplace_back(str.substr(prev, offset - prev));
     }
 
     return true;
   }
 
   if (!IsWellFormedUTF8(delimiter.needle())) {
+    internal::PrepareSplitOutput(out);
     return internal::UpdateError(
         error, "Delimiter in SPLIT function is not a valid UTF-8 string");
   }
-  // If str is valid UTF8 string, then regular absl::StrSplit is guaranteed to
-  // produce correct results, since no valid UTF8 sequence is ever a prefix of
-  // another valid UTF8 sequence (one of fundamental UTF8 design points).
-  // Special case empty StringView, because absl::StrSplit behaves differently
-  // on StringView() vs. StringView("", 0)
-  if (ABSL_PREDICT_FALSE(str.empty())) {
-    str = absl::string_view("", 0);
-  }
-  *out = absl::StrSplit(str, ByStringLinear(delimiter));
-  return true;
+  // If str is valid UTF-8, searching byte-wise for a valid UTF-8 delimiter
+  // produces valid UTF-8 pieces, since no valid UTF-8 sequence is ever a prefix
+  // of another valid UTF-8 sequence (one of fundamental UTF-8 design points).
+  return SplitByNonEmptyDelimiter(str, delimiter, max_elements, out, error);
 }
+
+template <class Container>
+bool SplitBytesImpl(absl::string_view str, const SubstringSearcher& delimiter,
+                    int64_t max_elements, Container* out, absl::Status* error) {
+  if (ABSL_PREDICT_FALSE(max_elements < 0)) {
+    return internal::SplitNegativeMaxElementsError(max_elements, out, error);
+  }
+  if (ABSL_PREDICT_FALSE(max_elements == 0)) {
+    return internal::SplitMaxElementsExceededError(max_elements, out, error);
+  }
+  if (delimiter.needle().empty()) {
+    internal::PrepareSplitOutput(out);
+    if (str.empty()) {
+      out->emplace_back("");
+      return true;
+    }
+    if (ABSL_PREDICT_FALSE(str.size() > static_cast<uint64_t>(max_elements))) {
+      return internal::SplitMaxElementsExceededError(max_elements, out, error);
+    }
+    out->reserve(str.size());
+    for (size_t i = 0; i < str.size(); ++i) {
+      out->emplace_back(str.substr(i, 1));
+    }
+    return true;
+  }
+  return SplitByNonEmptyDelimiter(str, delimiter, max_elements, out, error);
+}
+
+}  // namespace
 
 bool SplitUtf8(absl::string_view str, absl::string_view delimiter,
                std::vector<std::string>* out, absl::Status* error) {
-  return SplitUtf8Impl(str, SubstringSearcher(delimiter, str.size()), out,
-                       error);
+  return SplitUtf8Impl(str, SubstringSearcher(delimiter, str.size()),
+                       std::numeric_limits<int64_t>::max(), out, error);
 }
 
 bool SplitUtf8(absl::string_view str, absl::string_view delimiter,
                std::vector<absl::string_view>* out, absl::Status* error) {
-  return SplitUtf8Impl(str, SubstringSearcher(delimiter, str.size()), out,
-                       error);
+  return SplitUtf8Impl(str, SubstringSearcher(delimiter, str.size()),
+                       std::numeric_limits<int64_t>::max(), out, error);
+}
+
+bool SplitUtf8(absl::string_view str, absl::string_view delimiter,
+               int64_t max_elements, std::vector<std::string>* out,
+               absl::Status* error) {
+  return SplitUtf8Impl(str, SubstringSearcher(delimiter, str.size()),
+                       max_elements, out, error);
+}
+
+bool SplitUtf8(absl::string_view str, absl::string_view delimiter,
+               int64_t max_elements, std::vector<absl::string_view>* out,
+               absl::Status* error) {
+  return SplitUtf8Impl(str, SubstringSearcher(delimiter, str.size()),
+                       max_elements, out, error);
 }
 
 bool SplitUtf8WithSearcher(absl::string_view str,
                            const SubstringSearcher& delimiter,
                            std::vector<std::string>* out, absl::Status* error) {
-  return SplitUtf8Impl(str, delimiter, out, error);
+  return SplitUtf8Impl(str, delimiter, std::numeric_limits<int64_t>::max(), out,
+                       error);
 }
 
 bool SplitUtf8WithSearcher(absl::string_view str,
                            const SubstringSearcher& delimiter,
                            std::vector<absl::string_view>* out,
                            absl::Status* error) {
-  return SplitUtf8Impl(str, delimiter, out, error);
+  return SplitUtf8Impl(str, delimiter, std::numeric_limits<int64_t>::max(), out,
+                       error);
 }
 
-template <class Container>
-static void SplitBytesImpl(absl::string_view str,
-                           const SubstringSearcher& delimiter, Container* out) {
-  // Special case empty StringView, because absl::StrSplit behaves differently
-  // on StringView() vs. StringView("", 0)
-  if (ABSL_PREDICT_FALSE(str.empty())) {
-    str = absl::string_view("", 0);
-  }
-  *out = absl::StrSplit(str, ByStringLinear(delimiter));
+bool SplitUtf8WithSearcher(absl::string_view str,
+                           const SubstringSearcher& delimiter,
+                           int64_t max_elements, std::vector<std::string>* out,
+                           absl::Status* error) {
+  return SplitUtf8Impl(str, delimiter, max_elements, out, error);
+}
+
+bool SplitUtf8WithSearcher(absl::string_view str,
+                           const SubstringSearcher& delimiter,
+                           int64_t max_elements,
+                           std::vector<absl::string_view>* out,
+                           absl::Status* error) {
+  return SplitUtf8Impl(str, delimiter, max_elements, out, error);
 }
 
 bool SplitBytes(absl::string_view str, absl::string_view delimiter,
                 std::vector<std::string>* out, absl::Status* error) {
-  SplitBytesImpl(str, SubstringSearcher(delimiter, str.size()), out);
-  return true;
+  return SplitBytesImpl(str, SubstringSearcher(delimiter, str.size()),
+                        std::numeric_limits<int64_t>::max(), out, error);
 }
 
 bool SplitBytes(absl::string_view str, absl::string_view delimiter,
                 std::vector<absl::string_view>* out, absl::Status* error) {
-  SplitBytesImpl(str, SubstringSearcher(delimiter, str.size()), out);
-  return true;
+  return SplitBytesImpl(str, SubstringSearcher(delimiter, str.size()),
+                        std::numeric_limits<int64_t>::max(), out, error);
+}
+
+bool SplitBytes(absl::string_view str, absl::string_view delimiter,
+                int64_t max_elements, std::vector<std::string>* out,
+                absl::Status* error) {
+  return SplitBytesImpl(str, SubstringSearcher(delimiter, str.size()),
+                        max_elements, out, error);
+}
+
+bool SplitBytes(absl::string_view str, absl::string_view delimiter,
+                int64_t max_elements, std::vector<absl::string_view>* out,
+                absl::Status* error) {
+  return SplitBytesImpl(str, SubstringSearcher(delimiter, str.size()),
+                        max_elements, out, error);
 }
 
 bool SplitBytesWithSearcher(absl::string_view str,
                             const SubstringSearcher& delimiter,
                             std::vector<std::string>* out,
                             absl::Status* error) {
-  SplitBytesImpl(str, delimiter, out);
-  return true;
+  return SplitBytesImpl(str, delimiter, std::numeric_limits<int64_t>::max(),
+                        out, error);
 }
 
 bool SplitBytesWithSearcher(absl::string_view str,
                             const SubstringSearcher& delimiter,
                             std::vector<absl::string_view>* out,
                             absl::Status* error) {
-  SplitBytesImpl(str, delimiter, out);
-  return true;
+  return SplitBytesImpl(str, delimiter, std::numeric_limits<int64_t>::max(),
+                        out, error);
+}
+
+bool SplitBytesWithSearcher(absl::string_view str,
+                            const SubstringSearcher& delimiter,
+                            int64_t max_elements, std::vector<std::string>* out,
+                            absl::Status* error) {
+  return SplitBytesImpl(str, delimiter, max_elements, out, error);
+}
+
+bool SplitBytesWithSearcher(absl::string_view str,
+                            const SubstringSearcher& delimiter,
+                            int64_t max_elements,
+                            std::vector<absl::string_view>* out,
+                            absl::Status* error) {
+  return SplitBytesImpl(str, delimiter, max_elements, out, error);
 }
 
 bool SafeConvertBytes(absl::string_view str, std::string* out,

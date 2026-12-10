@@ -131,6 +131,24 @@ cc_library(
 )
 
 cc_library(
+    name = "column_lineage_analyzer",
+    srcs = ["column_lineage_analyzer.cc"],
+    hdrs = ["column_lineage_analyzer.h"],
+    deps = [
+        "//googlesql/base:ret_check",
+        "//googlesql/base:status",
+        "//googlesql/public:catalog",
+        "//googlesql/public/types:type",
+        "//googlesql/resolved_ast",
+        "//googlesql/resolved_ast:resolved_node_kind_cc_proto",
+        "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/memory",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+    ],
+)
+
+cc_library(
     name = "expr_matching_helpers",
     srcs = ["expr_matching_helpers.cc"],
     hdrs = ["expr_matching_helpers.h"],
@@ -676,6 +694,7 @@ cc_test(
         "//googlesql/public:analyzer_options",
         "//googlesql/public:analyzer_output",
         "//googlesql/public:analyzer_output_properties",
+        "//googlesql/public:builtin_function_cc_proto",
         "//googlesql/public:builtin_function_options",
         "//googlesql/public:catalog",
         "//googlesql/public:error_helpers",
@@ -705,6 +724,7 @@ cc_test(
         "@com_google_absl//absl/container:node_hash_set",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/time",
         "@com_google_absl//absl/types:span",
@@ -754,6 +774,7 @@ cc_library(
     hdrs = ["substitute.h"],
     deps = [
         ":analyzer_impl",
+        ":analyzer_output_mutator",
         "//googlesql/base:logging",
         "//googlesql/base:map_util",
         "//googlesql/base:ret_check",
@@ -771,6 +792,7 @@ cc_library(
         "//googlesql/public/types",
         "//googlesql/resolved_ast",
         "//googlesql/resolved_ast:column_factory",
+        "//googlesql/resolved_ast:resolved_ast_rewrite_visitor",
         "//googlesql/resolved_ast:rewrite_utils",
         "@com_google_absl//absl/cleanup",
         "@com_google_absl//absl/container:flat_hash_map",
@@ -778,6 +800,7 @@ cc_library(
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
     ],
 )
 

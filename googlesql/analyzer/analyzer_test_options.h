@@ -281,14 +281,6 @@ extern const char* const kDebugStringLinearMode;
 // [no_validate_column_visibility], with a comment naming the bug.
 extern const char* const kValidateColumnVisibility;
 
-// compare_column_visibility
-// If true, and validate_column_visibility is true, the validator also compares
-// its hand-written column sets with the ones computed from the column
-// visibility annotations. This sets
-// --googlesql_validate_resolved_ast_compare_column_visibility for the test
-// case.
-extern const char* const kCompareColumnVisibility;
-
 extern const char* const kDebugStringOmitPipeInputScanField;
 extern const char* const kRewriteOptions;
 extern const char* const kShowReferencedPropertyGraphs;

@@ -1,129 +1,40 @@
-[default language_features=MAXIMUM,+COLUMN_LIST_SPEC]
-[default show_sqlbuilder_output]
-[default use_constant_evaluator]
-[default sql_builder_target_syntax_mode=standard]
-
-
+################################################################################
+#
+# Casts to and from COLUMN_LIST_SPEC.
+#
+# Naming COLUMN_LIST_SPEC as the target type of a cast is rejected like any
+# other use of the type name outside a function parameter; see
+# column_list_spec_type.test. This file covers what is specific to casts.
+#
+################################################################################
+# A cast cannot create a COLUMN_LIST_SPEC value, whichever cast syntax is used.
+# The target type is rejected before the source expression is looked at, so
+# the source makes no difference.
+[default language_features=MAXIMUM,+COLUMN_LIST_SPEC,+CAST_OPERATORS]
 [mode=expression]
+{{CAST(NULL AS COLUMN_LIST_SPEC)|SAFE_CAST(NULL AS COLUMN_LIST_SPEC)|NULL::COLUMN_LIST_SPEC}}
+--
+ALTERNATION GROUP: CAST(NULL AS COLUMN_LIST_SPEC)
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:14]
 CAST(NULL AS COLUMN_LIST_SPEC)
-
+             ^
 --
-Literal(type=COLUMN_LIST_SPEC, value=NULL, has_explicit_type=TRUE)
-
-[SQLBUILDER_OUTPUT]
-CAST(NULL AS COLUMN_LIST_SPEC)
+ALTERNATION GROUP: SAFE_CAST(NULL AS COLUMN_LIST_SPEC)
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:19]
+SAFE_CAST(NULL AS COLUMN_LIST_SPEC)
+                  ^
+--
+ALTERNATION GROUP: NULL::COLUMN_LIST_SPEC
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:7]
+NULL::COLUMN_LIST_SPEC
+      ^
 ==
 
-[mode=expression]
-CAST(NULL AS ARRAY<COLUMN_LIST_SPEC>)
-
---
-Literal(type=ARRAY<COLUMN_LIST_SPEC>, value=NULL, has_explicit_type=TRUE)
-
-[SQLBUILDER_OUTPUT]
-CAST(NULL AS ARRAY<COLUMN_LIST_SPEC>)
-==
-
-SELECT CAST(NULL AS ARRAY<COLUMN_LIST_SPEC>) IS NULL;
-
---
-QueryStmt
-+-output_column_list=
-| +-$query.$col1#1 AS `$col1` [BOOL]
-+-query=
-  +-ProjectScan
-    +-column_list=[$query.$col1#1]
-    +-expr_list=
-    | +-$col1#1 :=
-    |   +-FunctionCall(GoogleSQL:$is_null(ARRAY<COLUMN_LIST_SPEC>) -> BOOL)
-    |     +-Literal(type=ARRAY<COLUMN_LIST_SPEC>, value=NULL, has_explicit_type=TRUE)
-    +-input_scan=
-      +-SingleRowScan
-
-[SQLBUILDER_OUTPUT]
-SELECT
-  CAST(NULL AS ARRAY< COLUMN_LIST_SPEC >) IS NULL AS a_1;
-==
-
-[allow_undeclared_parameters]
-[parameter_mode=named]
-[mode=expression]
-CAST(@param AS COLUMN_LIST_SPEC)
---
-Parameter(parse_location=5-11, type=COLUMN_LIST_SPEC, name="param")
-
-[SQLBUILDER_OUTPUT]
-CAST(@param AS COLUMN_LIST_SPEC)
-
-[UNDECLARED_PARAMETERS]
-param: COLUMN_LIST_SPEC
-==
-
-[mode=expression]
-CAST([] AS COLUMN_LIST_SPEC)
---
-ERROR: Invalid cast from ARRAY<INT64> to COLUMN_LIST_SPEC [at 1:6]
-CAST([] AS COLUMN_LIST_SPEC)
-     ^
-==
-
-[mode=expression]
-CAST([NULL] AS COLUMN_LIST_SPEC)
---
-ERROR: Invalid cast from ARRAY<INT64> to COLUMN_LIST_SPEC [at 1:6]
-CAST([NULL] AS COLUMN_LIST_SPEC)
-     ^
-==
-
-[mode=expression]
-CAST(['x'] AS COLUMN_LIST_SPEC)
---
-ERROR: Invalid cast from ARRAY<STRING> to COLUMN_LIST_SPEC [at 1:6]
-CAST(['x'] AS COLUMN_LIST_SPEC)
-     ^
-==
-
-[mode=expression]
-CAST(CAST(NULL AS INT64) AS COLUMN_LIST_SPEC)
---
-ERROR: Invalid cast from INT64 to COLUMN_LIST_SPEC [at 1:6]
-CAST(CAST(NULL AS INT64) AS COLUMN_LIST_SPEC)
-     ^
-==
-
-[mode=expression]
-CAST(CAST(NULL AS ARRAY<INT64>) AS COLUMN_LIST_SPEC)
---
-ERROR: Invalid cast from ARRAY<INT64> to COLUMN_LIST_SPEC [at 1:6]
-CAST(CAST(NULL AS ARRAY<INT64>) AS COLUMN_LIST_SPEC)
-     ^
-==
-
-[mode=expression]
-CAST(CAST(NULL AS ARRAY<STRING>) AS COLUMN_LIST_SPEC)
---
-ERROR: Invalid cast from ARRAY<STRING> to COLUMN_LIST_SPEC [at 1:6]
-CAST(CAST(NULL AS ARRAY<STRING>) AS COLUMN_LIST_SPEC)
-     ^
-==
-
-[mode=expression]
-CAST(CONCAT('a', 'b') AS COLUMN_LIST_SPEC)
---
-ERROR: Invalid cast from STRING to COLUMN_LIST_SPEC [at 1:6]
-CAST(CONCAT('a', 'b') AS COLUMN_LIST_SPEC)
-     ^
-==
-
-SELECT CAST(Value AS COLUMN_LIST_SPEC) FROM KeyValue
---
-ERROR: Invalid cast from STRING to COLUMN_LIST_SPEC [at 1:13]
-SELECT CAST(Value AS COLUMN_LIST_SPEC) FROM KeyValue
-            ^
-
-
-==
-
+# COLUMNS(...) is not a general expression, so a cast from a COLUMN_LIST_SPEC
+# value cannot be written outside a table-valued function body.
 SELECT CAST(COLUMNS(['a', 'b']) AS STRING)
 --
 ERROR: Function not found: COLUMNS; Did you mean count? [at 1:13]
@@ -131,16 +42,26 @@ SELECT CAST(COLUMNS(['a', 'b']) AS STRING)
             ^
 ==
 
-[language_features=NONE,+COLUMN_LIST_SPEC,+TYPEOF_FUNCTION]
-SELECT TYPEOF(COLUMNS(['a', 'b']))
+# Inside a table-valued function body, a COLUMN_LIST_SPEC parameter is the only
+# source of a COLUMN_LIST_SPEC value. Casting it to another type is an invalid
+# cast; the body is analyzed when the function is called.
+[prepare_database=column_list_spec_cast_db]
+CREATE TABLE FUNCTION CastToStringTvf(t ANY TABLE, c COLUMN_LIST_SPEC) AS (
+  SELECT CAST(c AS STRING) AS s FROM t
+);
 --
-ERROR: Function not found: COLUMNS; Did you mean count? [at 1:15]
-SELECT TYPEOF(COLUMNS(['a', 'b']))
-              ^
+CreateTableFunctionStmt(name_path=CastToStringTvf, argument_name_list=[t, c], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} c) -> ANY TABLE, language="SQL", code="SELECT CAST(c AS STRING) AS s FROM t")
 ==
 
-SELECT CAST(CAST(NULL AS COLUMN_LIST_SPEC) AS STRING)
+[use_database=column_list_spec_cast_db]
+SELECT * FROM CastToStringTvf(TABLE KeyValue, COLUMNS(['Key']))
 --
-ERROR: Invalid cast from COLUMN_LIST_SPEC to STRING [at 1:13]
-SELECT CAST(CAST(NULL AS COLUMN_LIST_SPEC) AS STRING)
+ERROR: Invalid table-valued function CastToStringTvf [at 1:15]
+SELECT * FROM CastToStringTvf(TABLE KeyValue, COLUMNS(['Key']))
+              ^
+Analysis of table-valued function CastToStringTvf failed [at 1:13]
+SELECT CAST(c AS STRING) AS s FROM t
+            ^
+Invalid cast from COLUMN_LIST_SPEC to STRING [at 1:13]
+SELECT CAST(c AS STRING) AS s FROM t
             ^

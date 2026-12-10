@@ -4642,3 +4642,674 @@ QueryStmt
                                   +-type=STRUCT<TestEnum_0 ENUM<googlesql_test.TestEnum>>
                                   +-field_list=
                                     +-ColumnRef(type=ENUM<googlesql_test.TestEnum>, column=TestTable.TestEnum#10)
+==
+
+# On the LHS of an IN subquery with WITH GROUP ROWS, the RHS subquery's own
+# GROUP ROWS alias is not in scope.
+SELECT
+  (SELECT COUNT(*) FROM inner_gr()) IN (
+    WITH inner_gr() AS GROUP ROWS
+    SELECT COUNT(*)
+    FROM inner_gr()
+  )
+FROM TestTable
+--
+ERROR: Table-valued function not found: inner_gr [at 2:25]
+  (SELECT COUNT(*) FROM inner_gr()) IN (
+                        ^
+==
+
+# On the LHS of an IN subquery with WITH GROUP ROWS, only enclosing outer
+# GROUP ROWS scopes are in scope (verified with SQLBuilder output).
+[show_sqlbuilder_output]
+SELECT
+  TestEnum,
+  ARRAY(
+    WITH outer_gr() AS GROUP ROWS
+    SELECT
+      (SELECT COUNT(*) FROM outer_gr()) IN (
+        WITH inner_gr() AS GROUP ROWS
+        SELECT COUNT(*)
+        FROM inner_gr()
+      )
+    FROM outer_gr()
+    GROUP BY key
+  ) AS matches
+FROM TestTable
+GROUP BY TestEnum
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.TestEnum#25 AS TestEnum [ENUM<googlesql_test.TestEnum>]
+| +-$expr_subquery.$group_rows_subquery#47 AS matches [ARRAY<BOOL>]
++-query=
+  +-ProjectScan
+    +-column_list=[$groupby.TestEnum#25, $expr_subquery.$group_rows_subquery#47]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$groupby.TestEnum#25, $expr_subquery.$group_rows_subquery#47]
+        +-input_scan=
+        | +-TableScan(column_list=TestTable.[key#1, TestEnum#2, KitchenSink#3], table=TestTable, column_index_list=[0, 1, 2])
+        +-group_by_list=
+        | +-TestEnum#25 := ColumnRef(type=ENUM<googlesql_test.TestEnum>, column=TestTable.TestEnum#2)
+        +-aggregate_list=
+          +-$group_rows_subquery#47 :=
+            +-SubqueryExpr
+              +-type=ARRAY<BOOL>
+              +-subquery_type=ARRAY
+              +-subquery=
+                +-ProjectScan
+                  +-column_list=[$expr_subquery.$group_rows_subquery#46]
+                  +-input_scan=
+                    +-AggregateScan
+                      +-column_list=[$expr_subquery.$group_rows_subquery#46]
+                      +-input_scan=
+                      | +-GroupRowsScan
+                      |   +-column_list=TestTable.[key#26, TestEnum#27, KitchenSink#28]
+                      |   +-input_column_list=
+                      |     +-key#26 := ColumnRef(type=INT32, column=TestTable.key#1)
+                      |     +-TestEnum#27 := ColumnRef(type=ENUM<googlesql_test.TestEnum>, column=TestTable.TestEnum#2)
+                      |     +-KitchenSink#28 := ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#3)
+                      +-group_by_list=
+                      | +-key#37 := ColumnRef(type=INT32, column=TestTable.key#26)
+                      +-aggregate_list=
+                        +-$group_rows_subquery#46 :=
+                          +-SubqueryExpr
+                            +-type=BOOL
+                            +-subquery_type=IN
+                            +-in_expr=
+                            | +-SubqueryExpr
+                            |   +-type=INT64
+                            |   +-subquery_type=SCALAR
+                            |   +-subquery=
+                            |     +-ProjectScan
+                            |       +-column_list=[$aggregate.$agg1#41]
+                            |       +-input_scan=
+                            |         +-AggregateScan
+                            |           +-column_list=[$aggregate.$agg1#41]
+                            |           +-input_scan=
+                            |           | +-GroupRowsScan
+                            |           |   +-input_column_list=
+                            |           |     +-key#38 := ColumnRef(type=INT32, column=TestTable.key#1)
+                            |           |     +-TestEnum#39 := ColumnRef(type=ENUM<googlesql_test.TestEnum>, column=TestTable.TestEnum#2)
+                            |           |     +-KitchenSink#40 := ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#3)
+                            |           +-aggregate_list=
+                            |             +-$agg1#41 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+                            +-subquery=
+                              +-ProjectScan
+                                +-column_list=[$aggregate.$agg1#45]
+                                +-input_scan=
+                                  +-AggregateScan
+                                    +-column_list=[$aggregate.$agg1#45]
+                                    +-input_scan=
+                                    | +-GroupRowsScan
+                                    |   +-input_column_list=
+                                    |     +-key#42 := ColumnRef(type=INT32, column=TestTable.key#26)
+                                    |     +-TestEnum#43 := ColumnRef(type=ENUM<googlesql_test.TestEnum>, column=TestTable.TestEnum#27)
+                                    |     +-KitchenSink#44 := ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#28)
+                                    +-aggregate_list=
+                                      +-$agg1#45 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  testtable_4.a_2 AS TestEnum,
+  ARRAY(WITH
+      group_rows_5() AS GROUP ROWS
+    SELECT
+      ((
+        SELECT
+          COUNT(*) AS a_13
+        FROM
+          group_rows_5() AS gr_12
+      ) IN (WITH
+          group_rows_11() AS GROUP ROWS
+        SELECT
+          COUNT(*) AS a_15
+        FROM
+          group_rows_11() AS gr_14
+      )) AS a_16
+    FROM
+      (
+        SELECT
+          gr_6.a_1 AS a_8,
+          gr_6.a_2 AS a_9,
+          gr_6.a_3 AS a_10
+        FROM
+          group_rows_5() AS gr_6
+      ) AS grouprowsscan_7
+    GROUP BY grouprowsscan_7.a_8
+  ) AS matches
+FROM
+  (
+    SELECT
+      TestTable.key AS a_1,
+      TestTable.TestEnum AS a_2,
+      TestTable.KitchenSink AS a_3
+    FROM
+      TestTable
+  ) AS testtable_4
+GROUP BY 1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+FROM
+  TestTable
+|> SELECT
+     TestTable.key AS a_1,
+     TestTable.TestEnum AS a_2,
+     TestTable.KitchenSink AS a_3
+|> AS testtable_4
+|> EXTEND
+     testtable_4.a_2 AS a_5
+|> AGGREGATE
+     ARRAY(WITH
+         group_rows_6() AS GROUP ROWS
+       SELECT
+         ((
+           FROM
+             group_rows_6() AS gr_14
+           |> AGGREGATE
+                COUNT(*) AS a_15) IN (WITH
+             group_rows_13() AS GROUP ROWS
+           FROM
+             group_rows_13() AS gr_16
+           |> AGGREGATE
+                COUNT(*) AS a_17)) AS a_18
+       FROM
+         (
+           FROM
+             group_rows_6() AS gr_7
+           |> SELECT
+                gr_7.a_1 AS a_9,
+                gr_7.a_2 AS a_10,
+                gr_7.a_3 AS a_11
+           |> AS grouprowsscan_8
+         )
+       GROUP BY grouprowsscan_8.a_9
+       |> AS aggregatescan_19
+       |> SELECT
+            aggregatescan_19.a_18 AS a_18
+     ) AS a_20
+   GROUP BY a_5
+|> AS aggregatescan_21
+|> SELECT
+     aggregatescan_21.a_5 AS TestEnum,
+     aggregatescan_21.a_20 AS matches;
+==
+
+# LHS of an IN WITH GROUP ROWS subquery declaring its own nested WITH GROUP ROWS
+# subquery inside an enclosing outer WITH GROUP ROWS subquery, using distinct
+# table-specific columns so wrong scope binding fails SQLBuilder re-analysis.
+SELECT (
+  WITH outer_gr() AS GROUP ROWS
+  SELECT
+    (
+      SELECT (
+        WITH lhs_gr() AS GROUP ROWS
+        SELECT COUNT(Filename) + (SELECT COUNT(KitchenSink) FROM outer_gr())
+        FROM lhs_gr()
+      )
+      FROM EnumTable
+    ) IN (
+      WITH rhs_gr() AS GROUP ROWS
+      SELECT COUNT(Value)
+      FROM rhs_gr()
+    )
+  FROM KeyValue
+)
+FROM TestTable
+--
+QueryStmt
++-output_column_list=
+| +-$expr_subquery.$group_rows_subquery#166 AS `$col1` [BOOL]
++-query=
+  +-ProjectScan
+    +-column_list=[$expr_subquery.$group_rows_subquery#166]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$expr_subquery.$group_rows_subquery#166]
+        +-input_scan=
+        | +-TableScan(column_list=TestTable.[key#1, TestEnum#2, KitchenSink#3], table=TestTable, column_index_list=[0, 1, 2])
+        +-aggregate_list=
+          +-$group_rows_subquery#166 :=
+            +-SubqueryExpr
+              +-type=BOOL
+              +-subquery_type=SCALAR
+              +-subquery=
+                +-ProjectScan
+                  +-column_list=[$expr_subquery.$group_rows_subquery#165]
+                  +-input_scan=
+                    +-AggregateScan
+                      +-column_list=[$expr_subquery.$group_rows_subquery#165]
+                      +-input_scan=
+                      | +-TableScan(column_list=KeyValue.[Key#85, Value#86], table=KeyValue, column_index_list=[0, 1])
+                      +-aggregate_list=
+                        +-$group_rows_subquery#165 :=
+                          +-SubqueryExpr
+                            +-type=BOOL
+                            +-subquery_type=IN
+                            +-in_expr=
+                            | +-SubqueryExpr
+                            |   +-type=INT64
+                            |   +-subquery_type=SCALAR
+                            |   +-subquery=
+                            |     +-ProjectScan
+                            |       +-column_list=[$expr_subquery.$group_rows_subquery#161]
+                            |       +-input_scan=
+                            |         +-AggregateScan
+                            |           +-column_list=[$expr_subquery.$group_rows_subquery#161]
+                            |           +-input_scan=
+                            |           | +-TableScan(column_list=EnumTable.[key#126, TestEnum#127, AnotherTestEnum#128, Filename#129, RowId#130], table=EnumTable, column_index_list=[0, 1, 2, 3, 4])
+                            |           +-aggregate_list=
+                            |             +-$group_rows_subquery#161 :=
+                            |               +-SubqueryExpr
+                            |                 +-type=INT64
+                            |                 +-subquery_type=SCALAR
+                            |                 +-subquery=
+                            |                   +-ProjectScan
+                            |                     +-column_list=[$expr_subquery.$col1#160]
+                            |                     +-expr_list=
+                            |                     | +-$col1#160 :=
+                            |                     |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                            |                     |     +-ColumnRef(type=INT64, column=$aggregate.$agg1#151)
+                            |                     |     +-SubqueryExpr
+                            |                     |       +-type=INT64
+                            |                     |       +-subquery_type=SCALAR
+                            |                     |       +-subquery=
+                            |                     |         +-ProjectScan
+                            |                     |           +-column_list=[$aggregate.$agg1#159]
+                            |                     |           +-input_scan=
+                            |                     |             +-AggregateScan
+                            |                     |               +-column_list=[$aggregate.$agg1#159]
+                            |                     |               +-input_scan=
+                            |                     |               | +-GroupRowsScan
+                            |                     |               |   +-column_list=[TestTable.KitchenSink#158]
+                            |                     |               |   +-input_column_list=
+                            |                     |               |     +-key#156 := ColumnRef(type=INT32, column=TestTable.key#1)
+                            |                     |               |     +-TestEnum#157 := ColumnRef(type=ENUM<googlesql_test.TestEnum>, column=TestTable.TestEnum#2)
+                            |                     |               |     +-KitchenSink#158 := ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#3)
+                            |                     |               +-aggregate_list=
+                            |                     |                 +-$agg1#159 :=
+                            |                     |                   +-AggregateFunctionCall(GoogleSQL:count(PROTO<googlesql_test.KitchenSinkPB>) -> INT64)
+                            |                     |                     +-ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#158)
+                            |                     +-input_scan=
+                            |                       +-AggregateScan
+                            |                         +-column_list=[$aggregate.$agg1#151]
+                            |                         +-input_scan=
+                            |                         | +-GroupRowsScan
+                            |                         |   +-column_list=[EnumTable.Filename#149]
+                            |                         |   +-input_column_list=
+                            |                         |     +-key#146 := ColumnRef(type=INT32, column=EnumTable.key#126)
+                            |                         |     +-TestEnum#147 := ColumnRef(type=ENUM<googlesql_test.TestEnum>, column=EnumTable.TestEnum#127)
+                            |                         |     +-AnotherTestEnum#148 := ColumnRef(type=ENUM<googlesql_test.AnotherTestEnum>, column=EnumTable.AnotherTestEnum#128)
+                            |                         |     +-Filename#149 := ColumnRef(type=STRING, column=EnumTable.Filename#129)
+                            |                         |     +-RowId#150 := ColumnRef(type=BYTES, column=EnumTable.RowId#130)
+                            |                         +-aggregate_list=
+                            |                           +-$agg1#151 :=
+                            |                             +-AggregateFunctionCall(GoogleSQL:count(STRING) -> INT64)
+                            |                               +-ColumnRef(type=STRING, column=EnumTable.Filename#149)
+                            +-subquery=
+                              +-ProjectScan
+                                +-column_list=[$aggregate.$agg1#164]
+                                +-input_scan=
+                                  +-AggregateScan
+                                    +-column_list=[$aggregate.$agg1#164]
+                                    +-input_scan=
+                                    | +-GroupRowsScan
+                                    |   +-column_list=[KeyValue.Value#163]
+                                    |   +-input_column_list=
+                                    |     +-Key#162 := ColumnRef(type=INT64, column=KeyValue.Key#85)
+                                    |     +-Value#163 := ColumnRef(type=STRING, column=KeyValue.Value#86)
+                                    +-aggregate_list=
+                                      +-$agg1#164 :=
+                                        +-AggregateFunctionCall(GoogleSQL:count(STRING) -> INT64)
+                                          +-ColumnRef(type=STRING, column=KeyValue.Value#163)
+==
+
+# Chained nested WITH GROUP ROWS subqueries across nested IN LHS expressions:
+# outer_gr (TestTable) -> middle_gr (EnumTable, in outer IN LHS) -> inner_gr
+# (KeyValue.Value, in nested IN LHS).
+SELECT (
+  WITH outer_gr() AS GROUP ROWS
+  SELECT
+    (
+      SELECT (
+        WITH middle_gr() AS GROUP ROWS
+        SELECT
+          (
+            SELECT (
+              WITH inner_gr() AS GROUP ROWS
+              SELECT COUNT(Value)
+              FROM inner_gr()
+            )
+            FROM KeyValue
+          ) IN (SELECT 1)
+        FROM middle_gr()
+      )
+      FROM EnumTable
+    ) IN (SELECT TRUE)
+  FROM outer_gr()
+)
+FROM TestTable
+--
+QueryStmt
++-output_column_list=
+| +-$expr_subquery.$group_rows_subquery#90 AS `$col1` [BOOL]
++-query=
+  +-ProjectScan
+    +-column_list=[$expr_subquery.$group_rows_subquery#90]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$expr_subquery.$group_rows_subquery#90]
+        +-input_scan=
+        | +-TableScan(column_list=TestTable.[key#1, TestEnum#2, KitchenSink#3], table=TestTable, column_index_list=[0, 1, 2])
+        +-aggregate_list=
+          +-$group_rows_subquery#90 :=
+            +-SubqueryExpr
+              +-type=BOOL
+              +-subquery_type=SCALAR
+              +-subquery=
+                +-ProjectScan
+                  +-column_list=[$expr_subquery.$col1#89]
+                  +-expr_list=
+                  | +-$col1#89 :=
+                  |   +-SubqueryExpr
+                  |     +-type=BOOL
+                  |     +-subquery_type=IN
+                  |     +-in_expr=
+                  |     | +-SubqueryExpr
+                  |     |   +-type=BOOL
+                  |     |   +-subquery_type=SCALAR
+                  |     |   +-subquery=
+                  |     |     +-ProjectScan
+                  |     |       +-column_list=[$expr_subquery.$group_rows_subquery#87]
+                  |     |       +-input_scan=
+                  |     |         +-AggregateScan
+                  |     |           +-column_list=[$expr_subquery.$group_rows_subquery#87]
+                  |     |           +-input_scan=
+                  |     |           | +-TableScan(column_list=EnumTable.[key#50, TestEnum#51, AnotherTestEnum#52, Filename#53, RowId#54], table=EnumTable, column_index_list=[0, 1, 2, 3, 4])
+                  |     |           +-aggregate_list=
+                  |     |             +-$group_rows_subquery#87 :=
+                  |     |               +-SubqueryExpr
+                  |     |                 +-type=BOOL
+                  |     |                 +-subquery_type=SCALAR
+                  |     |                 +-subquery=
+                  |     |                   +-ProjectScan
+                  |     |                     +-column_list=[$expr_subquery.$col1#86]
+                  |     |                     +-expr_list=
+                  |     |                     | +-$col1#86 :=
+                  |     |                     |   +-SubqueryExpr
+                  |     |                     |     +-type=BOOL
+                  |     |                     |     +-subquery_type=IN
+                  |     |                     |     +-in_expr=
+                  |     |                     |     | +-SubqueryExpr
+                  |     |                     |     |   +-type=INT64
+                  |     |                     |     |   +-subquery_type=SCALAR
+                  |     |                     |     |   +-subquery=
+                  |     |                     |     |     +-ProjectScan
+                  |     |                     |     |       +-column_list=[$expr_subquery.$group_rows_subquery#84]
+                  |     |                     |     |       +-input_scan=
+                  |     |                     |     |         +-AggregateScan
+                  |     |                     |     |           +-column_list=[$expr_subquery.$group_rows_subquery#84]
+                  |     |                     |     |           +-input_scan=
+                  |     |                     |     |           | +-TableScan(column_list=KeyValue.[Key#76, Value#77], table=KeyValue, column_index_list=[0, 1])
+                  |     |                     |     |           +-aggregate_list=
+                  |     |                     |     |             +-$group_rows_subquery#84 :=
+                  |     |                     |     |               +-SubqueryExpr
+                  |     |                     |     |                 +-type=INT64
+                  |     |                     |     |                 +-subquery_type=SCALAR
+                  |     |                     |     |                 +-subquery=
+                  |     |                     |     |                   +-ProjectScan
+                  |     |                     |     |                     +-column_list=[$aggregate.$agg1#83]
+                  |     |                     |     |                     +-input_scan=
+                  |     |                     |     |                       +-AggregateScan
+                  |     |                     |     |                         +-column_list=[$aggregate.$agg1#83]
+                  |     |                     |     |                         +-input_scan=
+                  |     |                     |     |                         | +-GroupRowsScan
+                  |     |                     |     |                         |   +-column_list=[KeyValue.Value#82]
+                  |     |                     |     |                         |   +-input_column_list=
+                  |     |                     |     |                         |     +-Key#81 := ColumnRef(type=INT64, column=KeyValue.Key#76)
+                  |     |                     |     |                         |     +-Value#82 := ColumnRef(type=STRING, column=KeyValue.Value#77)
+                  |     |                     |     |                         +-aggregate_list=
+                  |     |                     |     |                           +-$agg1#83 :=
+                  |     |                     |     |                             +-AggregateFunctionCall(GoogleSQL:count(STRING) -> INT64)
+                  |     |                     |     |                               +-ColumnRef(type=STRING, column=KeyValue.Value#82)
+                  |     |                     |     +-subquery=
+                  |     |                     |       +-ProjectScan
+                  |     |                     |         +-column_list=[$expr_subquery.$col1#85]
+                  |     |                     |         +-expr_list=
+                  |     |                     |         | +-$col1#85 := Literal(type=INT64, value=1)
+                  |     |                     |         +-input_scan=
+                  |     |                     |           +-SingleRowScan
+                  |     |                     +-input_scan=
+                  |     |                       +-GroupRowsScan
+                  |     |                         +-input_column_list=
+                  |     |                           +-key#71 := ColumnRef(type=INT32, column=EnumTable.key#50)
+                  |     |                           +-TestEnum#72 := ColumnRef(type=ENUM<googlesql_test.TestEnum>, column=EnumTable.TestEnum#51)
+                  |     |                           +-AnotherTestEnum#73 := ColumnRef(type=ENUM<googlesql_test.AnotherTestEnum>, column=EnumTable.AnotherTestEnum#52)
+                  |     |                           +-Filename#74 := ColumnRef(type=STRING, column=EnumTable.Filename#53)
+                  |     |                           +-RowId#75 := ColumnRef(type=BYTES, column=EnumTable.RowId#54)
+                  |     +-subquery=
+                  |       +-ProjectScan
+                  |         +-column_list=[$expr_subquery.$col1#88]
+                  |         +-expr_list=
+                  |         | +-$col1#88 := Literal(type=BOOL, value=true)
+                  |         +-input_scan=
+                  |           +-SingleRowScan
+                  +-input_scan=
+                    +-GroupRowsScan
+                      +-input_column_list=
+                        +-key#47 := ColumnRef(type=INT32, column=TestTable.key#1)
+                        +-TestEnum#48 := ColumnRef(type=ENUM<googlesql_test.TestEnum>, column=TestTable.TestEnum#2)
+                        +-KitchenSink#49 := ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#3)
+==
+
+[enabled_ast_rewrites=DEFAULTS,+INLINE_SQL_UDAS]
+# Group rows subquery alongside an inlined SQL-defined aggregate function.
+SELECT
+  key,
+  SumOfAggregateArgs(KitchenSink.int64_key_1) AS sum_val,
+  ARRAY(
+    WITH gr() AS GROUP ROWS
+    SELECT key
+    FROM gr()
+  ) AS keys
+FROM TestTable
+GROUP BY key
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.key#8 AS key [INT32]
+| +-$aggregate.sum_val#4 AS sum_val [INT64]
+| +-$expr_subquery.$group_rows_subquery#12 AS keys [ARRAY<INT32>]
++-query=
+  +-ProjectScan
+    +-column_list=[$groupby.key#8, $aggregate.sum_val#4, $expr_subquery.$group_rows_subquery#12]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$groupby.key#8, $aggregate.sum_val#4, $expr_subquery.$group_rows_subquery#12]
+        +-input_scan=
+        | +-TableScan(column_list=TestTable.[key#1, TestEnum#2, KitchenSink#3], table=TestTable, column_index_list=[0, 1, 2])
+        +-group_by_list=
+        | +-key#8 := ColumnRef(type=INT32, column=TestTable.key#1)
+        +-aggregate_list=
+          +-sum_val#4 :=
+          | +-AggregateFunctionCall(Lazy_resolution_function:SumOfAggregateArgs(INT64 agg_arg) -> INT64)
+          |   +-GetProtoField
+          |     +-type=INT64
+          |     +-expr=
+          |     | +-ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#3)
+          |     +-field_descriptor=int64_key_1
+          +-$group_rows_subquery#12 :=
+            +-SubqueryExpr
+              +-type=ARRAY<INT32>
+              +-subquery_type=ARRAY
+              +-subquery=
+                +-ProjectScan
+                  +-column_list=[TestTable.key#9]
+                  +-input_scan=
+                    +-GroupRowsScan
+                      +-column_list=[TestTable.key#9]
+                      +-input_column_list=
+                        +-key#9 := ColumnRef(type=INT32, column=TestTable.key#1)
+                        +-TestEnum#10 := ColumnRef(type=ENUM<googlesql_test.TestEnum>, column=TestTable.TestEnum#2)
+                        +-KitchenSink#11 := ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#3)
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$groupby.key#8 AS key [INT32]
+| +-$aggregate.sum_val#4 AS sum_val [INT64]
+| +-$expr_subquery.$group_rows_subquery#12 AS keys [ARRAY<INT32>]
++-query=
+  +-ProjectScan
+    +-column_list=[$groupby.key#8, $aggregate.sum_val#4, $expr_subquery.$group_rows_subquery#12]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$groupby.key#8, $aggregate.sum_val#4, $expr_subquery.$group_rows_subquery#12]
+        +-expr_list=
+        | +-sum_val#4 := ColumnRef(type=INT64, column=$aggregate.$agg1#14)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.$agg1#14, $groupby.key#8, $expr_subquery.$group_rows_subquery#12]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[TestTable.key#1, TestTable.TestEnum#2, TestTable.KitchenSink#3, $inlined_SumOfAggregateArgs.agg_arg#13]
+            |   +-expr_list=
+            |   | +-agg_arg#13 :=
+            |   |   +-GetProtoField
+            |   |     +-type=INT64
+            |   |     +-expr=
+            |   |     | +-ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#3)
+            |   |     +-field_descriptor=int64_key_1
+            |   +-input_scan=
+            |     +-TableScan(column_list=TestTable.[key#1, TestEnum#2, KitchenSink#3], table=TestTable, column_index_list=[0, 1, 2])
+            +-group_by_list=
+            | +-key#8 := ColumnRef(type=INT32, column=TestTable.key#1)
+            +-aggregate_list=
+              +-$agg1#14 :=
+              | +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+              |   +-ColumnRef(type=INT64, column=$inlined_SumOfAggregateArgs.agg_arg#13)
+              +-$group_rows_subquery#12 :=
+                +-SubqueryExpr
+                  +-type=ARRAY<INT32>
+                  +-subquery_type=ARRAY
+                  +-subquery=
+                    +-ProjectScan
+                      +-column_list=[TestTable.key#9]
+                      +-input_scan=
+                        +-GroupRowsScan
+                          +-column_list=[TestTable.key#9]
+                          +-input_column_list=
+                            +-key#9 := ColumnRef(type=INT32, column=TestTable.key#1)
+                            +-TestEnum#10 := ColumnRef(type=ENUM<googlesql_test.TestEnum>, column=TestTable.TestEnum#2)
+                            +-KitchenSink#11 := ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#3)
+==
+
+[enabled_ast_rewrites=DEFAULTS,+INLINE_SQL_UDAS]
+# Inlined SQL-defined aggregate function inside a group rows subquery while the
+# outer AggregateScan has no SQL-defined aggregate function.
+SELECT
+  key,
+  (
+    WITH gr() AS GROUP ROWS
+    SELECT SumOfAggregateArgs(KitchenSink.int64_key_1)
+    FROM gr()
+  ) AS sum_val
+FROM TestTable
+GROUP BY key
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.key#8 AS key [INT32]
+| +-$expr_subquery.$group_rows_subquery#13 AS sum_val [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$groupby.key#8, $expr_subquery.$group_rows_subquery#13]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$groupby.key#8, $expr_subquery.$group_rows_subquery#13]
+        +-input_scan=
+        | +-TableScan(column_list=TestTable.[key#1, TestEnum#2, KitchenSink#3], table=TestTable, column_index_list=[0, 1, 2])
+        +-group_by_list=
+        | +-key#8 := ColumnRef(type=INT32, column=TestTable.key#1)
+        +-aggregate_list=
+          +-$group_rows_subquery#13 :=
+            +-SubqueryExpr
+              +-type=INT64
+              +-subquery_type=SCALAR
+              +-subquery=
+                +-ProjectScan
+                  +-column_list=[$aggregate.$agg1#12]
+                  +-input_scan=
+                    +-AggregateScan
+                      +-column_list=[$aggregate.$agg1#12]
+                      +-input_scan=
+                      | +-GroupRowsScan
+                      |   +-column_list=[TestTable.KitchenSink#11]
+                      |   +-input_column_list=
+                      |     +-key#9 := ColumnRef(type=INT32, column=TestTable.key#1)
+                      |     +-TestEnum#10 := ColumnRef(type=ENUM<googlesql_test.TestEnum>, column=TestTable.TestEnum#2)
+                      |     +-KitchenSink#11 := ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#3)
+                      +-aggregate_list=
+                        +-$agg1#12 :=
+                          +-AggregateFunctionCall(Lazy_resolution_function:SumOfAggregateArgs(INT64 agg_arg) -> INT64)
+                            +-GetProtoField
+                              +-type=INT64
+                              +-expr=
+                              | +-ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#11)
+                              +-field_descriptor=int64_key_1
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$groupby.key#8 AS key [INT32]
+| +-$expr_subquery.$group_rows_subquery#13 AS sum_val [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$groupby.key#8, $expr_subquery.$group_rows_subquery#13]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$groupby.key#8, $expr_subquery.$group_rows_subquery#13]
+        +-input_scan=
+        | +-TableScan(column_list=TestTable.[key#1, TestEnum#2, KitchenSink#3], table=TestTable, column_index_list=[0, 1, 2])
+        +-group_by_list=
+        | +-key#8 := ColumnRef(type=INT32, column=TestTable.key#1)
+        +-aggregate_list=
+          +-$group_rows_subquery#13 :=
+            +-SubqueryExpr
+              +-type=INT64
+              +-subquery_type=SCALAR
+              +-subquery=
+                +-ProjectScan
+                  +-column_list=[$aggregate.$agg1#12]
+                  +-input_scan=
+                    +-ProjectScan
+                      +-column_list=[$aggregate.$agg1#12]
+                      +-expr_list=
+                      | +-$agg1#12 := ColumnRef(type=INT64, column=$aggregate.$agg1#15)
+                      +-input_scan=
+                        +-AggregateScan
+                          +-column_list=[$aggregate.$agg1#15]
+                          +-input_scan=
+                          | +-ProjectScan
+                          |   +-column_list=[TestTable.KitchenSink#11, $inlined_SumOfAggregateArgs.agg_arg#14]
+                          |   +-expr_list=
+                          |   | +-agg_arg#14 :=
+                          |   |   +-GetProtoField
+                          |   |     +-type=INT64
+                          |   |     +-expr=
+                          |   |     | +-ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#11)
+                          |   |     +-field_descriptor=int64_key_1
+                          |   +-input_scan=
+                          |     +-GroupRowsScan
+                          |       +-column_list=[TestTable.KitchenSink#11]
+                          |       +-input_column_list=
+                          |         +-key#9 := ColumnRef(type=INT32, column=TestTable.key#1)
+                          |         +-TestEnum#10 := ColumnRef(type=ENUM<googlesql_test.TestEnum>, column=TestTable.TestEnum#2)
+                          |         +-KitchenSink#11 := ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#3)
+                          +-aggregate_list=
+                            +-$agg1#15 :=
+                              +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                                +-ColumnRef(type=INT64, column=$inlined_SumOfAggregateArgs.agg_arg#14)

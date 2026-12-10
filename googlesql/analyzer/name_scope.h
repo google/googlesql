@@ -544,6 +544,13 @@ class NameTarget {
     return delayed_column_info_;
   }
 
+  // Whether this target was added with DelayedColumnInfo, i.e. it stands for
+  // a SELECT list alias that may be referenced laterally. Unlike
+  // `delayed_column_info()`, this may be called at any time.
+  bool has_delayed_column_info() const {
+    return delayed_column_info_.has_value();
+  }
+
   const std::optional<LoggingTargetInfo>& logging_target_info() const {
     return logging_target_info_;
   }

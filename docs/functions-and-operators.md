@@ -4415,8 +4415,9 @@ semantics of their inputs:
   <td><a href="#nullif"><code>NULLIF</code></a>
 </td>
   <td>
-    Produces <code>NULL</code> if the first expression that matches another
-    evaluates to <code>TRUE</code>, otherwise returns the first expression.
+    Produces <code>NULL</code> if the first expression matches another
+    expression or satisfies a lambda predicate. Otherwise, returns the first
+    expression.
   </td>
 </tr>
 
@@ -4792,6 +4793,14 @@ SELECT IFNULL(10, 1 / 0) as result
 ### `NULLIF` 
 <a id="nullif"></a>
 
+*   [Signature 1][nullif-signature1]:
+    `NULLIF(expr, expr_to_match)`
+*   [Signature 2][nullif-signature2]:
+    `NULLIF(expr, lambda_expression)`
+
+#### Signature 1 
+<a id="nullif_signature1"></a>
+
 ```googlesql
 NULLIF(expr, expr_to_match)
 ```
@@ -4834,7 +4843,71 @@ SELECT NULLIF(10, 0) as result
  +--------*/
 ```
 
+#### Signature 2 
+<a id="nullif_signature2"></a>
+
+```googlesql
+NULLIF(expr, lambda_expression)
+
+lambda_expression: element_alias -> boolean_expression
+```
+
+**Description**
+
+Returns `NULL` if `lambda_expression` evaluates to `TRUE`. Otherwise, returns
+`expr`.
+
+*   `expr`: A typed input expression of any data type. You can't pass an untyped
+    `NULL` literal or an untyped empty array literal (`[]`) because type
+    inference for `element_alias` fails. Cast untyped literals first (for
+    example, `CAST(NULL AS INT64)`).
+*   `lambda_expression`: The [lambda expression][lambda-definition] evaluated
+    against `expr`.
+*   `element_alias`: An alias that represents `expr`.
+*   `boolean_expression`: The predicate that returns a `BOOL` value.
+
+If a typed `expr` evaluates to `NULL`, `NULLIF` doesn't evaluate
+`lambda_expression` and returns `NULL`. If `lambda_expression` evaluates to
+`NULL`, `NULLIF` returns `expr`. `NULLIF` evaluates `expr` only once.
+
+When you call `NULLIF` with the `SAFE.` prefix (`SAFE.NULLIF`), `SAFE.NULLIF`
+catches errors that occur when evaluating `lambda_expression` and returns
+`NULL`. However, errors that occur when evaluating `expr` still cause the query
+to fail.
+
+**Return Data Type**
+
+The same data type as `expr`.
+
+**Examples**
+
+```googlesql
+SELECT NULLIF(12, x -> x > 5) AS result
+
+/*--------+
+ | result |
+ +--------+
+ | NULL   |
+ +--------*/
+```
+
+```googlesql
+SELECT NULLIF(12, x -> x < 5) AS result
+
+/*--------+
+ | result |
+ +--------+
+ | 12     |
+ +--------*/
+```
+
 [cond-exp-supertype]: https://github.com/google/googlesql/blob/master/docs/conversion_rules.md#supertypes
+
+[nullif-signature1]: #nullif_signature1
+
+[nullif-signature2]: #nullif_signature2
+
+[lambda-definition]: https://github.com/google/googlesql/blob/master/docs/functions-reference.md#lambdas
 
 ### `NULLIFZERO` 
 <a id="nullifzero"></a>
@@ -5650,7 +5723,7 @@ The result is a `STRING` like the following.
 ### `KEYS.NEW_KEYSET`
 
 ```
-KEYS.NEW_KEYSET(key_type)
+KEYS.NEW_KEYSET(key_type[, metadata => metadata_value])
 ```
 
 **Description**
@@ -5661,20 +5734,52 @@ representation of
 [google.crypto.tink.Keyset][google-crypto-tink-keyset]
 that contains a primary cryptographic key and no additional keys. You can use
 the keyset with the `AEAD.ENCRYPT`, `AEAD.DECRYPT_BYTES`, and
-`AEAD.DECRYPT_STRING` functions for encryption and decryption, as well as with
-the `KEYS` group of key- and keyset-related functions.
+`AEAD.DECRYPT_STRING` functions, or with the
+`FPE_ENCRYPT` and `FPE_DECRYPT` functions, for encryption and
+decryption, as well as with the `KEYS` group of key- and keyset-related
+functions (except `KEYS.ROTATE_KEYSET` and
+`KEYS.ADD_KEY_FROM_RAW_BYTES`, which don't support `FPE_FF1`).
 
-`key_type` is a `STRING` literal representation of the type of key to create.
-`key_type` can't be `NULL`. `key_type` can be:
+This function takes the following arguments:
 
-+   `AEAD_AES_GCM_256`: Creates a 256-bit key with the pseudo-random number
-    generator provided by [boringSSL][boringSSL]. The key uses AES-GCM for
-    encryption and decryption operations.
-+   `DETERMINISTIC_AEAD_AES_SIV_CMAC_256`:
-    Creates a 512-bit `AES-SIV-CMAC` key, which contains a 256-bit `AES-CTR` key
-    and 256-bit `AES-CMAC` key. The `AES-SIV-CMAC` key is created with the
-    pseudo-random number generator provided by [boringSSL][boringSSL]. The key
-    uses AES-SIV for encryption and decryption operations.
++   `key_type`: A `STRING` literal, query parameter, or script variable
+    that represents the type of key to create. `key_type` can't be a `NULL`
+    literal. If a query parameter or script variable is `NULL`, the function
+    returns `NULL`. `key_type` can be:
+
+    +   `AEAD_AES_GCM_256`: Creates a 256-bit key with the pseudo-random number
+        generator provided by [boringSSL][boringSSL]. The key uses AES-GCM for
+        encryption and decryption operations.
+
+    
+    +   `DETERMINISTIC_AEAD_AES_SIV_CMAC_256`:
+        Creates a 512-bit `AES-SIV-CMAC` key, which contains a 256-bit `AES-CTR`
+        key and 256-bit `AES-CMAC` key. The `AES-SIV-CMAC` key is created with
+        the pseudo-random number generator provided by [boringSSL][boringSSL].
+        The key uses AES-SIV for encryption and decryption operations.
+    
+    
+    +   `FPE_FF1`:
+        Creates a Format-Preserving Encryption (FPE) key using the FF1 algorithm
+        (NIST SP 800-38G). The key uses FF1 for encryption and decryption
+        operations. If you specify `FPE_FF1`, you must also provide the
+        `metadata` argument.
+    
++ `metadata`: A named argument that takes a `STRING` expression. This argument
+  is required when `key_type` is `FPE_FF1` and isn't supported for other key
+  types. When `key_type` is `FPE_FF1`, if `metadata` is `NULL`, the function
+  returns `NULL`. The string must
+  be a JSON object containing only
+  the integer fields `"radix"` (the size of the character alphabet) and
+  `"input_length"` (the exact length of the plaintext or ciphertext array),
+  such as `'{"radix": 10, "input_length": 9}'`. `radix` must be in `[2, 65536]`,
+  `input_length` must be at least `2`, the total domain must satisfy the NIST SP
+  800-38G minimum `POW(radix, input_length) >= 1,000,000`, and each half of the
+  input must encode at most 64 bits
+  (`CEIL(input_length / 2) * LOG(radix, 2) <= 64`, up to 128 bits total). For
+  numeric digits (`radix = 10`), `input_length` must be in `[6, 38]`; for
+  hexadecimal (`radix = 16`), `[5, 32]`; and for alphanumeric strings
+  (`radix = 62`), `[4, 20]`.
 
 **Return Data Type**
 
@@ -5690,6 +5795,18 @@ key with randomly-generated key data. Each row in the output contains a
 
 ```googlesql
 SELECT customer_id, KEYS.NEW_KEYSET('AEAD_AES_GCM_256') AS keyset
+FROM (
+  SELECT 1 AS customer_id UNION ALL
+  SELECT 2 UNION ALL
+  SELECT 3
+) AS CustomerIds;
+```
+
+The following query creates a raw test keyset for each row in `CustomerIds`
+using the `FPE_FF1` key type (use raw keysets for non-production testing only):
+
+```googlesql
+SELECT customer_id, KEYS.NEW_KEYSET('FPE_FF1', metadata => '{"radix": 10, "input_length": 9}') AS keyset
 FROM (
   SELECT 1 AS customer_id UNION ALL
   SELECT 2 UNION ALL
@@ -12459,29 +12576,31 @@ GoogleSQL supports [casting][con-func-cast] to `MAP`. The
 **Examples**
 
 ```googlesql
+WITH t AS
+  (SELECT MAP_FROM_ARRAY([('x', 1), ('y', 2), ('z', 3)]) AS input_map)
 SELECT
   CAST(input_map AS MAP<BYTES, INT64>) AS results
-FROM
-  MAP_FROM_ARRAY([('x', 1), ('y', 2), ('z', 3)]) AS input_map;
+FROM t;
 
 /*-----------------------------+
  | results                     |
  +-----------------------------+
- | {b'x': 1, b'y': 2, b'z': 3} |
+ | {b"x": 1, b"y": 2, b"z": 3} |
  +-----------------------------*/
 ```
 
 ```googlesql
+WITH t AS
+  (SELECT MAP_FROM_ARRAY([(b'x', b'\x41'), (b'y', b'\x42')]) AS input_map)
 SELECT
   CAST(input_map AS MAP<STRING, STRING>) AS results
-FROM
-  MAP_FROM_ARRAY([(b'x', b'\x41'), (b'y', b'\x42')]) AS input_map;
+FROM t;
 
-/*----------------------------+
- | results                    |
- +----------------------------+
- | {"x": "\x41", "y": "\x42"} |
- +----------------------------*/
+/*----------------------+
+ | results              |
+ +----------------------+
+ | {"x": "A", "y": "B"} |
+ +----------------------*/
 ```
 
 ### CAST AS NUMERIC 
@@ -19172,6 +19291,498 @@ GROUP BY item;
 [dp-syntax]: https://github.com/google/googlesql/blob/master/docs/query-syntax.md#dp_clause
 
 [agg-function-calls]: https://github.com/google/googlesql/blob/master/docs/aggregate-function-calls.md
+
+## FPE functions
+
+GoogleSQL supports the following Format-Preserving Encryption (FPE)
+functions.
+
+### Function list
+
+<table>
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th>Summary</th>
+    </tr>
+  </thead>
+  <tbody>
+
+<tr>
+  <td><a href="#fpe_decrypt"><code>FPE_DECRYPT</code></a>
+</td>
+  <td>Decrypts an <code>ARRAY&lt;INT64&gt;</code> value that was encrypted with
+  NIST FF1 format-preserving encryption.
+  </td>
+</tr>
+
+<tr>
+  <td><a href="#fpe_encrypt"><code>FPE_ENCRYPT</code></a>
+</td>
+  <td>Encrypts an <code>ARRAY&lt;INT64&gt;</code> value with NIST FF1
+  format-preserving encryption, keeping its length and digit range.
+  </td>
+</tr>
+
+<tr>
+  <td><a href="#keysnew_keyset"><code>KEYS.NEW_KEYSET</code></a>
+</td>
+  <td>
+    Gets a serialized keyset containing a new key based on the key type.
+  </td>
+</tr>
+
+  </tbody>
+</table>
+
+### `FPE_DECRYPT`
+
+```googlesql
+FPE_DECRYPT(keyset, data[, tweak])
+```
+
+**Description**
+
+Decrypts data using the
+[National Institute of Standards and Technology (NIST)][nist] FF1
+Format-Preserving Encryption (FPE) algorithm.
+
+**Definitions**
+
+* `keyset`: a serialized raw (cleartext) `BYTES` keyset returned by a `KEYS`
+  function such as [`KEYS.NEW_KEYSET`][keys-new-keyset]. The keyset contains a
+  [Tink keyset][tink-keysets] with an FF1 cryptographic key permanently
+  configured for one `radix` and one `input_length` (you can't reuse a keyset
+  across values with different lengths or radices).
+
+  * A raw keyset contains unencrypted cryptographic key material directly in
+    SQL. Use this option only for testing. You can generate a raw keyset by
+    using the [`KEYS.NEW_KEYSET` function][keys-new-keyset].
+
+  
+
+  * The radix is the number of unique characters in the allowed alphabet. For
+    example, the radix is `10` for decimal digits (0-9), and `62` for
+    alphanumeric (0-9, A-Z, a-z) characters.
+
+  * The input length is the fixed number of characters or digits per value. For
+    example, the input length is `6` for the middle digits of a credit card or
+    an airline booking code, and `9` for US Social Security numbers (SSNs).
+* `data`: an `ARRAY<INT64>` that contains the ciphertext data to decrypt. Each
+  element must be an integer in the range `[0, radix - 1]`, and
+  `ARRAY_LENGTH(data)` must match the `input_length` configured in `keyset`. If
+  `data` contains a `NULL` element, contains an integer outside
+  `[0, radix - 1]`, or has a length that doesn't match `input_length`, the
+  function returns an error, or it returns `NULL` when it's called with the
+  `SAFE.` prefix.
+* `tweak`: a `BYTES` value that contains the tweak used during encryption.
+  To decrypt data accurately, you must provide the same tweak value that
+  was used during encryption. Because FF1 doesn't include an authentication
+  tag, passing a different tweak during decryption doesn't fail with an error.
+  Instead, it silently returns incorrect decrypted data. `tweak` is optional
+  and defaults to `b''`.
+
+Note: If `keyset`,
+`data`, or `tweak` is `NULL`, the function returns `NULL`.
+
+**Return type**
+
+`ARRAY<INT64>`
+
+**Examples**
+
+The following example decrypts an array of integers representing digits:
+
+```googlesql
+-- Replace b'example_keyset' with a serialized FPE_FF1 Tink keyset (radix = 10, input_length = 10)
+SELECT FPE_DECRYPT(b'example_keyset', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], b'example_tweak') AS decrypted_data;
+```
+
+The following example decrypts data from a table:
+
+```googlesql
+-- Replace b'example_keyset' with a serialized FPE_FF1 Tink keyset (radix = 10, input_length = 9)
+WITH EncryptedCustomerData AS (
+  SELECT 1 AS customer_id, [5, 2, 8, 1, 9, 3, 0, 4, 7] AS encrypted_ssn UNION ALL
+  SELECT 2, [3, 9, 1, 7, 4, 8, 2, 6, 0]
+)
+SELECT
+  customer_id,
+  FPE_DECRYPT(b'example_keyset', encrypted_ssn, b'ssn_tweak') AS decrypted_ssn
+FROM EncryptedCustomerData;
+```
+
+The following example creates a helper user-defined function
+(`fpe_decrypt_string`) that decrypts strings over any custom `alphabet` and is
+used by the format-specific examples that follow. Ensure `alphabet` contains
+`radix` unique characters and that every character in `ciphertext` exists in
+`alphabet`. Otherwise `STRPOS(alphabet, c) - 1` evaluates to `-1` and
+`FPE_DECRYPT` returns an `Input element out of bounds` error:
+
+```googlesql
+-- Universal string decryption function (exact mathematical inverse)
+CREATE TEMP FUNCTION fpe_decrypt_string(
+  keyset BYTES,
+  ciphertext STRING,
+  tweak BYTES,
+  alphabet STRING
+) RETURNS STRING AS ((
+  -- Stage 3: Map each decrypted integer back to its character and join in order
+  SELECT STRING_AGG(SPLIT(alphabet, '')[OFFSET(digit)], '' ORDER BY off)
+  FROM UNNEST(
+    -- Stage 2: Decrypt the 0-based integer array
+    FPE_DECRYPT(
+      keyset,
+      -- Stage 1: Map ciphertext characters to 0-based alphabet indices
+      (SELECT ARRAY_AGG(STRPOS(alphabet, c) - 1 ORDER BY off)
+       FROM UNNEST(SPLIT(ciphertext, '')) AS c WITH OFFSET off),
+      tweak
+    )
+  ) AS digit WITH OFFSET off
+));
+```
+
+The following example creates a user-defined function that decrypts the middle
+six digits of a `XXXX-XXXX-XXXX-XXXX` credit card number using a keyset with
+`radix = 10` and `input_length = 6`, binding the visible BIN and last four
+digits into the tweak:
+
+```googlesql
+-- Unmask function (decrypts middle 6 digits bound to visible BIN + last 4 digits)
+CREATE TEMP FUNCTION fpe_unmask_card_preserve_bin(
+  keyset BYTES, masked_card STRING, tweak BYTES
+) RETURNS STRING AS (
+  CONCAT(
+    SUBSTR(masked_card, 1, 7),
+    REGEXP_REPLACE(
+      fpe_decrypt_string(
+        keyset,
+        REPLACE(SUBSTR(masked_card, 8, 7), '-', ''),
+        CONCAT(
+          tweak,
+          b':',
+          CAST(CONCAT(SUBSTR(masked_card, 1, 4), SUBSTR(masked_card, 6, 2), SUBSTR(masked_card, 16, 4)) AS BYTES)
+        ),
+        '0123456789'
+      ),
+      r'^(\d{2})(\d{4})$',
+      r'\1-\2'
+    ),
+    SUBSTR(masked_card, 15, 5)
+  )
+);
+```
+
+The following example creates a user-defined function that decrypts US Social
+Security Numbers (SSNs) in `XXX-XX-XXXX` format using a radix of `10`,
+`input_length = 9`, and an alphabet value of `'0123456789'`:
+
+```googlesql
+-- Decrypt SSN (9 digits, restoring XXX-XX-XXXX format)
+CREATE TEMP FUNCTION fpe_decrypt_ssn(
+  keyset BYTES, cipher_ssn STRING, tweak BYTES
+) RETURNS STRING AS (
+  REGEXP_REPLACE(
+    fpe_decrypt_string(keyset, REPLACE(cipher_ssn, '-', ''), tweak, '0123456789'),
+    r'^(\d{3})(\d{2})(\d{4})$',
+    r'\1-\2-\3'
+  )
+);
+```
+
+The following example creates a user-defined function that decrypts
+alphanumeric customer IDs and tokens using a radix value of `62`
+(case-sensitive) and an alphabet value of
+`'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'`:
+
+```googlesql
+-- Decrypt customer ID
+CREATE TEMP FUNCTION fpe_decrypt_customer_id(
+  keyset BYTES, cipher_id STRING, tweak BYTES
+) RETURNS STRING AS (
+  fpe_decrypt_string(
+    keyset, cipher_id, tweak,
+    '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+  )
+);
+```
+
+The following example creates a user-defined function that decrypts Passenger
+Name Records (PNRs) and Vehicle Identification Numbers (VINs) for flight and car
+booking. The example uses a radix value of `36` (case-insensitive) and an
+alphabet value of `'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'`. The function
+returns decrypted values in uppercase:
+
+```googlesql
+-- Decrypt booking code
+CREATE TEMP FUNCTION fpe_decrypt_pnr(
+  keyset BYTES, cipher_pnr STRING, tweak BYTES
+) RETURNS STRING AS (
+  fpe_decrypt_string(
+    keyset, UPPER(cipher_pnr), tweak, '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+  )
+);
+```
+
+The following example creates a user-defined function that decrypts
+12-character hexadecimal tokens and MAC addresses using a radix value of `16`,
+`input_length = 12`, and an alphabet value of `'0123456789abcdef'`. For
+`XX:XX:XX:XX:XX:XX` MAC addresses, it strips colons before decryption and
+restores them afterward. The function returns decrypted values in lowercase:
+
+```googlesql
+-- Decrypt 12-character hexadecimal tokens and MAC addresses
+CREATE TEMP FUNCTION fpe_decrypt_hex(
+  keyset BYTES, cipher_hex STRING, tweak BYTES
+) RETURNS STRING AS ((
+  SELECT IF(
+    REGEXP_CONTAINS(cipher_hex, r'^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$'),
+    REGEXP_REPLACE(dec, r'^(.{2})(.{2})(.{2})(.{2})(.{2})(.{2})$', r'\1:\2:\3:\4:\5:\6'),
+    dec
+  )
+  FROM (
+    SELECT fpe_decrypt_string(
+      keyset, REPLACE(LOWER(cipher_hex), ':', ''), tweak, '0123456789abcdef'
+    ) AS dec
+  )
+));
+```
+
+<!-- mdlint off(WHITESPACE_LINE_LENGTH) -->
+
+[nist]: https://csrc.nist.gov/pubs/sp/800/38/g/upd1/final
+
+[tink-keysets]: https://developers.google.com/tink/design/keysets
+
+[keys-new-keyset]: #keysnew_keyset
+
+<!-- mdlint on -->
+
+### `FPE_ENCRYPT`
+
+```googlesql
+FPE_ENCRYPT(keyset, data[, tweak])
+```
+
+**Description**
+
+Encrypts data using the
+[National Institute of Standards and Technology (NIST)][nist] FF1
+Format-Preserving Encryption (FPE) algorithm. FPE is deterministic for a
+given `keyset` and `tweak`. When values share the same keyset, tweak, and
+format, you can perform `JOIN`, `GROUP BY`, and `COUNT(DISTINCT)` directly on
+encrypted columns.
+
+**Definitions**
+
+* `keyset`: a serialized raw (cleartext) `BYTES` keyset returned by a `KEYS`
+  function such as [`KEYS.NEW_KEYSET`][keys-new-keyset]. The keyset contains a
+  [Tink keyset][tink-keysets] with an FF1 cryptographic key permanently
+  configured for one `radix` and one `input_length` (you can't reuse a keyset
+  across values with different lengths or radices).
+
+  * A raw keyset contains unencrypted cryptographic key material directly in
+    SQL. Use this option only for testing. You can generate a raw keyset by
+    using the [`KEYS.NEW_KEYSET` function][keys-new-keyset].
+
+  
+
+  * The radix is the number of unique characters in the allowed alphabet. For
+    example, the radix is `10` for decimal digits (0-9), and `62` for
+    alphanumeric (0-9, A-Z, a-z) characters.
+
+  * The input length is the fixed number of characters or digits per value. For
+    example, the input length is `6` for the middle digits of a credit card or
+    an airline booking code, and `9` for US Social Security numbers (SSNs).
+* `data`: an `ARRAY<INT64>` that contains the data to encrypt. Each element must
+  be an integer in the range `[0, radix - 1]`, and `ARRAY_LENGTH(data)` must
+  match the `input_length` configured in `keyset`. If `data` contains a `NULL`
+  element, contains an integer outside `[0, radix - 1]`, or has a length that
+  doesn't match `input_length`, the function returns an error, or it returns
+  `NULL` when it's called with the `SAFE.` prefix.
+* `tweak`: a `BYTES` value that is contextually bound to data to provide
+  cryptographic domain separation. Each unique keyset and tweak combination
+  results in a unique ciphertext for a given input. `tweak` is optional and
+  defaults to `b''`.
+
+Note: If `keyset`,
+`data`, or `tweak` is `NULL`, the function returns `NULL`.
+
+**Return type**
+
+`ARRAY<INT64>`
+
+**Examples**
+
+The following example encrypts an array of integers representing digits:
+
+```googlesql
+-- Replace b'example_keyset' with a serialized FPE_FF1 Tink keyset (radix = 10, input_length = 10)
+SELECT FPE_ENCRYPT(b'example_keyset', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], b'example_tweak') AS encrypted_data;
+```
+
+The following example encrypts data from a table:
+
+```googlesql
+-- Replace b'example_keyset' with a serialized FPE_FF1 Tink keyset (radix = 10, input_length = 9)
+WITH CustomerData AS (
+  SELECT 1 AS customer_id, [1, 2, 3, 4, 5, 6, 7, 8, 9] AS ssn_digits UNION ALL
+  SELECT 2, [9, 8, 7, 6, 5, 4, 3, 2, 1]
+)
+SELECT
+  customer_id,
+  FPE_ENCRYPT(b'example_keyset', ssn_digits, b'ssn_tweak') AS encrypted_ssn
+FROM CustomerData;
+```
+
+The following example creates a helper user-defined function
+(`fpe_encrypt_string`) that encrypts strings over any custom `alphabet` and is
+used by the format-specific examples that follow. Ensure `alphabet` contains
+`radix` unique characters and that every character in `plaintext` exists in
+`alphabet`. Otherwise `STRPOS(alphabet, c) - 1` evaluates to `-1` and
+`FPE_ENCRYPT` returns an `Input element out of bounds` error:
+
+```googlesql
+-- Universal string encryption function (alphabet length must equal keyset radix)
+CREATE TEMP FUNCTION fpe_encrypt_string(
+  keyset BYTES,
+  plaintext STRING,
+  tweak BYTES,
+  alphabet STRING
+) RETURNS STRING AS ((
+  -- Stage 3: Map each encrypted integer back to its character and join in order
+  SELECT STRING_AGG(SPLIT(alphabet, '')[OFFSET(digit)], '' ORDER BY off)
+  FROM UNNEST(
+    -- Stage 2: Encrypt the 0-based integer array
+    FPE_ENCRYPT(
+      keyset,
+      -- Stage 1: Map input string characters to 0-based alphabet indices
+      (SELECT ARRAY_AGG(STRPOS(alphabet, c) - 1 ORDER BY off)
+       FROM UNNEST(SPLIT(plaintext, '')) AS c WITH OFFSET off),
+      tweak
+    )
+  ) AS digit WITH OFFSET off
+));
+```
+
+The following example creates a user-defined function for `XXXX-XXXX-XXXX-XXXX`
+credit card numbers using a keyset with `radix = 10` and `input_length = 6`. It
+preserves the first six digits (the Bank Identification Number), the last four
+digits, and the hyphens while encrypting the middle six digits and binding the
+visible digits into the tweak:
+
+```googlesql
+-- Mask function (encrypts middle 6 digits and binds visible BIN + last 4 digits into tweak)
+CREATE TEMP FUNCTION fpe_mask_card_preserve_bin(
+  keyset BYTES, raw_card STRING, tweak BYTES
+) RETURNS STRING AS (
+  CONCAT(
+    SUBSTR(raw_card, 1, 7),
+    REGEXP_REPLACE(
+      fpe_encrypt_string(
+        keyset,
+        REPLACE(SUBSTR(raw_card, 8, 7), '-', ''),
+        CONCAT(
+          tweak,
+          b':',
+          CAST(CONCAT(SUBSTR(raw_card, 1, 4), SUBSTR(raw_card, 6, 2), SUBSTR(raw_card, 16, 4)) AS BYTES)
+        ),
+        '0123456789'
+      ),
+      r'^(\d{2})(\d{4})$',
+      r'\1-\2'
+    ),
+    SUBSTR(raw_card, 15, 5)
+  )
+);
+```
+
+The following example creates a user-defined function that encrypts US Social
+Security Numbers (SSNs) in `XXX-XX-XXXX` format using a radix of `10`,
+`input_length = 9`, and an alphabet value of `'0123456789'`:
+
+```googlesql
+-- Encrypt SSN (9 digits, preserving XXX-XX-XXXX format)
+CREATE TEMP FUNCTION fpe_encrypt_ssn(
+  keyset BYTES, ssn STRING, tweak BYTES
+) RETURNS STRING AS (
+  REGEXP_REPLACE(
+    fpe_encrypt_string(keyset, REPLACE(ssn, '-', ''), tweak, '0123456789'),
+    r'^(\d{3})(\d{2})(\d{4})$',
+    r'\1-\2-\3'
+  )
+);
+```
+
+The following example creates a user-defined function that encrypts
+alphanumeric customer IDs and tokens using a radix value of `62`
+(case-sensitive) and an alphabet value of
+`'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'`:
+
+```googlesql
+-- Encrypt alphanumeric customer ID
+CREATE TEMP FUNCTION fpe_encrypt_customer_id(
+  keyset BYTES, id STRING, tweak BYTES
+) RETURNS STRING AS (
+  fpe_encrypt_string(
+    keyset, id, tweak,
+    '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+  )
+);
+```
+
+The following example creates a user-defined function that encrypts Passenger
+Name Records (PNRs) and Vehicle Identification Numbers (VINs) for flight and car
+booking. The example uses a radix value of `36` (case-insensitive) and an
+alphabet value of `'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'`. The function
+converts input to uppercase before encrypting, so lowercase and uppercase
+values produce the same ciphertext:
+
+```googlesql
+-- Encrypt booking PNRs and VINs
+CREATE TEMP FUNCTION fpe_encrypt_pnr(
+  keyset BYTES, pnr_vin STRING, tweak BYTES
+) RETURNS STRING AS (
+  fpe_encrypt_string(
+    keyset, UPPER(pnr_vin), tweak,
+    '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+  )
+);
+```
+
+The following example creates a user-defined function that encrypts
+12-character hexadecimal tokens and MAC addresses using a radix value of `16`,
+`input_length = 12`, and an alphabet value of `'0123456789abcdef'`. For
+`XX:XX:XX:XX:XX:XX` MAC addresses, it strips colons before encryption and
+restores them afterward. The function converts input to lowercase before
+encrypting, so uppercase and lowercase values produce the same ciphertext:
+
+```googlesql
+-- Encrypt 12-character hexadecimal tokens and MAC addresses
+CREATE TEMP FUNCTION fpe_encrypt_hex(
+  keyset BYTES, hex_str STRING, tweak BYTES
+) RETURNS STRING AS ((
+  SELECT IF(
+    REGEXP_CONTAINS(hex_str, r'^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$'),
+    REGEXP_REPLACE(enc, r'^(.{2})(.{2})(.{2})(.{2})(.{2})(.{2})$', r'\1:\2:\3:\4:\5:\6'),
+    enc
+  )
+  FROM (
+    SELECT fpe_encrypt_string(
+      keyset, REPLACE(LOWER(hex_str), ':', ''), tweak, '0123456789abcdef'
+    ) AS enc
+  )
+));
+```
+
+<!-- mdlint off(WHITESPACE_LINE_LENGTH) -->
+
+[nist]: https://csrc.nist.gov/pubs/sp/800/38/g/upd1/final
+[tink-keysets]: https://developers.google.com/tink/design/keysets
+
+[keys-new-keyset]: #keysnew_keyset
+
+<!-- mdlint on -->
 
 ## GQL functions
 
@@ -27431,7 +28042,33 @@ FROM
  +--------------------+--------------------+--------------------*/
 ```
 
+The following example uses [wildcard and descendant JSONPath operators][json-exists-wildcards-and-descendant]
+to check whether matching fields exist across object members (`.*`), array
+elements (`[*]`), or nested descendants (`..`):
+
+```googlesql
+SELECT
+  JSON_EXISTS(data, '$.*.room') AS any_class_has_room,
+  JSON_EXISTS(data, '$.math.students[*].age') AS any_student_has_age,
+  JSON_EXISTS(data, '$..name') AS descendant_name,
+  JSON_EXISTS(data, '$..[*].grade') AS descendant_array_grade
+FROM
+  UNNEST(
+    [
+      JSON '{"math": {"students": [{"name": "Jane"}, {"name": "John", "age": 20}]}, "art": {"room": 101, "students": []}}'
+    ]
+  ) AS data;
+
+/*--------------------+---------------------+-----------------+------------------------+
+ | any_class_has_room | any_student_has_age | descendant_name | descendant_array_grade |
+ +--------------------+---------------------+-----------------+------------------------+
+ | true               | true                | true            | false                  |
+ +--------------------+---------------------+-----------------+------------------------*/
+```
+
 [JSONPath-format]: #JSONPath_format
+
+[json-exists-wildcards-and-descendant]: #jsonpath_wildcards_and_descendant
 
 ### `JSON_EXISTS_ALL`
 
@@ -28986,11 +29623,39 @@ SELECT JSON_QUERY(JSON '{"a": null}', "$.a"); -- Returns a JSON 'null'
 SELECT JSON_QUERY(JSON '{"a": null}', "$.b"); -- Returns a SQL NULL
 ```
 
+The following example uses
+[wildcard and descendant JSONPath operators][json-query-wildcards-and-descendant]
+to extract JSON data. When a path matches a single value, the function returns
+that value. When a path matches zero values or multiple values, the function
+returns `NULL`.
+
+```googlesql
+SELECT
+  JSON_QUERY(data, '$.*.teacher') AS no_match,
+  JSON_QUERY(data, '$.*.room') AS wildcard_single_match,
+  JSON_QUERY(data, '$..age') AS descendant_single_match,
+  JSON_QUERY(data, '$..name') AS multiple_matches
+FROM
+  UNNEST(
+    [
+      JSON '{"math": {"students": [{"name": "Jane"}, {"name": "John", "age": 20}]}, "art": {"room": 101, "students": []}}'
+    ]
+  ) AS data;
+
+/*----------+-----------------------+-------------------------+------------------+
+ | no_match | wildcard_single_match | descendant_single_match | multiple_matches |
+ +----------+-----------------------+-------------------------+------------------+
+ | NULL     | 101                   | 20                      | NULL             |
+ +----------+-----------------------+-------------------------+------------------*/
+```
+
 [JSONPath-format]: #JSONPath_format
 
 [differences-json-and-string]: #differences_json_and_string
 
 [JSONPath-mode]: #JSONPath_mode
+
+[json-query-wildcards-and-descendant]: #jsonpath_wildcards_and_descendant
 
 ### `JSON_QUERY_ARRAY`
 
@@ -33969,7 +34634,16 @@ FROM t;
  +-------------+---------------------+-----------+-------------------*/
 ```
 
+#### Wildcard and descendant JSONPath operators
+
+You can use the
+[wildcard (`.*`, `[*]`) and recursive descendant (`..`) JSONPath operators][diff-jsonpath-wildcards-and-descendant]
+only with `JSON` inputs. Using these operators with a JSON-formatted `STRING`
+input returns an error.
+
 [JSON-type]: https://github.com/google/googlesql/blob/master/docs/data-types.md#json_type
+
+[diff-jsonpath-wildcards-and-descendant]: #jsonpath_wildcards_and_descendant
 
 ### JSON encodings 
 <a id="json_encodings"></a>
@@ -34654,8 +35328,127 @@ The JSONPath format supports these operators:
       </td>
     </tr>
 
+    <tr>
+      <td><code>.*</code></td>
+      <td>
+        Child wildcard operator. Matches all member values of a JSON object.
+      </td>
+      <td>
+        <p>
+          JSON:<br />
+          <code>JSON '{"a": {"x": 1}, "b": {"y": 2}}'</code>
+        </p>
+        <p>
+          JSON path:<br />
+          <code>"$.*.x"</code>
+        </p>
+        <p>
+          JSON result:<br />
+          <code>1</code>
+        </p>
+      </td>
+    </tr>
+    <tr>
+      <td><code>[*]</code></td>
+      <td>
+        Subscript wildcard operator. Matches all elements of a JSON array.
+      </td>
+      <td>
+        <p>
+          JSON:<br />
+          <code>JSON '{"a": [{"x": 1}, {"y": 2}]}'</code>
+        </p>
+        <p>
+          JSON path:<br />
+          <code>"$.a[*].x"</code>
+        </p>
+        <p>
+          JSON result:<br />
+          <code>1</code>
+        </p>
+      </td>
+    </tr>
+    <tr>
+      <td><code>..</code></td>
+      <td>
+        Recursive descendant operator. Recursively searches the current value
+        and all nested JSON objects and arrays for the following member name
+        (<code>..key</code> or <code>.."key"</code>), array index
+        (<code>..[index]</code>), or wildcard (<code>..*</code> or
+        <code>..[*]</code>).
+      </td>
+      <td>
+        <p>
+          JSON:<br />
+          <code>JSON '{"class": {"students": [{"name": "Jane"}]}}'</code>
+        </p>
+        <p>
+          JSON path:<br />
+          <code>"$..name"</code>
+        </p>
+        <p>
+          JSON result:<br />
+          <code>"Jane"</code>
+        </p>
+      </td>
+    </tr>
+
   </tbody>
 </table>
+
+#### Wildcard and descendant operators 
+<a id="jsonpath_wildcards_and_descendant"></a>
+
+When a JSONPath contains a wildcard (`.*`, `[*]`) or recursive descendant (`..`)
+operator, the following rules apply:
+
++   **Supported functions and inputs**: The following functions support these
+    operators only for `JSON` inputs:
+    +   [`JSON_QUERY`][jsonpath-format-json-query]
+    +   [`JSON_VALUE`][jsonpath-format-json-value]
+    +   [`JSON_QUERY_ARRAY`][jsonpath-format-json-query-array]
+    +   [`JSON_VALUE_ARRAY`][jsonpath-format-json-value-array]
+    +   [`JSON_EXISTS`][jsonpath-format-json-exists]
+    +   [`JSON_EXISTS_ANY`][jsonpath-format-json-exists-any]
+    +   [`JSON_EXISTS_ALL`][jsonpath-format-json-exists-all]
++   **Unsupported uses**: Using these operators with any of the following
+    produces an error:
+    +   JSON-formatted `STRING` inputs
+    +   `JSON_EXTRACT*` functions
+    +   JSON mutator functions
++   **Multiple matches**: Each function evaluates candidate branches
+    independently and ignores branches that don't match. If a path chains
+    multiple `..` operators (for example, `$..a..b`), each traversal path counts
+    as a separate match, even if multiple paths reach the same value.
+    +   For extraction functions (`JSON_QUERY`, `JSON_VALUE`,
+        `JSON_QUERY_ARRAY`, `JSON_VALUE_ARRAY`), if a path matches zero values
+        or more than one value, the function returns SQL `NULL`. If a path
+        matches a single value, the function extracts and converts that value
+        according to its usual rules. For example, `JSON_VALUE` returns SQL
+        `NULL` if the matched value isn't a scalar.
+    +   For predicate functions (`JSON_EXISTS`, `JSON_EXISTS_ANY`,
+        `JSON_EXISTS_ALL`), a path exists if it matches one or more values
+        (including JSON `null`), and doesn't exist if it matches zero
+        values.
++   **Container type matching**: Every step in the path matches only its
+    corresponding container type:
+    +   `.key`, `."key"`, and `.*` match JSON object members only. To match the
+        literal key `*`, use `."*"` or `.."*"`.
+    +   `[index]` and `[*]` match JSON array elements only.
+
+[jsonpath-format-json-query]: #json_query
+
+[jsonpath-format-json-value]: #json_value
+
+[jsonpath-format-json-query-array]: #json_query_array
+
+[jsonpath-format-json-value-array]: #json_value_array
+
+[jsonpath-format-json-exists]: #json_exists
+
+[jsonpath-format-json-exists-any]: #json_exists_any
+
+[jsonpath-format-json-exists-all]: #json_exists_all
 
 ## Map functions
 
@@ -51245,10 +52038,29 @@ GoogleSQL supports the following time series functions.
 </tr>
 
 <tr>
+  <td><a href="#hop"><code>HOP</code></a>
+</td>
+  <td>
+    Assigns each row of a table to one or more fixed-size time windows, which
+    can overlap.
+    
+  </td>
+</tr>
+
+<tr>
   <td><a href="#timestamp_bucket"><code>TIMESTAMP_BUCKET</code></a>
 </td>
   <td>
     Gets the lower bound of the timestamp bucket that contains a timestamp.
+  </td>
+</tr>
+
+<tr>
+  <td><a href="#tumble"><code>TUMBLE</code></a>
+</td>
+  <td>
+    Assigns each row of a table to a fixed-size, non-overlapping time window.
+    
   </td>
 </tr>
 
@@ -51484,6 +52296,325 @@ FROM some_datetimes;
 
 [interval-parts]: https://github.com/google/googlesql/blob/master/docs/data-types.md#interval_datetime_parts
 
+### `HOP`
+
+```googlesql
+HOP(
+  input_table,
+  timestamp_column,
+  window_size,
+  step_size
+  [, origin => origin_timestamp ]
+)
+```
+
+**Description**
+
+Assigns each row of a table to one or more fixed-size time windows that can
+overlap, known as *hop windows*, based on a timestamp in the row. `HOP` returns
+the columns of the input table, followed by two `TIMESTAMP` columns,
+`WINDOW_START` and `WINDOW_END`, that contain the boundaries of a window for
+each row. Because a row can be in more than one window, `HOP` returns one
+output row for each window that contains the row.
+
+**Definitions**
+
++   `input_table`: The table to divide into windows. Pass a table name preceded
+    by the `TABLE` keyword, such as `TABLE Bids`, or a subquery enclosed in
+    parentheses. If you
+    call `HOP` with the
+    [`CALL` pipe
+    operator][hop-call-pipe-operator],
+    omit this argument. `HOP` uses the pipe input table as its input
+    table.
++   `timestamp_column`: A `STRING` literal that contains the path to the
+    timestamp for each row, such as `'bid_time'` or `'details.bid_time'`. The
+    timestamp must have the `TIMESTAMP` or
+    `google.protobuf.Timestamp` type. For more information, see
+    [Timestamp column
+    paths][hop-timestamp-paths].
++   `window_size`: An `INTERVAL` value that represents how long each window
+    lasts. The interval must be greater than or equal to `step_size` and can't
+    contain `MONTH` or `YEAR` parts.
++   `step_size`: An `INTERVAL` value that represents how often a new window
+    starts. The interval must be greater than zero and can't contain `MONTH` or
+    `YEAR` parts or combine a `DAY` part with smaller parts.
++   `origin_timestamp`: A `TIMESTAMP` value for the optional `origin` named
+    argument. Window boundaries are aligned to this point in time and extend
+    in both directions from it. If you omit `origin`, the default is
+    `1970-01-01 00:00:00 UTC`.
+
+**Details**
+
+`HOP` assigns rows to windows in two steps:
+
+1.  **Define the windows.** A window starts at `origin_timestamp`, and another
+    window starts every `step_size` before and after it. Each window lasts
+    `window_size` and includes its start time but not its end time.
+1.  **Assign each row to windows.** For each input row, `HOP` finds every
+    window that contains the row's timestamp. `HOP` returns one output row for
+    each of these windows, with `WINDOW_START` and `WINDOW_END` set to the
+    start and end of that window.
+
+For example, if `window_size` is 10 minutes and `step_size` is five minutes, a
+new 10-minute window starts every five minutes: one window from 08:00 to
+08:10, one from 08:05 to 08:15, one from 08:10 to 08:20, and so on. A row with
+the timestamp 08:07 is in the first two windows, so `HOP` returns two output
+rows for it.
+
+If `window_size` is a multiple of `step_size`, each row is in exactly
+`window_size / step_size` windows. Otherwise, the number of windows can differ
+by one from row to row. If `window_size` is equal to `step_size`, the windows
+don't overlap and each row is in exactly one window, which is the
+same as [`TUMBLE`][hop-tumble] with the same `window_size` and
+`origin`.
+
+The default origin, `1970-01-01 00:00:00 UTC`, is midnight UTC on a Thursday.
+As a result, by default, if `step_size` is a whole number of days, windows start
+at midnight UTC, and if `step_size` is seven days, windows start on Thursdays.
+To align windows differently, set `origin` to a time when you want a window to
+start, such as midnight on a Monday in your time zone. Because a `DAY` part
+represents exactly 24 hours, windows that are aligned to local midnight don't
+stay aligned after a daylight saving time change.
+
+`HOP` is a [passthrough table-valued
+function][hop-passthrough-tvfs], so the columns, pseudocolumns, and table
+aliases of the input table remain available after the call. Before it adds the
+`WINDOW_START` and `WINDOW_END` columns, `HOP` removes the existing
+columns, pseudocolumns, and table aliases named
+`window_start` and `window_end` (case-insensitive) from the input table. As a
+result, these names always refer to the columns that `HOP`
+adds. For more information, see [Columns that a
+passthrough table-valued function removes][hop-removed-columns].
+
+If the input table is a [value table][hop-value-tables], the output is a
+regular table instead of a value table, because `HOP` adds
+columns. For more information, see [Passthrough
+table-valued functions and value
+tables][hop-passthrough-value-tables].
+
+**Rules and errors**
+
+Pass all arguments except `origin` by position. You can pass `origin` only by
+name. `window_size`, `step_size`, and `origin_timestamp` can be any expressions
+of the required types, but they currently can't reference columns of an outer
+query.
+
+The following rules apply:
+
++   If the timestamp for a row is `NULL`, `HOP` returns one output row for the
+    input row, with `NULL` values for `WINDOW_START` and `WINDOW_END`.
++   `HOP` doesn't guarantee the order of output rows.
+
+`HOP` produces an error if any of the following are true, even if your query
+doesn't use `WINDOW_START` or `WINDOW_END`:
+
++   `timestamp_column` isn't a string literal, is `NULL` or empty, or doesn't
+    follow the [timestamp column path rules][hop-timestamp-paths].
++   `window_size` or `step_size` is `NULL`, zero, or negative, or contains a
+    `MONTH` or `YEAR` part.
++   `step_size` combines a `DAY` part with smaller parts.
++   `step_size` is greater than `window_size`.
++   `origin_timestamp` is `NULL`, or you pass it by position.
++   The input table is a value table whose row type isn't a
+    `STRUCT` or a protocol
+    buffer.
+
+`HOP` also produces an error if a window boundary is outside the range of
+`TIMESTAMP` values. This can happen for timestamps near the minimum or maximum
+`TIMESTAMP` value. Depending on the query engine, `HOP` might also produce an
+error if a row is in too many windows, for example, if `window_size` is much
+larger than `step_size`.
+
+<a id="hop_timestamp_column_paths"></a>
+
+**Timestamp column paths**
+
+The `timestamp_column` argument contains a path to the timestamp for each row.
+The path consists of one or more names separated by dots (`.`):
+
++   The first name is the name of a column in the input
+    table, or, if the input table is a value table, the
+    name of a field in the row type. The column can't be a
+    passthrough column, which is a column that you can access only through a
+    table alias, such
+    as a column that you remove with the `DROP` pipe operator.
++   Each additional name is the name of a field in the preceding
+    `STRUCT` or protocol buffer value.
+
+For example, the path `'details.bid_time'` refers to the `bid_time` field of
+the `details` column.
+
+The following rules apply to the path:
+
++   Column names and `STRUCT` field names are
+    case-insensitive. Protocol buffer field names are
+    case-sensitive.
++   Each name must match exactly one column or field. For example, if the input
+    table has two columns with the first name in the path, `HOP`
+    produces an error.
++   To use a name that contains characters other than ASCII letters, digits,
+    and underscores, enclose the name in backticks, such as
+    `` 'details.`bid time`' ``. If the first name starts with a digit, enclose
+    it in backticks too. Reserved keywords don't need backticks.
++   The path can't contain array element access, such as `'prices[0]'`, or
+    whitespace outside backticks. The path also can't
+    refer to repeated fields, map fields, or protocol buffer
+    extensions.
++   The value at the end of the path must have the `TIMESTAMP`
+    type or the `google.protobuf.Timestamp`
+    type. `DATE` and `DATETIME` values aren't
+    supported. A protocol buffer
+    field with an annotation that represents a timestamp, such as
+    `[(googlesql.format) = TIMESTAMP_MICROS]`, is treated as a `TIMESTAMP`
+    value.
+
+`HOP` converts `google.protobuf.Timestamp` values to `TIMESTAMP` values
+in the same way as the [`FROM_PROTO`][hop-from-proto] function.
+
+If any value along the path is `NULL`, or if a protocol buffer field along the
+path isn't set, the timestamp for the row is `NULL`, even if the field has a
+default value.
+
+**Return type**
+
+`TABLE`
+
+**Examples**
+
+The following example assigns each bid to the 10-minute windows that contain
+the time of the bid. A window starts every five minutes, so each bid appears in
+two windows:
+
+```googlesql
+WITH Bids AS (
+  SELECT TIMESTAMP '2025-01-01 08:07:00' AS bid_time, 'B' AS item, 2 AS price UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:11:00', 'D', 3 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:17:00', 'F', 6
+)
+SELECT item, window_start, window_end
+FROM HOP(TABLE Bids, 'bid_time', INTERVAL 10 MINUTE, INTERVAL 5 MINUTE)
+ORDER BY bid_time, window_start;
+
+-- Display of results may differ, depending upon the environment and time zone where this query was executed.
+/*------+---------------------------------------------+---------------------------------------------+
+ | item | window_start                                | window_end                                  |
+ +------+---------------------------------------------+---------------------------------------------+
+ | B    | 2025-01-01 08:00:00.000 America/Los_Angeles | 2025-01-01 08:10:00.000 America/Los_Angeles |
+ | B    | 2025-01-01 08:05:00.000 America/Los_Angeles | 2025-01-01 08:15:00.000 America/Los_Angeles |
+ | D    | 2025-01-01 08:05:00.000 America/Los_Angeles | 2025-01-01 08:15:00.000 America/Los_Angeles |
+ | D    | 2025-01-01 08:10:00.000 America/Los_Angeles | 2025-01-01 08:20:00.000 America/Los_Angeles |
+ | F    | 2025-01-01 08:10:00.000 America/Los_Angeles | 2025-01-01 08:20:00.000 America/Los_Angeles |
+ | F    | 2025-01-01 08:15:00.000 America/Los_Angeles | 2025-01-01 08:25:00.000 America/Los_Angeles |
+ +------+---------------------------------------------+---------------------------------------------*/
+```
+
+The following example computes moving totals: the total price and number of
+bids in 10-minute windows that start every five minutes. Because the windows
+overlap, each bid counts toward two windows:
+
+```googlesql
+WITH Bids AS (
+  SELECT TIMESTAMP '2025-01-01 08:05:00' AS bid_time, 'A' AS item, 4 AS price UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:07:00', 'B', 2 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:09:00', 'C', 5 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:11:00', 'D', 3 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:13:00', 'E', 1 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:17:00', 'F', 6 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:35:00', 'G', 7
+)
+SELECT window_start, window_end, SUM(price) AS total_price, COUNT(*) AS num_bids
+FROM HOP(TABLE Bids, 'bid_time', INTERVAL 10 MINUTE, INTERVAL 5 MINUTE)
+GROUP BY window_start, window_end
+ORDER BY window_start;
+
+-- Display of results may differ, depending upon the environment and time zone where this query was executed.
+/*---------------------------------------------+---------------------------------------------+-------------+----------+
+ | window_start                                | window_end                                  | total_price | num_bids |
+ +---------------------------------------------+---------------------------------------------+-------------+----------+
+ | 2025-01-01 08:00:00.000 America/Los_Angeles | 2025-01-01 08:10:00.000 America/Los_Angeles | 11          | 3        |
+ | 2025-01-01 08:05:00.000 America/Los_Angeles | 2025-01-01 08:15:00.000 America/Los_Angeles | 15          | 5        |
+ | 2025-01-01 08:10:00.000 America/Los_Angeles | 2025-01-01 08:20:00.000 America/Los_Angeles | 10          | 3        |
+ | 2025-01-01 08:15:00.000 America/Los_Angeles | 2025-01-01 08:25:00.000 America/Los_Angeles | 6           | 1        |
+ | 2025-01-01 08:30:00.000 America/Los_Angeles | 2025-01-01 08:40:00.000 America/Los_Angeles | 7           | 1        |
+ | 2025-01-01 08:35:00.000 America/Los_Angeles | 2025-01-01 08:45:00.000 America/Los_Angeles | 7           | 1        |
+ +---------------------------------------------+---------------------------------------------+-------------+----------*/
+```
+
+In the following example, the window size of 10 minutes isn't a multiple of
+the step size of four minutes, so the number of windows for each bid depends on
+its timestamp. Bid `C` is in three windows, and bid `D` is in two windows:
+
+```googlesql
+WITH Bids AS (
+  SELECT TIMESTAMP '2025-01-01 08:09:00' AS bid_time, 'C' AS item UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:11:00', 'D'
+)
+SELECT item, window_start, window_end
+FROM HOP(TABLE Bids, 'bid_time', INTERVAL 10 MINUTE, INTERVAL 4 MINUTE)
+ORDER BY bid_time, window_start;
+
+-- Display of results may differ, depending upon the environment and time zone where this query was executed.
+/*------+---------------------------------------------+---------------------------------------------+
+ | item | window_start                                | window_end                                  |
+ +------+---------------------------------------------+---------------------------------------------+
+ | C    | 2025-01-01 08:00:00.000 America/Los_Angeles | 2025-01-01 08:10:00.000 America/Los_Angeles |
+ | C    | 2025-01-01 08:04:00.000 America/Los_Angeles | 2025-01-01 08:14:00.000 America/Los_Angeles |
+ | C    | 2025-01-01 08:08:00.000 America/Los_Angeles | 2025-01-01 08:18:00.000 America/Los_Angeles |
+ | D    | 2025-01-01 08:04:00.000 America/Los_Angeles | 2025-01-01 08:14:00.000 America/Los_Angeles |
+ | D    | 2025-01-01 08:08:00.000 America/Los_Angeles | 2025-01-01 08:18:00.000 America/Los_Angeles |
+ +------+---------------------------------------------+---------------------------------------------*/
+```
+
+The following example calls `HOP` with the `CALL` pipe operator, and uses
+`origin` to start windows one minute after each multiple of five minutes:
+
+```googlesql
+WITH Bids AS (
+  SELECT TIMESTAMP '2025-01-01 08:07:00' AS bid_time, 'B' AS item, 2 AS price UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:11:00', 'D', 3 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:17:00', 'F', 6
+)
+FROM Bids
+|> CALL HOP(
+     'bid_time',
+     INTERVAL 10 MINUTE,
+     INTERVAL 5 MINUTE,
+     origin => TIMESTAMP '2025-01-01 08:01:00')
+|> AGGREGATE SUM(price) AS total_price GROUP BY window_start, window_end
+|> ORDER BY window_start;
+
+-- Display of results may differ, depending upon the environment and time zone where this query was executed.
+/*---------------------------------------------+---------------------------------------------+-------------+
+ | window_start                                | window_end                                  | total_price |
+ +---------------------------------------------+---------------------------------------------+-------------+
+ | 2025-01-01 08:01:00.000 America/Los_Angeles | 2025-01-01 08:11:00.000 America/Los_Angeles | 2           |
+ | 2025-01-01 08:06:00.000 America/Los_Angeles | 2025-01-01 08:16:00.000 America/Los_Angeles | 5           |
+ | 2025-01-01 08:11:00.000 America/Los_Angeles | 2025-01-01 08:21:00.000 America/Los_Angeles | 9           |
+ | 2025-01-01 08:16:00.000 America/Los_Angeles | 2025-01-01 08:26:00.000 America/Los_Angeles | 6           |
+ +---------------------------------------------+---------------------------------------------+-------------*/
+```
+
+<!-- mdlint off(WHITESPACE_LINE_LENGTH) -->
+
+[hop-call-pipe-operator]: https://github.com/google/googlesql/blob/master/docs/pipe-syntax.md#call_pipe_operator
+
+[hop-timestamp-paths]: #hop_timestamp_column_paths
+
+[hop-tumble]: #tumble
+
+[hop-passthrough-tvfs]: https://github.com/google/googlesql/blob/master/docs/query-syntax.md#passthrough_tvfs
+
+[hop-removed-columns]: https://github.com/google/googlesql/blob/master/docs/query-syntax.md#passthrough_tvf_removed_columns
+
+[hop-value-tables]: https://github.com/google/googlesql/blob/master/docs/data-model.md#value_tables
+
+[hop-passthrough-value-tables]: https://github.com/google/googlesql/blob/master/docs/query-syntax.md#passthrough_tvf_value_tables
+
+[hop-from-proto]: #from_proto
+
+<!-- mdlint on -->
+
 ### `TIMESTAMP_BUCKET`
 
 ```googlesql
@@ -51603,6 +52734,359 @@ FROM some_timestamps;
 [interval-single]: https://github.com/google/googlesql/blob/master/docs/data-types.md#single_datetime_part_interval
 
 [interval-parts]: https://github.com/google/googlesql/blob/master/docs/data-types.md#interval_datetime_parts
+
+### `TUMBLE`
+
+```googlesql
+TUMBLE(
+  input_table,
+  timestamp_column,
+  window_size
+  [, origin => origin_timestamp ]
+)
+```
+
+**Description**
+
+Assigns each row of a table to a fixed-size, non-overlapping time window, known
+as a *tumbling window*, based on a timestamp in the row. `TUMBLE` returns the
+columns of the input table, followed by two `TIMESTAMP` columns,
+`WINDOW_START` and `WINDOW_END`, that contain the boundaries of the window for
+each row.
+
+**Definitions**
+
++   `input_table`: The table to divide into windows. Pass a table name preceded
+    by the `TABLE` keyword, such as `TABLE Bids`, or a subquery enclosed in
+    parentheses. If you
+    call `TUMBLE` with the
+    [`CALL` pipe
+    operator][tumble-call-pipe-operator], omit this argument. `TUMBLE` uses the pipe input table
+    as its input table.
++   `timestamp_column`: A `STRING` literal that contains the path to the
+    timestamp for each row, such as `'bid_time'` or `'details.bid_time'`. The
+    timestamp must have the `TIMESTAMP` or
+    `google.protobuf.Timestamp` type. For more information, see
+    [Timestamp column
+    paths][tumble-timestamp-paths].
++   `window_size`: An `INTERVAL` value that represents the duration of each
+    window. The interval must be greater than zero and can't contain `MONTH` or
+    `YEAR` parts or combine a `DAY` part with smaller parts.
++   `origin_timestamp`: A `TIMESTAMP` value for the optional `origin` named
+    argument. Window boundaries are aligned to this point in time and extend
+    in both directions from it. If you omit `origin`, the default is
+    `1970-01-01 00:00:00 UTC`.
+
+**Details**
+
+`TUMBLE` divides time into consecutive windows of equal size, without gaps or
+overlaps. Window boundaries are at `origin_timestamp + N * window_size`, where
+`N` is any integer. Each window includes its start time but not its end time.
+For each input row, `TUMBLE` returns exactly one output row, in which
+`WINDOW_START` and `WINDOW_END` are the boundaries of the window that contains
+the row's timestamp. For a row with the timestamp `ts`,
+`WINDOW_START` is equal to
+`TIMESTAMP_BUCKET(ts, window_size, origin_timestamp)`. For more information, see
+[`TIMESTAMP_BUCKET`][tumble-timestamp-bucket].
+
+The default origin, `1970-01-01 00:00:00 UTC`, is midnight UTC on a Thursday.
+As a result, by default, windows that are a whole number of days long start at
+midnight UTC, and seven-day windows start on Thursdays. To align windows
+differently, set `origin` to a time when you want a window to start, such as
+midnight on a Monday in your time zone. Because a `DAY` part represents exactly
+24 hours, windows that are aligned to local midnight don't stay aligned after a
+daylight saving time change.
+
+`TUMBLE` is a [passthrough table-valued
+function][tumble-passthrough-tvfs], so the columns, pseudocolumns, and table
+aliases of the input table remain available after the call. Before it adds the
+`WINDOW_START` and `WINDOW_END` columns, `TUMBLE` removes the existing
+columns, pseudocolumns, and table aliases named
+`window_start` and `window_end` (case-insensitive) from the input table. As a
+result, these names always refer to the columns that `TUMBLE`
+adds. For more information, see [Columns that a
+passthrough table-valued function removes][tumble-removed-columns].
+
+If the input table is a [value table][tumble-value-tables], the output is a
+regular table instead of a value table, because `TUMBLE` adds
+columns. For more information, see [Passthrough
+table-valued functions and value
+tables][tumble-passthrough-value-tables].
+
+**Rules and errors**
+
+Pass all arguments except `origin` by position. You can pass `origin` only by
+name. `window_size` and `origin_timestamp` can be any expressions of the
+required types, but they currently can't reference columns of an outer query.
+
+The following rules apply:
+
++   If the timestamp for a row is `NULL`, `WINDOW_START` and `WINDOW_END` are
+    `NULL` for that row.
++   `TUMBLE` doesn't guarantee the order of output rows.
+
+`TUMBLE` produces an error if any of the following are true, even if your
+query doesn't use `WINDOW_START` or `WINDOW_END`:
+
++   `timestamp_column` isn't a string literal, is `NULL` or empty, or doesn't
+    follow the [timestamp column path rules][tumble-timestamp-paths].
++   `window_size` is `NULL`, zero, or negative, contains a `MONTH` or `YEAR`
+    part, or combines a `DAY` part with smaller parts.
++   `origin_timestamp` is `NULL`, or you pass it by position.
++   The input table is a value table whose row type isn't a
+    `STRUCT` or a protocol
+    buffer.
+
+`TUMBLE` also produces an error if a window boundary that the query uses is
+outside the range of `TIMESTAMP` values. This can happen for timestamps near the
+minimum or maximum `TIMESTAMP` value.
+
+<a id="tumble_timestamp_column_paths"></a>
+
+**Timestamp column paths**
+
+The `timestamp_column` argument contains a path to the timestamp for each row.
+The path consists of one or more names separated by dots (`.`):
+
++   The first name is the name of a column in the input
+    table, or, if the input table is a value table, the
+    name of a field in the row type. The column can't be a
+    passthrough column, which is a column that you can access only through a
+    table alias, such
+    as a column that you remove with the `DROP` pipe operator.
++   Each additional name is the name of a field in the preceding
+    `STRUCT` or protocol buffer value.
+
+For example, the path `'details.bid_time'` refers to the `bid_time` field of
+the `details` column.
+
+The following rules apply to the path:
+
++   Column names and `STRUCT` field names are
+    case-insensitive. Protocol buffer field names are
+    case-sensitive.
++   Each name must match exactly one column or field. For example, if the input
+    table has two columns with the first name in the path, `TUMBLE`
+    produces an error.
++   To use a name that contains characters other than ASCII letters, digits,
+    and underscores, enclose the name in backticks, such as
+    `` 'details.`bid time`' ``. If the first name starts with a digit, enclose
+    it in backticks too. Reserved keywords don't need backticks.
++   The path can't contain array element access, such as `'prices[0]'`, or
+    whitespace outside backticks. The path also can't
+    refer to repeated fields, map fields, or protocol buffer
+    extensions.
++   The value at the end of the path must have the `TIMESTAMP`
+    type or the `google.protobuf.Timestamp`
+    type. `DATE` and `DATETIME` values aren't
+    supported. A protocol buffer
+    field with an annotation that represents a timestamp, such as
+    `[(googlesql.format) = TIMESTAMP_MICROS]`, is treated as a `TIMESTAMP`
+    value.
+
+`TUMBLE` converts `google.protobuf.Timestamp` values to `TIMESTAMP` values
+in the same way as the [`FROM_PROTO`][tumble-from-proto] function.
+
+If any value along the path is `NULL`, or if a protocol buffer field along the
+path isn't set, the timestamp for the row is `NULL`, even if the field has a
+default value.
+
+**Return type**
+
+`TABLE`
+
+**Examples**
+
+The following example assigns each bid to a 10-minute window, based on the
+time of the bid:
+
+```googlesql
+WITH Bids AS (
+  SELECT TIMESTAMP '2025-01-01 08:05:00' AS bid_time, 'A' AS item, 4 AS price UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:07:00', 'B', 2 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:09:00', 'C', 5 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:11:00', 'D', 3 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:13:00', 'E', 1 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:17:00', 'F', 6 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:35:00', 'G', 7
+)
+SELECT item, window_start, window_end
+FROM TUMBLE(TABLE Bids, 'bid_time', INTERVAL 10 MINUTE)
+ORDER BY bid_time;
+
+-- Display of results may differ, depending upon the environment and time zone where this query was executed.
+/*------+---------------------------------------------+---------------------------------------------+
+ | item | window_start                                | window_end                                  |
+ +------+---------------------------------------------+---------------------------------------------+
+ | A    | 2025-01-01 08:00:00.000 America/Los_Angeles | 2025-01-01 08:10:00.000 America/Los_Angeles |
+ | B    | 2025-01-01 08:00:00.000 America/Los_Angeles | 2025-01-01 08:10:00.000 America/Los_Angeles |
+ | C    | 2025-01-01 08:00:00.000 America/Los_Angeles | 2025-01-01 08:10:00.000 America/Los_Angeles |
+ | D    | 2025-01-01 08:10:00.000 America/Los_Angeles | 2025-01-01 08:20:00.000 America/Los_Angeles |
+ | E    | 2025-01-01 08:10:00.000 America/Los_Angeles | 2025-01-01 08:20:00.000 America/Los_Angeles |
+ | F    | 2025-01-01 08:10:00.000 America/Los_Angeles | 2025-01-01 08:20:00.000 America/Los_Angeles |
+ | G    | 2025-01-01 08:30:00.000 America/Los_Angeles | 2025-01-01 08:40:00.000 America/Los_Angeles |
+ +------+---------------------------------------------+---------------------------------------------*/
+```
+
+The following example computes the total price and number of bids in each
+10-minute window. Windows without bids don't appear in the results:
+
+```googlesql
+WITH Bids AS (
+  SELECT TIMESTAMP '2025-01-01 08:05:00' AS bid_time, 'A' AS item, 4 AS price UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:07:00', 'B', 2 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:09:00', 'C', 5 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:11:00', 'D', 3 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:13:00', 'E', 1 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:17:00', 'F', 6 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:35:00', 'G', 7
+)
+SELECT window_start, window_end, SUM(price) AS total_price, COUNT(*) AS num_bids
+FROM TUMBLE(TABLE Bids, 'bid_time', INTERVAL 10 MINUTE)
+GROUP BY window_start, window_end
+ORDER BY window_start;
+
+-- Display of results may differ, depending upon the environment and time zone where this query was executed.
+/*---------------------------------------------+---------------------------------------------+-------------+----------+
+ | window_start                                | window_end                                  | total_price | num_bids |
+ +---------------------------------------------+---------------------------------------------+-------------+----------+
+ | 2025-01-01 08:00:00.000 America/Los_Angeles | 2025-01-01 08:10:00.000 America/Los_Angeles | 11          | 3        |
+ | 2025-01-01 08:10:00.000 America/Los_Angeles | 2025-01-01 08:20:00.000 America/Los_Angeles | 10          | 3        |
+ | 2025-01-01 08:30:00.000 America/Los_Angeles | 2025-01-01 08:40:00.000 America/Los_Angeles | 7           | 1        |
+ +---------------------------------------------+---------------------------------------------+-------------+----------*/
+```
+
+The following example uses `origin` to start windows five minutes after each
+multiple of 10 minutes:
+
+```googlesql
+WITH Bids AS (
+  SELECT TIMESTAMP '2025-01-01 08:05:00' AS bid_time, 'A' AS item, 4 AS price UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:07:00', 'B', 2 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:09:00', 'C', 5 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:11:00', 'D', 3 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:13:00', 'E', 1 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:17:00', 'F', 6 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:35:00', 'G', 7
+)
+SELECT window_start, window_end, SUM(price) AS total_price
+FROM
+  TUMBLE(
+    TABLE Bids,
+    'bid_time',
+    INTERVAL 10 MINUTE,
+    origin => TIMESTAMP '2025-01-01 08:05:00')
+GROUP BY window_start, window_end
+ORDER BY window_start;
+
+-- Display of results may differ, depending upon the environment and time zone where this query was executed.
+/*---------------------------------------------+---------------------------------------------+-------------+
+ | window_start                                | window_end                                  | total_price |
+ +---------------------------------------------+---------------------------------------------+-------------+
+ | 2025-01-01 08:05:00.000 America/Los_Angeles | 2025-01-01 08:15:00.000 America/Los_Angeles | 15          |
+ | 2025-01-01 08:15:00.000 America/Los_Angeles | 2025-01-01 08:25:00.000 America/Los_Angeles | 6           |
+ | 2025-01-01 08:35:00.000 America/Los_Angeles | 2025-01-01 08:45:00.000 America/Los_Angeles | 7           |
+ +---------------------------------------------+---------------------------------------------+-------------*/
+```
+
+In the following example, the timestamp is a field in a `STRUCT` column, so
+`timestamp_column` contains a path:
+
+```googlesql
+WITH Bids AS (
+  SELECT 'A' AS item, STRUCT(TIMESTAMP '2025-01-01 08:05:00' AS bid_time, 'web' AS channel) AS details UNION ALL
+  SELECT 'D', STRUCT(TIMESTAMP '2025-01-01 08:11:00', 'mobile')
+)
+SELECT item, details.channel, window_start, window_end
+FROM TUMBLE(TABLE Bids, 'details.bid_time', INTERVAL 10 MINUTE)
+ORDER BY item;
+
+-- Display of results may differ, depending upon the environment and time zone where this query was executed.
+/*------+---------+---------------------------------------------+---------------------------------------------+
+ | item | channel | window_start                                | window_end                                  |
+ +------+---------+---------------------------------------------+---------------------------------------------+
+ | A    | web     | 2025-01-01 08:00:00.000 America/Los_Angeles | 2025-01-01 08:10:00.000 America/Los_Angeles |
+ | D    | mobile  | 2025-01-01 08:10:00.000 America/Los_Angeles | 2025-01-01 08:20:00.000 America/Los_Angeles |
+ +------+---------+---------------------------------------------+---------------------------------------------*/
+```
+
+The following example calls `TUMBLE` with the `CALL` pipe operator, which
+passes the pipe input table as the input table:
+
+```googlesql
+WITH Bids AS (
+  SELECT TIMESTAMP '2025-01-01 08:05:00' AS bid_time, 'A' AS item, 4 AS price UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:07:00', 'B', 2 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:09:00', 'C', 5 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:11:00', 'D', 3 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:13:00', 'E', 1 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:17:00', 'F', 6 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:35:00', 'G', 7
+)
+FROM Bids
+|> CALL TUMBLE('bid_time', INTERVAL 10 MINUTE)
+|> AGGREGATE SUM(price) AS total_price GROUP BY window_start, window_end
+|> ORDER BY window_start;
+
+-- Display of results may differ, depending upon the environment and time zone where this query was executed.
+/*---------------------------------------------+---------------------------------------------+-------------+
+ | window_start                                | window_end                                  | total_price |
+ +---------------------------------------------+---------------------------------------------+-------------+
+ | 2025-01-01 08:00:00.000 America/Los_Angeles | 2025-01-01 08:10:00.000 America/Los_Angeles | 11          |
+ | 2025-01-01 08:10:00.000 America/Los_Angeles | 2025-01-01 08:20:00.000 America/Los_Angeles | 10          |
+ | 2025-01-01 08:30:00.000 America/Los_Angeles | 2025-01-01 08:40:00.000 America/Los_Angeles | 7           |
+ +---------------------------------------------+---------------------------------------------+-------------*/
+```
+
+The following example finds the largest 10-minute total in each 30-minute
+window by aggregating the output of one `TUMBLE` call and passing the result to
+another `TUMBLE` call:
+
+```googlesql
+WITH Bids AS (
+  SELECT TIMESTAMP '2025-01-01 08:05:00' AS bid_time, 'A' AS item, 4 AS price UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:07:00', 'B', 2 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:09:00', 'C', 5 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:11:00', 'D', 3 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:13:00', 'E', 1 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:17:00', 'F', 6 UNION ALL
+  SELECT TIMESTAMP '2025-01-01 08:35:00', 'G', 7
+)
+FROM Bids
+|> CALL TUMBLE('bid_time', INTERVAL 10 MINUTE)
+|> AGGREGATE SUM(price) AS total_price GROUP BY window_start AS ten_minute_start
+|> CALL TUMBLE('ten_minute_start', INTERVAL 30 MINUTE)
+|> AGGREGATE MAX(total_price) AS max_10_minute_total GROUP BY window_start, window_end
+|> ORDER BY window_start;
+
+-- Display of results may differ, depending upon the environment and time zone where this query was executed.
+/*---------------------------------------------+---------------------------------------------+---------------------+
+ | window_start                                | window_end                                  | max_10_minute_total |
+ +---------------------------------------------+---------------------------------------------+---------------------+
+ | 2025-01-01 08:00:00.000 America/Los_Angeles | 2025-01-01 08:30:00.000 America/Los_Angeles | 11                  |
+ | 2025-01-01 08:30:00.000 America/Los_Angeles | 2025-01-01 09:00:00.000 America/Los_Angeles | 7                   |
+ +---------------------------------------------+---------------------------------------------+---------------------*/
+```
+
+<!-- mdlint off(WHITESPACE_LINE_LENGTH) -->
+
+[tumble-call-pipe-operator]: https://github.com/google/googlesql/blob/master/docs/pipe-syntax.md#call_pipe_operator
+
+[tumble-timestamp-paths]: #tumble_timestamp_column_paths
+
+[tumble-timestamp-bucket]: #timestamp_bucket
+
+[tumble-passthrough-tvfs]: https://github.com/google/googlesql/blob/master/docs/query-syntax.md#passthrough_tvfs
+
+[tumble-removed-columns]: https://github.com/google/googlesql/blob/master/docs/query-syntax.md#passthrough_tvf_removed_columns
+
+[tumble-value-tables]: https://github.com/google/googlesql/blob/master/docs/data-model.md#value_tables
+
+[tumble-passthrough-value-tables]: https://github.com/google/googlesql/blob/master/docs/query-syntax.md#passthrough_tvf_value_tables
+
+[tumble-from-proto]: #from_proto
+
+<!-- mdlint on -->
 
 ## Timestamp functions
 

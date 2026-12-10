@@ -102,6 +102,7 @@ void ProvidedColumnsOf{{node.name}}(const {{node.name}}* node,
  # endif
 # endfor
 void AddProvidedColumns(const ResolvedNode* node, ColumnSetBuilder& b) {
+  if (node == nullptr) return;
   switch (node->node_kind()) {
 # for node in nodes
  # if node.provided_columns_body
@@ -147,25 +148,19 @@ std::string ColumnSetToString(const ColumnSet* set) {
       "Out of stack space due to deeply nested query expression during " \
       "column visibility validation")
 
-ColumnVisibilityChecker::ColumnVisibilityChecker()
-    : ColumnVisibilityChecker(Options()) {}
-
-ColumnVisibilityChecker::ColumnVisibilityChecker(Options options)
-    : options_(options) {}
-
-absl::Status ColumnVisibilityChecker::CheckRoot(const ResolvedNode* node) {
+absl::Status ColumnVisibilityChecker::CheckRoot(
+    const ResolvedNode* node, const ColumnSet* visible_columns) {
   GOOGLESQL_RET_CHECK(node != nullptr);
   error_node_ = nullptr;
-  recorded_envs_.clear();
-  recorded_sets_.clear();
-  return CheckNode(node, Env());
-}
-
-const ColumnVisibilityChecker::RecordedEnv*
-ColumnVisibilityChecker::GetRecordedEnv(const ResolvedNode* node) const {
-  auto it = recorded_envs_.find(node);
-  if (it == recorded_envs_.end()) return nullptr;
-  return &it->second;
+  if (visible_columns != nullptr) {
+    for (const ResolvedColumn& column : *visible_columns) {
+      GOOGLESQL_RET_CHECK(column.IsInitialized());
+    }
+    if (visible_columns->empty()) {
+      visible_columns = nullptr;
+    }
+  }
+  return CheckNode(node, Env{.visible = visible_columns});
 }
 
 const ColumnVisibilityChecker::ColumnSet*
@@ -215,11 +210,6 @@ absl::Status ColumnVisibilityChecker::CheckColumnRef(
 
 absl::Status ColumnVisibilityChecker::CheckColumnList(const ResolvedScan* node,
                                                       const ColumnSet* scope) {
-  if (options_.record_environments) {
-    RecordedEnv& recorded = recorded_envs_[node];
-    recorded.has_column_list_scope = true;
-    recorded.column_list_scope = scope;
-  }
   for (const ResolvedColumn& column : node->column_list_untracked()) {
     if (!Contains(scope, column)) {
       return MakeError(node, "column_list", column, "its column_list_scope",
@@ -232,9 +222,7 @@ absl::Status ColumnVisibilityChecker::CheckColumnList(const ResolvedScan* node,
 absl::Status ColumnVisibilityChecker::CheckNode(const ResolvedNode* node,
                                                 const Env& env) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
-  if (options_.record_environments) {
-    recorded_envs_[node].env = env;
-  }
+  GOOGLESQL_RET_CHECK(node != nullptr);
   switch (node->node_kind()) {
 # for node in nodes
  # if not node.is_abstract

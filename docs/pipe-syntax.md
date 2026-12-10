@@ -1459,6 +1459,13 @@ different argument instead, use `INPUT TABLE`. For more details, see
 
 If `[AS] alias` is present, this adds a table alias for the TVF output table.
 
+If the TVF is a [passthrough TVF][call-passthrough-tvfs], the columns and table
+aliases of the pipe input table remain available after the
+call. Adding a table alias to the call is
+equivalent to calling the TVF without a table alias and then using the `AS`
+pipe operator. For more information, see [Add a table alias to a passthrough
+TVF call][call-passthrough-tvf-alias].
+
 Multiple TVFs can be called by writing consecutive `|> CALL` operators.
 
 **Examples**
@@ -1535,6 +1542,10 @@ FROM input_table
 [table-function-calls]: https://github.com/google/googlesql/blob/master/docs/query-syntax.md#table_function_calls
 
 [tvfs-multi-table-args]: #tvfs_multi_table_args
+
+[call-passthrough-tvfs]: https://github.com/google/googlesql/blob/master/docs/query-syntax.md#passthrough_tvfs
+
+[call-passthrough-tvf-alias]: https://github.com/google/googlesql/blob/master/docs/query-syntax.md#passthrough_tvf_alias
 
 ### `ORDER BY` pipe operator 
 <a id="order_by_pipe_operator"></a>

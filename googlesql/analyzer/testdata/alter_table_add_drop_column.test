@@ -792,3 +792,50 @@ AlterTableStmt
 |           +-expression=
 |             +-Literal(type=INT64, value=1)
 +-is_if_exists=TRUE
+==
+
+# Add column with default value on non-existing table with IF EXISTS.
+# Regression test for b/591816126.
+# Literal replacement is disabled because default value expressions don't
+# support query parameters.
+[language_features=NONE,+COLUMN_DEFAULT_VALUE]
+[no_enable_literal_replacement]
+ALTER TABLE IF EXISTS non_existing_table ADD COLUMN foo INT64 DEFAULT 1;
+--
+AlterTableStmt
++-name_path=non_existing_table
++-alter_action_list=
+| +-AddColumnAction
+|   +-is_if_not_exists=FALSE
+|   +-column_definition=
+|     +-ColumnDefinition
+|       +-name="foo"
+|       +-type=INT64
+|       +-column=non_existing_table.foo#1
+|       +-default_value=
+|         +-ColumnDefaultValue
+|           +-expression=
+|           | +-Literal(type=INT64, value=1)
+|           +-sql="1"
++-is_if_exists=TRUE
+==
+
+# Add column with default value referencing itself or a column added earlier in
+# the same statement, on non-existing table with IF EXISTS (disallowed).
+[language_features=NONE,+COLUMN_DEFAULT_VALUE]
+[no_enable_literal_replacement]
+ALTER TABLE IF EXISTS non_existing_table
+  ADD COLUMN foo INT64,
+  ADD COLUMN bar INT64 DEFAULT {{bar|foo}} + 1;
+--
+ALTERNATION GROUP: bar
+--
+ERROR: Default value expressions cannot reference columns [at 3:32]
+  ADD COLUMN bar INT64 DEFAULT bar + 1;
+                               ^
+--
+ALTERNATION GROUP: foo
+--
+ERROR: Default value expressions cannot reference columns [at 3:32]
+  ADD COLUMN bar INT64 DEFAULT foo + 1;
+                               ^

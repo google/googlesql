@@ -914,7 +914,7 @@ public class Value implements Serializable {
           return Hashing.combineUnordered(hashCodes).asInt();
         }
       case TYPE_DECLARATIVE:
-        return Objects.hash(type.hashCode(), backingValue.hashCode());
+        return Objects.hash(type, backingValue);
       default:
         // Shouldn't happen, but it's a bad idea to throw from hashCode().
         return super.hashCode();
@@ -1242,9 +1242,18 @@ public class Value implements Serializable {
     }
 
     if (type.isSimpleType()) {
-      // Floats and doubles like "inf" and "nan" need to be quoted.
-      if (type.isFloat() && (Float.isInfinite(getFloatValue()) || Float.isNaN(getFloatValue()))) {
-        return String.format("CAST(%s AS FLOAT)", GoogleSQLStrings.toStringLiteral(s));
+      if (type.isFloat()) {
+        float floatValue = getFloatValue();
+        // Floats and doubles like "inf" and "nan" need to be quoted.
+        if (Float.isInfinite(floatValue) || Float.isNaN(floatValue)) {
+          return String.format("CAST(%s AS FLOAT)", GoogleSQLStrings.toStringLiteral(s));
+        }
+        // Round-trip float formatting for ±Float.MAX_VALUE produces ±3.4028235e+38, which parses as
+        // an out-of-range DOUBLE literal when cast to FLOAT. Format as DOUBLE so the literal stays
+        // within FLOAT range.
+        if (Math.abs(floatValue) == Float.MAX_VALUE) {
+          s = Value.createDoubleValue(floatValue).shortDebugString();
+        }
       }
       if (type.isDouble()) {
         if (Double.isInfinite(getDoubleValue()) || Double.isNaN(getDoubleValue())) {

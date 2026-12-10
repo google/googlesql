@@ -172,8 +172,6 @@ ReferenceDriver::ReferenceDriver(
   }
 
   // TODO: Remove this once the feature is not in development.
-  language_options_.EnableLanguageFeature(googlesql::FEATURE_TUMBLE_HOP_TVFS);
-  // TODO: Remove this once the feature is not in development.
   language_options_.EnableLanguageFeature(
       googlesql::FEATURE_TYPE_MODIFIERS_IN_EXPLICIT_CONSTRUCTORS_AND_UDF);
   // Optional evaluator features need to be enabled "manually" here since we do
@@ -271,8 +269,7 @@ absl::Status ReferenceDriver::LoadProtoEnumTypes(
 
 absl::Status ReferenceDriver::AddTable(const std::string& table_name,
                                        const TestTable& table) {
-  GOOGLESQL_RETURN_IF_ERROR(
-      catalog_.AddTableWithStatus(table_name, table, language_options_));
+  GOOGLESQL_RETURN_IF_ERROR(catalog_.AddTable(table_name, table, language_options_));
   AddTableInternal(table_name, table);
   return absl::OkStatus();
 }
@@ -340,7 +337,8 @@ absl::Status ReferenceDriver::CreateDatabase(
 
 absl::Status ReferenceDriver::CreateDatabaseWithLeakyDescriptors(
     const TestDatabase& test_db) {
-  GOOGLESQL_RETURN_IF_ERROR(catalog_.SetTestDatabaseWithLeakyDescriptors(test_db));
+  GOOGLESQL_RETURN_IF_ERROR(
+      catalog_.SetTestDatabaseWithLeakyDescriptors(test_db, language_options_));
   return CreateDatabaseInternal(test_db);
 }
 
@@ -353,6 +351,9 @@ absl::Status ReferenceDriver::CreateDatabaseInternal(
   for (const auto& t : test_db.tables) {
     const std::string& table_name = t.first;
     const TestTable& test_table = t.second;
+    AddTableInternal(table_name, test_table);
+  }
+  for (const auto& [table_name, test_table] : test_db.lazy_tables) {
     AddTableInternal(table_name, test_table);
   }
 
@@ -829,7 +830,9 @@ static bool HasSuccessfulStatements(const MultiStmtResult& result_list) {
 
 static absl::StatusOr<Value> HandleCreateTableStatement(
     const ResolvedCreateTableStmtBase* create_table, const Value& output_value,
-    TypeFactory* type_factory, TestDatabase* database,
+    TypeFactory* type_factory,
+    const ReferenceDriver::ExecuteStatementOptions& options,
+    TestDatabase* database,
     ReferenceDriver::ExecuteStatementAuxOutput& aux_output) {
   // Insert the table into the database
   GOOGLESQL_RET_CHECK(database != nullptr);
@@ -895,23 +898,30 @@ static absl::StatusOr<Value> HandleCreateTableStatement(
 
   std::string table_name = absl::StrJoin(create_table->name_path(), ".");
   aux_output.created_table_names.push_back(table_name);
-  bool already_exists = googlesql_base::ContainsKey(database->tables, table_name);
+
+  auto& target_map = options.create_lazy_resolution_table
+                         ? database->lazy_tables
+                         : database->tables;
+  auto& other_map = options.create_lazy_resolution_table
+                        ? database->tables
+                        : database->lazy_tables;
+  // Violation of test preconditions if the table already exists in the wrong
+  // map. When `IF NOT EXISTS` or `OR REPLACE` are used in tests, it should
+  // always be with the same ColumnListMode.
+  GOOGLESQL_RET_CHECK(!other_map.contains(table_name));
+
   switch (create_table->create_mode()) {
     case ResolvedCreateTableStmtBase::CREATE_DEFAULT:
-      if (already_exists) {
+      if (!target_map.try_emplace(table_name, std::move(new_table)).second) {
         return googlesql_base::InvalidArgumentErrorBuilder()
                << "Table " << table_name << " already exists";
-      } else {
-        database->tables[table_name] = new_table;
       }
       break;
     case ResolvedCreateTableStmtBase::CREATE_IF_NOT_EXISTS:
-      if (!already_exists) {
-        database->tables[table_name] = new_table;
-      }
+      target_map.try_emplace(table_name, std::move(new_table));
       break;
     case ResolvedCreateTableStmtBase::CREATE_OR_REPLACE:
-      database->tables[table_name] = new_table;
+      target_map[table_name] = new_table;
       break;
     default:
       return googlesql_base::InvalidArgumentErrorBuilder()
@@ -1244,8 +1254,9 @@ ReferenceDriver::ExecuteStatementForReferenceDriverInternal(
         const ResolvedCreateTableStmtBase* create_table =
             sub_stmt->GetAs<ResolvedCreateTableStmtBase>();
         GOOGLESQL_RET_CHECK(create_table != nullptr);
-        sr.result = HandleCreateTableStatement(
-            create_table, output_value, type_factory(), database, aux_output);
+        sr.result = HandleCreateTableStatement(create_table, output_value,
+                                               type_factory(), options,
+                                               database, aux_output);
         break;
       }
       default:

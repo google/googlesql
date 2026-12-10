@@ -759,7 +759,7 @@ QueryStmt
         +-output_column_list=hop.[ts_col#7, WINDOW_START#8, WINDOW_END#9]
 ==
 
-[language_features=MAXIMUM{{,-TUMBLE_HOP_TVFS|}}]
+[language_features=MAXIMUM,-TUMBLE_HOP_TVFS]
 # TUMBLE fails when the TUMBLE_HOP_TVFS is not enabled.
 SELECT * FROM tumble(TABLE TableWithTimestampColumn, INTERVAL 1 DAY);
 --
@@ -768,7 +768,7 @@ SELECT * FROM tumble(TABLE TableWithTimestampColumn, INTERVAL 1 DAY);
               ^
 ==
 
-[language_features=MAXIMUM{{,-TUMBLE_HOP_TVFS|}}]
+[language_features=MAXIMUM,-TUMBLE_HOP_TVFS]
 # HOP fails when the TUMBLE_HOP_TVFS is not enabled.
 SELECT * FROM hop(TABLE TableWithTimestampColumn, INTERVAL 1 DAY, INTERVAL 1 HOUR);
 --

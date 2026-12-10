@@ -313,7 +313,7 @@ static absl::Status WriteValue(const google::protobuf::FieldDescriptor* field_de
     const absl::Status status = functions::EncodeFormattedDate(
         value.date_value(), format, &encoded_date);
     if (!status.ok()) {
-      return ::googlesql_base::StatusBuilder(status.code())
+      return googlesql_base::StatusBuilder(status.code())
              << "Cannot encode date " << value.FullDebugString()
              << " for field " << field_descr->full_name() << ": "
              << status.message();

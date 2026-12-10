@@ -171,7 +171,7 @@
 // tracks how the type gets used (e.g. what columns are accessed under it),
 // and holds its replacement Type, once computed.
 //
-// The rewrite happens in 4 steps.
+// The rewrite happens in 3 steps.
 //
 // 1. Traverse the resolved AST to collect information.
 //    (RowTypeCollectorVisitor)
@@ -184,25 +184,17 @@
 //    - For each RowOrTableType, derive the replacement STRUCT type, with the
 //      list of Columns it needs to bind in.
 //
-// 3. Traverse the resolved AST and rewrite all nodes that actively process
-//    RowOrTableTypes. (RowTypeRewriterVisitor)
-//    - Rewrite TableScans, ArrayScans, GetRowField, and Flatten to produce or
+// 3. Traverse the resolved AST in a single pass and rewrite both nodes that
+//    actively process RowOrTableTypes and all remaining columns, types, and
+//    function signatures that propagate them. (RowTypeRewriterVisitor)
+//    - Rewrite TableScans, TVFScans, ArrayScans, and GetRowField to produce or
 //      consume replacement STRUCTs rather than RowOrTableType.
-//
-// 4. Traverse the resolved AST and rewrite everything else that propagates
-//    RowOrTableTypes. (RowTypeColumnRewriterVisitor)
-//    - Every ResolvedColumn with a RowOrTableType type is replaced by a column
-//      with its replacement type.  This creates replacement columns lazily.
-//    - For every Type field (e.g. Types in ResolvedExpression, including
-//      ResolvedColumnRefs), if the Type is a RowOrTableType, replace it with
-//      its replacement type.
-//    - Update FunctionSignatures containing RowTypes to use their replacement
-//      types.
-//
-// The rewrites are all done locally and independently. Intermediate resolved
-// ASTs may be invalid, but after all rewrites are done, input and output
-// ResolvedColumns and Types line up for all nodes and the Resolved AST is
-// valid.
+//    - Replace every ResolvedColumn with a RowOrTableType by a replacement
+//      column (created lazily).
+//    - Replace every Type field with a RowOrTableType by its replacement type
+//      (and annotations).
+//    - Update FunctionSignatures containing RowOrTableTypes to use their
+//      replacement types.
 //
 // All column propagation happens automatically, including in operations that
 // create new ResolvedColumns (derived from old columns with RowTypes),
@@ -501,8 +493,8 @@ class State {
 
   // Get the replacement column for a ResolvedColumn that has a RowOrTableType.
   // Make that replacement column if we haven't seen `orig_column` before.
-  // This works in the second-pass visitor after RowOrTableType replacements
-  // have been created with MakeReplacementTypes.
+  // This works in the rewrite visitor after RowOrTableType replacements have
+  // been created with MakeReplacementTypes.
   absl::StatusOr<ResolvedColumn> FindOrAddReplacementColumn(
       const ResolvedColumn& orig_column) {
     GOOGLESQL_RET_CHECK(orig_column.type()->IsRowOrTable());
@@ -1076,16 +1068,23 @@ class ReadColumnsSet {
   std::vector<ResolvedColumn> resolved_columns_;
 };
 
-// The second-pass rewriter replaces the nodes that act directly on
-// RowOrTableTypes.
+// Single-pass rewriter that replaces all nodes, columns, types, and function
+// signatures involving RowOrTableTypes while preserving a valid Resolved AST.
 // This includes:
 // * Replace ResolvedTableScans, returning replacement STRUCTs.
+// * Update ResolvedTVFScans result schemas and callbacks.
 // * Replace ResolvedGetRowField with one of:
 //   - A ResolvedGetStructField, to get a field out of a replacement STRUCT.
 //   - A ResolvedColumnRef, if the replacement was a single non-STRUCT value.
 //   - A subquery, if this requires expanding a TABLE to multiple ROWs.
-// * Replace ResolvedArrayScan of a TableRefType with a subquery fetching
-//   rows of the joined table.
+// * Replace ResolvedArrayScan of a TableRefType with a join fetching rows of
+//   the joined table.
+// * Replace any ResolvedColumn with RowOrTableType with its replacement column
+//   (lazily created and cached in `State`).
+// * Replace any Type field with RowOrTableType with its replacement type (and
+//   annotation map).
+// * Rewrite signatures in ResolvedFunctionCallBase subclasses that reference
+//   RowOrTableTypes.
 class RowTypeRewriterVisitor : public ResolvedASTRewriteVisitor {
  public:
   explicit RowTypeRewriterVisitor(State& state,
@@ -1097,7 +1096,38 @@ class RowTypeRewriterVisitor : public ResolvedASTRewriteVisitor {
         function_call_builder_(function_call_builder),
         type_factory_(type_factory) {}
 
+  absl::Status VerifyStacksEmpty() const {
+    GOOGLESQL_RET_CHECK(tablescan_orig_columns_stack_.empty());
+    GOOGLESQL_RET_CHECK(getrowfield_original_type_stack_.empty());
+    GOOGLESQL_RET_CHECK(arrayscan_original_info_stack_.empty());
+    return absl::OkStatus();
+  }
+
  private:
+  struct ArrayScanInfo {
+    const Type* original_array_expr_type = nullptr;
+    ResolvedColumn original_element_column;
+  };
+
+  absl::Status PreVisitResolvedTableScan(
+      const ResolvedTableScan& node) override {
+    bool need_rewrite = node.read_as_row_type();
+    if (!need_rewrite) {
+      for (const ResolvedColumn& column : node.column_list()) {
+        if (column.type()->IsRowOrTable()) {
+          need_rewrite = true;
+          break;
+        }
+      }
+    }
+    if (need_rewrite) {
+      tablescan_orig_columns_stack_.push(node.column_list());
+    } else {
+      tablescan_orig_columns_stack_.push(std::nullopt);
+    }
+    return absl::OkStatus();
+  }
+
   absl::StatusOr<std::unique_ptr<const ResolvedNode>>
   PostVisitResolvedTableScan(
       std::unique_ptr<const ResolvedTableScan> node) override;
@@ -1117,9 +1147,14 @@ class RowTypeRewriterVisitor : public ResolvedASTRewriteVisitor {
       const ResolvedArrayScan& node) override {
     // ArrayScans for TableRefType must have exactly 1 expr. We also track
     // non-TableRefType exprs here, so that PostVisitResolvedArrayScan can get
-    // the pre-rewrite type and directly check if it's a TableRefType.
+    // the pre-rewrite type and original element column before
+    // PostVisitResolvedColumn remaps them.
     if (node.array_expr_list_size() == 1) {
-      arrayscan_original_type_stack_.push(node.array_expr_list()[0]->type());
+      GOOGLESQL_RET_CHECK_EQ(node.element_column_list_size(), 1);
+      arrayscan_original_info_stack_.push(ArrayScanInfo{
+          .original_array_expr_type = node.array_expr_list()[0]->type(),
+          .original_element_column = node.element_column_list(0),
+      });
     }
     return absl::OkStatus();
   }
@@ -1131,6 +1166,41 @@ class RowTypeRewriterVisitor : public ResolvedASTRewriteVisitor {
   absl::StatusOr<std::unique_ptr<const ResolvedNode>>
   PostVisitResolvedArrayScan(
       std::unique_ptr<const ResolvedArrayScan> array_scan) override;
+
+  absl::StatusOr<AnnotatedType> GetRewriteAnnotatedType(const Type* type);
+
+  absl::StatusOr<ResolvedColumn> PostVisitResolvedColumn(
+      const ResolvedColumn& column) override;
+  absl::StatusOr<AnnotatedType> PostVisitAnnotatedType(
+      const Type* type,
+      std::optional<const AnnotationMap*> annotation_map) override;
+
+  // If a FunctionArgumentType references RowOrTableType, return a rewrite
+  // referencing the replacement type.
+  absl::StatusOr<FunctionArgumentType> MapFunctionArgumentType(
+      const FunctionArgumentType& arg_type);
+
+  // Common PostVisit handler for all ResolvedFunctionCallBase subclasses.
+  // RowType and TableType cannot normally be passed as function inputs, but
+  // some rewriters may add them as function arguments. For example, we allow:
+  //   - Passing TableRefType to FLATTEN, the FLATTEN rewriter may pass them to
+  //     function calls.
+  //   - Referencing RowType fields from MEASURE expressions/grain locking, the
+  //     MEASURE rewriter may pass them to function calls.
+  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+  RewriteAnyResolvedFunctionCallBase(
+      std::unique_ptr<const ResolvedFunctionCallBase> node);
+
+  // All subclasses of ResolvedFunctionCallBase use the method above.
+  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+  PostVisitResolvedFunctionCall(
+      std::unique_ptr<const ResolvedFunctionCall> node) override;
+  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+  PostVisitResolvedAggregateFunctionCall(
+      std::unique_ptr<const ResolvedAggregateFunctionCall> node) override;
+  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+  PostVisitResolvedAnalyticFunctionCall(
+      std::unique_ptr<const ResolvedAnalyticFunctionCall> node) override;
 
   // Make a ResolvedScan that scans `table`, returning the post-rewrite
   // columns.
@@ -1171,33 +1241,30 @@ class RowTypeRewriterVisitor : public ResolvedASTRewriteVisitor {
 
   TypeFactory& type_factory_;
 
-  // Used by PreVisitX functions to store the original types before rewriting
-  // so that they can be used in the corresponding PostVisitX functions.
+  // Used by PreVisitX functions to store pre-rewrite types/columns before
+  // DefaultVisit runs PostVisitResolvedColumn/PostVisitAnnotatedType, so they
+  // can be used in the corresponding PostVisitX functions.
+  // ResolvedTableScan can nest via subqueries in `for_system_time_expr`.
+  std::stack<std::optional<std::vector<ResolvedColumn>>>
+      tablescan_orig_columns_stack_;
   std::stack<const RowOrTableType*> getrowfield_original_type_stack_;
-  std::stack<const Type*> arrayscan_original_type_stack_;
+  std::stack<ArrayScanInfo> arrayscan_original_info_stack_;
 };
 
 absl::StatusOr<std::unique_ptr<const ResolvedNode>>
 RowTypeRewriterVisitor::PostVisitResolvedTableScan(
     std::unique_ptr<const ResolvedTableScan> node) {
-  // We need a rewrite if the TableScan has `read_as_row_type` or it
-  // produces any RowOrTableType columns.
-  bool need_rewrite = node->read_as_row_type();
-  if (!need_rewrite) {
-    for (const ResolvedColumn& column : node->column_list()) {
-      if (column.type()->IsRowOrTable()) {
-        need_rewrite = true;
-        break;
-      }
-    }
-  }
-  if (!need_rewrite) {
+  GOOGLESQL_RET_CHECK(!tablescan_orig_columns_stack_.empty());
+  std::optional<std::vector<ResolvedColumn>> orig_resolved_columns_opt =
+      std::move(tablescan_orig_columns_stack_.top());
+  tablescan_orig_columns_stack_.pop();
+  if (!orig_resolved_columns_opt.has_value()) {
     return std::move(node);
   }
+  const std::vector<ResolvedColumn>& orig_resolved_columns =
+      *orig_resolved_columns_opt;
 
   const Table* table = node->table();
-  const std::vector<ResolvedColumn>& orig_resolved_columns =
-      node->column_list();
   GOOGLESQL_RET_CHECK(node->table_column_list_size() == 0);
   std::vector<const Column*> orig_table_columns;
   orig_table_columns.reserve(node->column_index_list_size());
@@ -1247,7 +1314,9 @@ RowTypeRewriterVisitor::PostVisitResolvedTVFScan(
 
   const TVFSignature& signature = *builder.signature();
   const TVFRelation& result_schema = signature.result_schema();
-  std::vector<ResolvedColumn> column_list = builder.release_column_list();
+  // `column_list` columns have already been rewritten by
+  // PostVisitResolvedColumn().
+  const std::vector<ResolvedColumn>& column_list = builder.column_list();
   const std::vector<int>& column_index_list = builder.column_index_list();
   GOOGLESQL_RET_CHECK(column_index_list.size() == column_list.size());
 
@@ -1258,14 +1327,6 @@ RowTypeRewriterVisitor::PostVisitResolvedTVFScan(
       result_schema.num_columns(), std::nullopt);
   for (int i = 0; i < column_index_list.size(); i++) {
     schema_idx_to_column_list_idx[column_index_list[i]] = i;
-  }
-
-  // In column list, replace ROW type with STRUCT replacement.
-  for (int i = 0; i < column_list.size(); i++) {
-    if (column_list[i].type()->IsRow()) {
-      GOOGLESQL_ASSIGN_OR_RETURN(column_list[i],
-                       state_.FindOrAddReplacementColumn(column_list[i]));
-    }
   }
 
   // In signature result schema, replace ROW type with STRUCT replacement.
@@ -1281,6 +1342,7 @@ RowTypeRewriterVisitor::PostVisitResolvedTVFScan(
     } else if (column_list_idx.has_value()) {
       // Is a ROW, column is in column_list: use the type from column_list.
       const ResolvedColumn& column = column_list[*column_list_idx];
+      GOOGLESQL_RET_CHECK(!column.type()->IsRowOrTable());
       replacement_type = column.type();
     } else {
       // Column was pruned from column_list, so must not be used in the AST:
@@ -1309,7 +1371,6 @@ RowTypeRewriterVisitor::PostVisitResolvedTVFScan(
                    signature.options().row_type_rewrite_callback(
                        signature, *new_result_schema));
 
-  builder.set_column_list(column_list);
   builder.set_signature(new_signature);
 
   return std::move(builder).Build();
@@ -1330,32 +1391,13 @@ RowTypeRewriterVisitor::PostVisitResolvedGetRowField(
                    state_.GetRewriteTypeState(rewrite_type));
 
   if (rewrite_type->IsRow()) {
-    // The expr of a GetRowField must be a ColumnRef, or it could have been a
-    // GetRowField, which would now have been rewritten to a GetStructField.
-    // We can directly use a GetStructField expr, but need to create a
-    // ColumnRef pointed to the replacement column.
-    GOOGLESQL_RET_CHECK(get_row_field->expr()->Is<ResolvedColumnRef>() ||
-              get_row_field->expr()->Is<ResolvedGetStructField>())
-        << "\n"
-        << get_row_field->DebugString();
-
+    // `expr` has already been rewritten by DefaultVisit (including ColumnRef,
+    // nested GetRowField, scalar subquery, etc.), so its type and annotations
+    // already match the replacement type.
     const Column* orig_field_column = get_row_field->column();
     auto builder = ToBuilder(std::move(get_row_field));
     std::unique_ptr<const ResolvedExpr> expr = builder.release_expr();
     GOOGLESQL_RET_CHECK_NE(expr, nullptr);
-
-    if (expr->Is<ResolvedColumnRef>()) {
-      const ResolvedColumnRef* orig_column_ref =
-          expr->GetAs<ResolvedColumnRef>();
-      const ResolvedColumn& orig_column = orig_column_ref->column();
-
-      GOOGLESQL_ASSIGN_OR_RETURN(const ResolvedColumn replacement_column,
-                       state_.FindOrAddReplacementColumn(orig_column));
-
-      // This MakeResolvedColumnRef builder propagates annotations.
-      expr = MakeResolvedColumnRef(replacement_column,
-                                   orig_column_ref->is_correlated());
-    }
 
     if (rewrite_type_state->made_struct()) {
       GOOGLESQL_ASSIGN_OR_RETURN(int field_idx,
@@ -1364,6 +1406,7 @@ RowTypeRewriterVisitor::PostVisitResolvedGetRowField(
       GOOGLESQL_RET_CHECK(rewrite_type_state->replacement_type_->IsStruct());
       const StructType* struct_type =
           rewrite_type_state->replacement_type_->AsStruct();
+      GOOGLESQL_RET_CHECK(expr->type()->Equals(struct_type));
 
       std::unique_ptr<ResolvedExpr> new_expr = MakeResolvedGetStructField(
           struct_type->field(field_idx).type, std::move(expr), field_idx);
@@ -1391,7 +1434,7 @@ RowTypeRewriterVisitor::PostVisitResolvedGetRowField(
 
     // We have `<table>.<field>`, where <table> has single-row TABLE type.
     // We are trying to fetch `read_column` from a row of `read_table`.
-    // `<table>` will be replaced by a struct later, containing the bound
+    // `<table>` has already been rewritten to a struct containing the bound
     // columns of `read_table`.
     //
     // We'll generate a ResolvedSubqueryExpr with a query like:
@@ -1404,13 +1447,16 @@ RowTypeRewriterVisitor::PostVisitResolvedGetRowField(
     //   WITH(<outer_table_type_column> AS <expr>, <the SubqueryExpr>)
 
     ResolvedColumn outer_table_type_column;
+    bool outer_col_is_correlated = false;
     std::vector<std::unique_ptr<const ResolvedComputedColumn>> with_assignments;
 
     if (get_row_field->expr()->Is<ResolvedColumnRef>()) {
       // The expression we want to reference from the subquery is just a column,
       // so we reference it with a correlated ResolvedColumnRef.
-      outer_table_type_column =
-          get_row_field->expr()->GetAs<ResolvedColumnRef>()->column();
+      const ResolvedColumnRef* orig_column_ref =
+          get_row_field->expr()->GetAs<ResolvedColumnRef>();
+      outer_table_type_column = orig_column_ref->column();
+      outer_col_is_correlated = orig_column_ref->is_correlated();
     } else {
       // The expression we want to reference from the subquery is more than
       // just a column.  We'll make a WITH expression to compute it and give
@@ -1424,13 +1470,12 @@ RowTypeRewriterVisitor::PostVisitResolvedGetRowField(
       with_assignments.push_back(MakeResolvedComputedColumn(
           outer_table_type_column, node_builder.release_expr()));
     }
-    // Make a correlated ResolvedColumnRef to point at the RowOrTableType column
+    GOOGLESQL_RET_CHECK(outer_table_type_column.type()->Equals(replacement_type));
+
+    // Make a correlated ResolvedColumnRef to point at the replacement column
     // from outside the subquery (maybe in a WITH expression).
-    // This ResolvedColumnRef reports its type as `replacement_type` so
-    // generating the Equals comparison below works.
-    // The ResolvedColumn inside will get replaced later.
     std::unique_ptr<const ResolvedColumnRef> table_type_column_ref =
-        MakeResolvedColumnRef(replacement_type, outer_table_type_column,
+        MakeResolvedColumnRef(outer_table_type_column,
                               /*is_correlated=*/true);
 
     // Compute Columns and ResolvedColumns we'll need to read.
@@ -1462,24 +1507,30 @@ RowTypeRewriterVisitor::PostVisitResolvedGetRowField(
                                            std::move(make_struct_expr),
                                            std::move(table_type_column_ref)));
 
-    ResolvedColumnList final_column_list = {read_resolved_column};
+    ResolvedColumn final_read_column = read_resolved_column;
+    if (final_read_column.type()->IsRowOrTable()) {
+      GOOGLESQL_ASSIGN_OR_RETURN(final_read_column,
+                       state_.FindOrAddReplacementColumn(final_read_column));
+    }
+
+    ResolvedColumnList final_column_list = {final_read_column};
     new_scan = MakeResolvedFilterScan(final_column_list, std::move(new_scan),
                                       std::move(filter_expr));
 
     // Make the correlated ResolvedSubqueryExpr containing those Scans.
     std::vector<std::unique_ptr<const ResolvedColumnRef>> parameter_refs;
     parameter_refs.push_back(MakeResolvedColumnRef(outer_table_type_column,
-                                                   /*is_correlated=*/false));
+                                                   outer_col_is_correlated));
 
     std::unique_ptr<const ResolvedExpr> new_expr = MakeResolvedSubqueryExpr(
-        read_column->GetType(), ResolvedSubqueryExpr::SCALAR,
+        final_read_column.type(), ResolvedSubqueryExpr::SCALAR,
         std::move(parameter_refs),
         /*in_expr=*/nullptr, std::move(new_scan));
 
     // If we need a WITH expression to produce the input ResolvedColumn,
     // wrap it around the SubqueryExpr.
     if (!with_assignments.empty()) {
-      new_expr = MakeResolvedWithExpr(read_column->GetType(),
+      new_expr = MakeResolvedWithExpr(final_read_column.type(),
                                       std::move(with_assignments),
                                       std::move(new_expr));
     }
@@ -1500,10 +1551,11 @@ RowTypeRewriterVisitor::PostVisitResolvedArrayScan(
     return std::move(array_scan);
   }
 
-  // Get the parent type before it was rewritten.
-  GOOGLESQL_RET_CHECK(!arrayscan_original_type_stack_.empty());
-  const Type* original_type = std::move(arrayscan_original_type_stack_.top());
-  arrayscan_original_type_stack_.pop();
+  // Get the parent type and original element column before they were rewritten.
+  GOOGLESQL_RET_CHECK(!arrayscan_original_info_stack_.empty());
+  ArrayScanInfo original_info = arrayscan_original_info_stack_.top();
+  arrayscan_original_info_stack_.pop();
+  const Type* original_type = original_info.original_array_expr_type;
   GOOGLESQL_RET_CHECK(!original_type->IsRow());
   if (!original_type->IsTable()) {
     return std::move(array_scan);
@@ -1543,9 +1595,10 @@ RowTypeRewriterVisitor::PostVisitResolvedArrayScan(
   GOOGLESQL_ASSIGN_OR_RETURN(const RewriteTypeState* array_rewrite_type_state,
                    state_.GetRewriteTypeState(table_type));
 
-  // Get the element type. It should be a RowType (not a TableRefType).
+  // Get the original element column. It should have a RowType (not a
+  // TableRefType).
   GOOGLESQL_RET_CHECK_EQ(array_scan->element_column_list_size(), 1);
-  const ResolvedColumn& element_column = array_scan->element_column_list(0);
+  const ResolvedColumn& element_column = original_info.original_element_column;
 
   GOOGLESQL_RET_CHECK(element_column.type()->IsRow())
       << "Bad element type: " << ColDebugString(element_column);
@@ -1582,7 +1635,8 @@ RowTypeRewriterVisitor::PostVisitResolvedArrayScan(
   if (array_scan_builder.is_outer()) {
     join_builder.set_join_type(ResolvedJoinScan::LEFT);
   }
-  // The final column list will be the same as in the original ArrayScan.
+  // The final column list has already been rewritten by
+  // PostVisitResolvedColumn().
   join_builder.set_column_list(array_scan_builder.column_list());
 
   // We read the columns needed for the key struct for the join, plus the
@@ -1607,20 +1661,14 @@ RowTypeRewriterVisitor::PostVisitResolvedArrayScan(
   // (containing the TableRefTypes's `bound_columns` for the join) and the
   // MakeStruct expression from the join rhs.
 
-  // The ArrayScan expression is the input TableRefType value.
-  // It'll be replaced by a struct storing the join key we need to use.
+  // The ArrayScan expression has already been rewritten to the replacement
+  // struct storing the join key we need to use.
   GOOGLESQL_RET_CHECK_EQ(array_scan_builder.array_expr_list().size(), 1);
   std::unique_ptr<const ResolvedExpr> array_expr_val =
       std::move(array_scan_builder.release_array_expr_list()[0]);
   ABSL_LOG(INFO) << "array_expr:\n" << array_expr_val->DebugString();
-
-  // Hack the type to be the replacement struct.  For now, it'll mismatch the
-  // content of the ResolvedExpr, but the expression body wil get replaced
-  // itself later.  Building Equals below requires matching types.
-  ResolvedExpr* mutable_array_expr =
-      const_cast<ResolvedExpr*>(array_expr_val.get());
-  mutable_array_expr->set_type(array_rewrite_type_state->replacement_type());
-  ABSL_LOG(INFO) << "Hacked array_expr:\n" << array_expr_val->DebugString();
+  GOOGLESQL_RET_CHECK(array_expr_val->type()->Equals(
+      array_rewrite_type_state->replacement_type()));
 
   GOOGLESQL_ASSIGN_OR_RETURN(auto join_expr,
                    function_call_builder_.Equal(std::move(struct_expr),
@@ -1797,196 +1845,139 @@ RowTypeRewriterVisitor::MakeRewriteExprForColumn(
   return std::move(output_expr);
 }
 
-// The final rewriter cleans up all remaining ResolvedColumns and Types to
-// propagate replacement columns and types cleanly.
-// This includes:
-//
-// * Replace any ResolvedColumn with RowOrTableType with a replacement column.
-//   - Create the replacement column when we see each column for the first time.
-//   - This doesn't distinguish ResolvedColumn creation from ResolvedColumn
-//     references. It doesn't matter which is seen first.
-//
-// * Replace any Type field (with type RowOrTableType) with the replacement
-// type.
-//   - This includes ResolvedColumnRefs and any other expressions that
-//     originally returned RowOrTableTypes.
-//
-// * Rewrite signatures in ResolvedFunctionCalls that reference RowOrTableTypes.
-//   - These must all be templated functions that had ANY types, so we can
-//     rewrite the concrete signatures to use replacement types.
-//
-// These rewrites, and those in the earlier rewriter, are all done
-// independently.  Intermediate Resolved ASTs may be invalid, but after all
-// rewrites are done, input and output ResolvedColumns and Types line up
-// for all nodes and the Resolved AST is valid.
-class RowTypeColumnRewriterVisitor : public ResolvedASTRewriteVisitor {
- public:
-  explicit RowTypeColumnRewriterVisitor(State& state, bool tableref_enabled)
-      : state_(state), tableref_enabled_(tableref_enabled) {}
+absl::StatusOr<AnnotatedType> RowTypeRewriterVisitor::GetRewriteAnnotatedType(
+    const Type* type) {
+  GOOGLESQL_RET_CHECK(type->IsRowOrTable());
+  const RowOrTableType* rewrite_type = type->AsRowOrTable();
+  GOOGLESQL_ASSIGN_OR_RETURN(const RewriteTypeState* rewrite_type_state,
+                   state_.GetRewriteTypeState(rewrite_type));
+  GOOGLESQL_RET_CHECK_NE(rewrite_type_state->replacement_type(), nullptr);
+  return AnnotatedType(rewrite_type_state->replacement_type(),
+                       rewrite_type_state->replacement_type_annotation_map());
+}
 
- private:
-  absl::StatusOr<const Type*> GetRewriteType(const Type* type) {
-    GOOGLESQL_RET_CHECK(type->IsRowOrTable());
-    const RowOrTableType* rewrite_type = type->AsRowOrTable();
-    GOOGLESQL_ASSIGN_OR_RETURN(const RewriteTypeState* rewrite_type_state,
-                     state_.GetRewriteTypeState(rewrite_type));
-    GOOGLESQL_RET_CHECK_NE(rewrite_type_state->replacement_type(), nullptr);
-    return rewrite_type_state->replacement_type();
+absl::StatusOr<ResolvedColumn> RowTypeRewriterVisitor::PostVisitResolvedColumn(
+    const ResolvedColumn& column) {
+  if (!HasRewriteType(column.type())) {
+    return column;
   }
+  return state_.FindOrAddReplacementColumn(column);
+}
 
-  absl::StatusOr<AnnotatedType> GetRewriteAnnotatedType(const Type* type) {
-    GOOGLESQL_RET_CHECK(type->IsRowOrTable());
-    const RowOrTableType* rewrite_type = type->AsRowOrTable();
-    GOOGLESQL_ASSIGN_OR_RETURN(const RewriteTypeState* rewrite_type_state,
-                     state_.GetRewriteTypeState(rewrite_type));
-    GOOGLESQL_RET_CHECK_NE(rewrite_type_state->replacement_type(), nullptr);
-    return AnnotatedType(rewrite_type_state->replacement_type(),
-                         rewrite_type_state->replacement_type_annotation_map());
+absl::StatusOr<AnnotatedType> RowTypeRewriterVisitor::PostVisitAnnotatedType(
+    const Type* type, std::optional<const AnnotationMap*> annotation_map) {
+  if (!HasRewriteType(type)) {
+    return AnnotatedType(type, annotation_map.value_or(nullptr));
   }
+  return GetRewriteAnnotatedType(type);
+}
 
-  absl::StatusOr<ResolvedColumn> PostVisitResolvedColumn(
-      const ResolvedColumn& column) override {
-    if (!HasRewriteType(column.type())) {
-      return column;
-    }
-    return state_.FindOrAddReplacementColumn(column);
+absl::StatusOr<FunctionArgumentType>
+RowTypeRewriterVisitor::MapFunctionArgumentType(
+    const FunctionArgumentType& arg_type) {
+  if (!HasRewriteType(arg_type)) {
+    return arg_type;
   }
+  // TODO: Support annotations here.
+  GOOGLESQL_ASSIGN_OR_RETURN(AnnotatedType new_type,
+                   GetRewriteAnnotatedType(arg_type.type()));
+  return FunctionArgumentType(new_type.type, arg_type.options(),
+                              arg_type.num_occurrences());
+}
 
-  absl::StatusOr<AnnotatedType> PostVisitAnnotatedType(
-      const Type* type,
-      std::optional<const AnnotationMap*> annotation_map) override {
-    if (!HasRewriteType(type)) {
-      return AnnotatedType(type, annotation_map.value_or(nullptr));
-    }
-    return GetRewriteAnnotatedType(type);
-  }
+absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+RowTypeRewriterVisitor::RewriteAnyResolvedFunctionCallBase(
+    std::unique_ptr<const ResolvedFunctionCallBase> node) {
+  const FunctionSignature& signature = node->signature();
 
-  // If a FunctionArgumentType reference RowOrTableType, return a rewrite
-  // referencing the replacement type.
-  absl::StatusOr<FunctionArgumentType> MapFunctionArgumentType(
-      const FunctionArgumentType& arg_type) {
-    if (!HasRewriteType(arg_type)) {
-      return arg_type;
-    }
-    // TODO: Support annotations here.
-    GOOGLESQL_ASSIGN_OR_RETURN(const Type* new_type, GetRewriteType(arg_type.type()));
-    return FunctionArgumentType(new_type, arg_type.options(),
-                                arg_type.num_occurrences());
-  }
-
-  // Common PostVisit handler for all ResolvedFunctionCallBase subclasses.
-  // RowType and TableType cannot normally be passed as function inputs, but
-  // some rewriters may add them as function arguments. For example, we allow:
-  //   - Passing TableRefType to FLATTEN, the FLATTEN rewriter may pass them to
-  //     function calls.
-  //   - Referencing RowType fields from MEASURE expressions/grain locking, the
-  //     MEASURE rewriter may pass them to function calls.
-  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
-  RewriteAnyResolvedFunctionCallBase(
-      std::unique_ptr<const ResolvedFunctionCallBase> node,
-      bool tableref_enabled) {
-    const FunctionSignature& signature = node->signature();
-
-    bool has_rewrite_type = HasRewriteType(signature.result_type());
-    if (!has_rewrite_type) {
-      for (const FunctionArgumentType& arg_type : signature.arguments()) {
-        if (HasRewriteType(arg_type)) {
-          has_rewrite_type = true;
-          break;
-        }
+  bool has_rewrite_type = HasRewriteType(signature.result_type());
+  if (!has_rewrite_type) {
+    for (const FunctionArgumentType& arg_type : signature.arguments()) {
+      if (HasRewriteType(arg_type)) {
+        has_rewrite_type = true;
+        break;
       }
     }
-    if (!has_rewrite_type) {
-      return std::move(node);
-    }
-
-    bool has_row_type = signature.result_type().type() != nullptr &&
-                        signature.result_type().type()->IsRow();
-    if (!has_row_type) {
-      for (const FunctionArgumentType& arg_type : signature.arguments()) {
-        if (arg_type.type() != nullptr && arg_type.type()->IsRow()) {
-          has_row_type = true;
-          break;
-        }
-      }
-    }
-
-    // If the function uses a RowType, get the replacement function context_id.
-    int64_t new_context_id = signature.context_id();
-    if (has_row_type) {
-      GOOGLESQL_RET_CHECK(node->node_kind() == RESOLVED_FUNCTION_CALL)
-          << "There are no non-ResolvedFunctionCall nodes which allow "
-             "RowTypes.";
-      GOOGLESQL_RET_CHECK(node->function()->IsGoogleSQLBuiltin())
-          << "There are no non-builtin Functions which allow RowTypes.";
-      switch (signature.context_id()) {
-        case FN_IS_NULL:
-          // TODO: Stop producing FN_IS_NULL with RowType from
-          // Measure rewriter, and remove this case. This is only included to
-          // avoid breaking some tests that depend on this.
-          new_context_id = FN_IS_NULL;
-          break;
-        case FN_IS_NULL_ROW:
-          new_context_id = FN_IS_NULL;
-          break;
-        default:
-          GOOGLESQL_RET_CHECK_FAIL() << "Unsupported signature context_id: "
-                           << signature.context_id();
-      }
-    }
-
-    ABSL_LOG(INFO) << "PostVisitResolvedFunctionCallBase:\n" << node->DebugString();
-
-    FunctionArgumentTypeList arguments;
-    arguments.reserve(signature.arguments().size());
-    for (const FunctionArgumentType& argument : signature.arguments()) {
-      GOOGLESQL_RET_CHECK(tableref_enabled || !argument.type()->IsTable());
-      GOOGLESQL_ASSIGN_OR_RETURN(FunctionArgumentType new_argument,
-                       MapFunctionArgumentType(argument));
-      arguments.push_back(new_argument);
-    }
-    GOOGLESQL_RET_CHECK(tableref_enabled || !signature.result_type().type()->IsTable());
-    GOOGLESQL_ASSIGN_OR_RETURN(FunctionArgumentType result_type,
-                     MapFunctionArgumentType(signature.result_type()));
-
-    FunctionSignature new_signature(result_type, arguments, new_context_id,
-                                    signature.options());
-
-    // We can't use a Builder easily because we're working on a superclass node.
-    ResolvedFunctionCallBase* mutable_node =
-        const_cast<ResolvedFunctionCallBase*>(node.get());
-    mutable_node->set_signature(new_signature);
-
-    ABSL_LOG(INFO) << "Rewritten FunctionCall:\n" << node->DebugString();
-
+  }
+  if (!has_rewrite_type) {
     return std::move(node);
   }
 
-  // All subclasses of ResolvedFunctionCallBase use the method above.
-  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
-  PostVisitResolvedFunctionCall(
-      std::unique_ptr<const ResolvedFunctionCall> node) override {
-    return RewriteAnyResolvedFunctionCallBase(std::move(node),
-                                              tableref_enabled_);
-  }
-  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
-  PostVisitResolvedAggregateFunctionCall(
-      std::unique_ptr<const ResolvedAggregateFunctionCall> node) override {
-    return RewriteAnyResolvedFunctionCallBase(std::move(node),
-                                              tableref_enabled_);
-  }
-  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
-  PostVisitResolvedAnalyticFunctionCall(
-      std::unique_ptr<const ResolvedAnalyticFunctionCall> node) override {
-    return RewriteAnyResolvedFunctionCallBase(std::move(node),
-                                              tableref_enabled_);
+  GOOGLESQL_RET_CHECK_NE(signature.result_type().type(), nullptr);
+  bool has_row_type = signature.result_type().type()->IsRow();
+  for (const FunctionArgumentType& arg_type : signature.arguments()) {
+    GOOGLESQL_RET_CHECK_NE(arg_type.type(), nullptr);
+    has_row_type |= arg_type.type()->IsRow();
   }
 
-  State& state_;
+  // If the function uses a RowType, get the replacement function context_id.
+  int64_t new_context_id = signature.context_id();
+  if (has_row_type) {
+    GOOGLESQL_RET_CHECK(node->node_kind() == RESOLVED_FUNCTION_CALL)
+        << "There are no non-ResolvedFunctionCall nodes which allow "
+           "RowTypes.";
+    GOOGLESQL_RET_CHECK(node->function()->IsGoogleSQLBuiltin())
+        << "There are no non-builtin Functions which allow RowTypes.";
+    switch (signature.context_id()) {
+      case FN_IS_NULL:
+        // TODO: Stop producing FN_IS_NULL with RowType from
+        // Measure rewriter, and remove this case. This is only included to
+        // avoid breaking some tests that depend on this.
+        new_context_id = FN_IS_NULL;
+        break;
+      case FN_IS_NULL_ROW:
+        new_context_id = FN_IS_NULL;
+        break;
+      default:
+        GOOGLESQL_RET_CHECK_FAIL() << "Unsupported signature context_id: "
+                         << signature.context_id();
+    }
+  }
 
-  // Whether TableRef Type is enabled.
-  bool tableref_enabled_;
-};
+  ABSL_LOG(INFO) << "PostVisitResolvedFunctionCallBase:\n" << node->DebugString();
+
+  FunctionArgumentTypeList arguments;
+  arguments.reserve(signature.arguments().size());
+  for (const FunctionArgumentType& argument : signature.arguments()) {
+    GOOGLESQL_RET_CHECK(tableref_enabled_ || !argument.type()->IsTable());
+    GOOGLESQL_ASSIGN_OR_RETURN(FunctionArgumentType new_argument,
+                     MapFunctionArgumentType(argument));
+    arguments.push_back(new_argument);
+  }
+  GOOGLESQL_RET_CHECK(tableref_enabled_ || !signature.result_type().type()->IsTable());
+  GOOGLESQL_ASSIGN_OR_RETURN(FunctionArgumentType result_type,
+                   MapFunctionArgumentType(signature.result_type()));
+
+  FunctionSignature new_signature(result_type, arguments, new_context_id,
+                                  signature.options());
+
+  // We can't use a Builder easily because we're working on a superclass node.
+  ResolvedFunctionCallBase* mutable_node =
+      const_cast<ResolvedFunctionCallBase*>(node.get());
+  mutable_node->set_signature(new_signature);
+
+  ABSL_LOG(INFO) << "Rewritten FunctionCall:\n" << node->DebugString();
+
+  return std::move(node);
+}
+
+absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+RowTypeRewriterVisitor::PostVisitResolvedFunctionCall(
+    std::unique_ptr<const ResolvedFunctionCall> node) {
+  return RewriteAnyResolvedFunctionCallBase(std::move(node));
+}
+
+absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+RowTypeRewriterVisitor::PostVisitResolvedAggregateFunctionCall(
+    std::unique_ptr<const ResolvedAggregateFunctionCall> node) {
+  return RewriteAnyResolvedFunctionCallBase(std::move(node));
+}
+
+absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+RowTypeRewriterVisitor::PostVisitResolvedAnalyticFunctionCall(
+    std::unique_ptr<const ResolvedAnalyticFunctionCall> node) {
+  return RewriteAnyResolvedFunctionCallBase(std::move(node));
+}
 
 class RowTypeRewriter : public Rewriter {
  public:
@@ -2024,14 +2015,11 @@ class RowTypeRewriter : public Rewriter {
 
     GOOGLESQL_RETURN_IF_ERROR(state.MakeReplacementTypes(type_factory, options));
 
-    RowTypeRewriterVisitor rewriter1(state, function_call_builder, type_factory,
-                                     tableref_enabled);
-    GOOGLESQL_ASSIGN_OR_RETURN(scan, rewriter1.VisitAll(std::move(scan)));
-    ABSL_LOG(INFO) << "After first-pass rewrite:\n" << scan->DebugString();
-
-    RowTypeColumnRewriterVisitor rewriter2(state, tableref_enabled);
-    GOOGLESQL_ASSIGN_OR_RETURN(scan, rewriter2.VisitAll(std::move(scan)));
-    ABSL_LOG(INFO) << "After final rewrite:\n" << scan->DebugString();
+    RowTypeRewriterVisitor rewriter(state, function_call_builder, type_factory,
+                                    tableref_enabled);
+    GOOGLESQL_ASSIGN_OR_RETURN(scan, rewriter.VisitAll(std::move(scan)));
+    GOOGLESQL_RETURN_IF_ERROR(rewriter.VerifyStacksEmpty());
+    ABSL_LOG(INFO) << "After rewrite:\n" << scan->DebugString();
 
     return scan;
   }

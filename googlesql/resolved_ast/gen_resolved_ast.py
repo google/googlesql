@@ -554,11 +554,25 @@ SCALAR_UPDATE_FIELD_ITEM_OP = EnumScalarType(
 #     A field can name itself, e.g. for a vector whose elements can all see
 #     each other. Longer cycles between fields are errors.
 #
-#   IF('field', source[, else_=source2])
-#     `source` if sibling field `field` is truthy (as in Python, e.g. a
-#     non-empty vector), otherwise `source2`, or nothing if `else_` isn't
-#     given. Each branch can be a single source or a list of sources, using
-#     any of the sources listed here.
+#   IF(condition, source[, else_=source2])
+#     `source` if `condition` holds, otherwise `source2`, or nothing if `else_`
+#     isn't given. `condition` is either a sibling field name `'field'` (true
+#     when truthy as in Python, e.g. a non-empty vector) or
+#     `EQUALS('field', enum_value)`. Each branch can be a single source or a
+#     list of sources, using any of the sources listed here.
+#
+#   EQUALS('field', enum_value)
+#     Condition for `IF(...)`. True when sibling non-vector enum field `field`
+#     equals `enum_value` (a value from `resolved_ast_enums_pb2`).
+#
+#   LAST('field')
+#     Columns provided by only the last element of sibling vector field
+#     `field` (or nothing if `field` is empty).
+#
+#   PREVIOUS([initial=source])
+#     (Only in `scope` or `context` on a node vector field.) For element i > 0,
+#     the columns provided by element i - 1 of this vector field; for element
+#     0, `source` (or nothing if `initial` isn't given).
 #
 #   CONTEXT('name')
 #     The columns stored under the named context 'name' by the nearest
@@ -640,8 +654,8 @@ SCALAR_UPDATE_FIELD_ITEM_OP = EnumScalarType(
 #     node's own created columns. Allowed sources: CREATED, the node's fields,
 #     IF. Inherited by subclasses.
 #
-#     For example, a DML statement nested in a pipe DML scan provides its
-#     target, input and RETURNING columns.
+#     For example, ResolvedSubpipeline provides its scan's columns, and
+#     ResolvedReturningClause provides its output_column_list.
 #
 #   inherited_field_scopes={'field': {...}}
 #     Overrides the Field() annotations of an inherited field, for this node
@@ -672,12 +686,9 @@ SCALAR_UPDATE_FIELD_ITEM_OP = EnumScalarType(
 #
 # The check is generated into resolved_ast_column_visibility_checker.{h,cc} by
 # gen_resolved_ast_column_visibility.py, and runs from the Validator when
-# ValidatorOptions::validate_column_visibility is true. In comparison mode
-# (ValidatorOptions::compare_column_visibility, for tests), the Validator also
-# checks that the sets computed from the annotations match the hand-written
-# `visible_columns` and `visible_parameters` sets it passes down the tree. The
-# generator rejects invalid annotations, e.g. unknown fields, fields that can't
-# provide columns, sources that aren't allowed where they're used, and cycles.
+# ValidatorOptions::validate_column_visibility is true. The generator rejects
+# invalid annotations, e.g. unknown fields, fields that can't provide columns,
+# sources that aren't allowed where they're used, and cycles.
 
 # The column visibility vocabulary used in the annotations below. These are
 # defined, and the annotations are checked and turned into C++, in
@@ -686,6 +697,9 @@ INPUT = column_visibility.INPUT
 CREATED = column_visibility.CREATED
 OUTER = column_visibility.OUTER
 IF = column_visibility.IF
+EQUALS = column_visibility.EQUALS
+LAST = column_visibility.LAST
+PREVIOUS = column_visibility.PREVIOUS
 CONTEXT = column_visibility.CONTEXT
 
 # The names of the named contexts, which are set with Field(context=...) and
@@ -768,11 +782,12 @@ def _DeriveCorrelationScope(
   elif (
       len(outer_scope) == 1
       and isinstance(outer_scope[0], IF)
+      and isinstance(outer_scope[0].condition, str)
       and outer_scope[0].source == 'parameter_list'
       and outer_scope[0].else_ is OUTER
   ):
     enters = True
-    condition_field = outer_scope[0].field
+    condition_field = outer_scope[0].condition
   else:
     assert not _MentionsParameterList(outer_scope), (
         'Unsupported outer_scope pattern referencing parameter_list on %s: %r'
@@ -787,6 +802,104 @@ def _DeriveCorrelationScope(
   return enters, condition_field
 
 
+def _ExtractScanOrderMetadata(
+    node_name,
+    is_scan_subclass,
+    fields,
+    inherited_fields,
+    scan_types,
+):
+  """Validates Field order annotations and extracts scan codegen metadata.
+
+  Every single-scan pointer field (a non-vector field whose type is
+  `ResolvedScan` or a subclass) on a `ResolvedScan` subclass must explicitly
+  set both `propagate_order` and `input_ordering_dependent` (True or False).
+  No other field may set either annotation. Also normalizes `propagate_order`
+  on each field dict to `bool` for template rendering.
+
+  Node-level invariants (`<= 1` `propagate_order=True`, `<= 1`
+  `input_ordering_dependent=True`, and same-field when both are True) are
+  checked across `inherited_fields + fields`, while the returned codegen values
+  reflect `fields` alone so overrides are only emitted on the defining class.
+
+  Args:
+    node_name: Name of the ResolvedNode class being defined.
+    is_scan_subclass: Whether this node inherits from ResolvedScan.
+    fields: The node's own Field dicts (excluding inherited fields).
+    inherited_fields: Field dicts inherited from ancestor classes.
+    scan_types: Set of node names that are `ResolvedScan` or a subclass.
+
+  Returns:
+    A `(order_propagating_input_scan_getter, is_input_ordering_dependent)`
+    tuple for `fields` alone, where `order_propagating_input_scan_getter` is the
+    getter name of the single `propagate_order=True` child scan field (or `''`
+    if none) and `is_input_ordering_dependent` is True if any own child scan
+    field sets `input_ordering_dependent=True`.
+  """
+  for f in fields:
+    is_single_scan_field = f['is_node_ptr'] and f['ctype'] in scan_types
+    has_propagate = f['propagate_order'] is not None
+    has_dep = f['input_ordering_dependent'] is not None
+    if is_scan_subclass and is_single_scan_field:
+      assert has_propagate and has_dep, (
+          'Single-scan child fields on ResolvedScan subclasses must explicitly'
+          ' set both propagate_order and input_ordering_dependent: %s.%s'
+          % (node_name, f['name'])
+      )
+    else:
+      assert not has_propagate and not has_dep, (
+          'propagate_order/input_ordering_dependent are only valid on single'
+          ' ResolvedScan (or subclass) pointer fields of ResolvedScan'
+          ' subclasses: %s.%s' % (node_name, f['name'])
+      )
+
+  # Check node-level invariants across inherited + own fields so constraints
+  # cannot be bypassed across an inheritance boundary.
+  all_fields = inherited_fields + fields
+  all_propagate_order_fields = [f for f in all_fields if f['propagate_order']]
+  assert len(all_propagate_order_fields) <= 1, (
+      'At most one field may set propagate_order=True: %s' % node_name
+  )
+  # ResolvedScan::IsInputOrderingDependent() is currently a single scan-level
+  # bool, so setting input_ordering_dependent=True on multiple child scan fields
+  # or on a different child scan field from propagate_order=True would silently
+  # conflate inputs. Any future multi-input scan needing independent per-child
+  # ordering dependencies must upgrade IsInputOrderingDependent() to a per-field
+  # API.
+  all_input_ordering_dependent_fields = [
+      f for f in all_fields if f['input_ordering_dependent']
+  ]
+  assert len(all_input_ordering_dependent_fields) <= 1, (
+      'At most one field may set input_ordering_dependent=True (upgrade'
+      ' ResolvedScan::IsInputOrderingDependent() to a per-field API if a'
+      ' multi-input scan needs independent per-child ordering dependencies): %s'
+      % node_name
+  )
+  assert (
+      not (all_propagate_order_fields and all_input_ordering_dependent_fields)
+      or all_propagate_order_fields == all_input_ordering_dependent_fields
+  ), (
+      'propagate_order=True and input_ordering_dependent=True must refer to the'
+      ' same child scan field while ResolvedScan::IsInputOrderingDependent() is'
+      ' scan-level: %s' % node_name
+  )
+
+  # Compute codegen values from own fields alone so C++ overrides are emitted
+  # only on the defining class.
+  own_propagate_order_fields = [f for f in fields if f['propagate_order']]
+  order_propagating_input_scan_getter = (
+      own_propagate_order_fields[0]['name']
+      if own_propagate_order_fields
+      else ''
+  )
+  is_input_ordering_dependent = any(
+      f['input_ordering_dependent'] for f in fields
+  )
+  for f in fields:
+    f['propagate_order'] = bool(f['propagate_order'])
+  return order_propagating_input_scan_getter, is_input_ordering_dependent
+
+
 def Field(
     name,
     ctype,
@@ -799,7 +912,8 @@ def Field(
     java_to_string_method = None,
     column_is_created = False,
     comment = None,
-    propagate_order = False,
+    propagate_order = None,
+    input_ordering_dependent = None,
     override_virtual_getter = False,
     is_pipe_input_scan = False,
     scope = None,
@@ -833,9 +947,14 @@ def Field(
       ResolvedColumnHolder) This column is created, not referenced.
     comment: Comment text for this field.  Text will be stripped and
       de-indented.
-    propagate_order: If true, this field and the parent node must both be
-      ResolvedScan subclasses, and the is_ordered property of the field will be
-      propagated to the containing scan.
+    propagate_order: Whether the `is_ordered` property of this child scan field
+      is automatically propagated to the containing scan. Must be explicitly set
+      (True or False) on every single-scan pointer field of a ResolvedScan
+      subclass, and must not be set on other fields.
+    input_ordering_dependent: Whether this scan's own semantics or side effects
+      depend on this input scan's ordering. Must be explicitly set (True or
+      False) on every single-scan pointer field of a ResolvedScan subclass, and
+      must not be set on other fields.
     override_virtual_getter: If true, the getter is marked with `override`. Used
       for cases where the parent class declares a virtual method interface for
       this getter, so this getter needs an 'override'.
@@ -1030,9 +1149,6 @@ def Field(
       is_required_for_ctor and not vector and not is_ignorable_default
   )
 
-  # `propagate_order` can be enabled only for non-vector, node-typed fields.
-  assert not propagate_order or (is_node_type and not vector)
-
   # Column visibility annotations are checked in more detail, once the whole
   # tree is known, by ColumnVisibilityCodegen in
   # gen_resolved_ast_column_visibility.py.
@@ -1106,6 +1222,7 @@ def Field(
       'to_string_method': to_string_method,
       'java_to_string_method': java_to_string_method,
       'propagate_order': propagate_order,
+      'input_ordering_dependent': input_ordering_dependent,
       'not_serialize_if_default': not_serialize_if_default,
       'is_pipe_input_scan': is_pipe_input_scan,
       'scope': scope,
@@ -1349,6 +1466,10 @@ class TreeGenerator():
         )
         pipe_input_scan_getter = pipe_input_field['name']
 
+    # Populated in _ComputeTreeData once all scan subclasses are registered.
+    order_propagating_input_scan_getter = ''
+    is_input_ordering_dependent = False
+
     def JoinSections(a, b):
       separator = ''
       if a and b:
@@ -1407,6 +1528,10 @@ class TreeGenerator():
         'use_custom_columns_created': use_custom_columns_created,
         'column_list_is_created_columns': column_list_is_created_columns,
         'pipe_input_scan_getter': pipe_input_scan_getter,
+        'order_propagating_input_scan_getter': (
+            order_propagating_input_scan_getter
+        ),
+        'is_input_ordering_dependent': is_input_ordering_dependent,
         'is_scan': IsScanSubclass(parent) or name == 'ResolvedScan',
         'column_list_scope': column_list_scope,
         'provided_columns': provided_columns,
@@ -1506,6 +1631,26 @@ class TreeGenerator():
     built before we have the full tree.
     """
     assert not self.root_child_nodes
+
+    scan_types = {
+        node_name
+        for node_name, node in self.node_map.items()
+        if node['is_scan']
+    }
+    for node in self.nodes:
+      order_propagating_input_scan_getter, is_input_ordering_dependent = (
+          _ExtractScanOrderMetadata(
+              node['name'],
+              node['is_scan'] and node['name'] != 'ResolvedScan',
+              node['fields'],
+              node['inherited_fields'],
+              scan_types,
+          )
+      )
+      node['order_propagating_input_scan_getter'] = (
+          order_propagating_input_scan_getter
+      )
+      node['is_input_ordering_dependent'] = is_input_ordering_dependent
 
     def TraverseToRoot(node, descendent_nodes):
       """Count the number of leaf nodes existing as descendants of each node.
@@ -1754,8 +1899,20 @@ class TreeGenerator():
     jinja_env.globals['len'] = len  # pyrefly: ignore[unsupported-operation]
 
     self._ComputeTreeData()
+    enum_value_names = {}
+    for (
+        msg_name,
+        msg,
+    ) in resolved_ast_enums_pb2.DESCRIPTOR.message_types_by_name.items():
+      for enum_type in msg.enum_types:
+        enum_value_names['%s.%s' % (msg_name, enum_type.name)] = {
+            v.number: v.name for v in enum_type.values
+        }
     column_visibility.ColumnVisibilityCodegen(
-        self.node_map, ROOT_NODE_NAME, COLUMN_SCOPE_CONTEXT_NAMES
+        self.node_map,
+        ROOT_NODE_NAME,
+        COLUMN_SCOPE_CONTEXT_NAMES,
+        enum_value_names,
     ).Run(self.nodes)
 
     context = {
@@ -2531,10 +2688,19 @@ def main(unused_argv):
               comment="""
               Apply ordering to the stream of input values before calling
               function.
+
+              When `group_by_list` is empty and this call is in a
+              ResolvedAggregateScanBase's `aggregate_list`, uncorrelated column
+              references here may only reference columns from the enclosing
+              AggregateScan's `input_scan`, not its `group_by_list` (enforced by
+              the validator).
                       """,
               vector=True,
               # Same as `argument_list` (see inherited_field_scopes on
-              # ResolvedAggregateFunctionCall).
+              # ResolvedAggregateFunctionCall). When `group_by_list` is empty in
+              # an AggregateScan, `INPUT` also includes the scan's
+              # `group_by_list`; the validator enforces the stricter rule that
+              # `order_by_item_list` sees only `input_scan`.
               scope=[
                   IF(
                       'group_by_list',
@@ -3542,11 +3708,44 @@ value.
         const ResolvedScan* GetPipeInputScan(bool mark_accessed = true) const {
           return GetPipeInputScanImpl(mark_accessed);
         }
+
+        // Returns the child scan from which this scan propagates ordering when
+        // `is_ordered()` is true, or nullptr if this scan does not propagate
+        // ordering from a child scan (for example, leaf scans, joins, or
+        // `ResolvedOrderByScan` which generates its own ordering).
+        const ResolvedScan* GetOrderPropagatingInputScan(
+            bool mark_accessed = true) const {
+          return GetOrderPropagatingInputScanImpl(mark_accessed);
+        }
+        ResolvedScan* GetOrderPropagatingInputScan(bool mark_accessed = true) {
+          return const_cast<ResolvedScan*>(
+              GetOrderPropagatingInputScanImpl(mark_accessed));
+        }
+
+        // Returns true if this scan's own semantics or side effects depend on
+        // its input scan's ordering (e.g., `ResolvedLimitOffsetScan`,
+        // `ResolvedLogScan`), independent of whether it propagates `is_ordered`
+        // to its output. When true, discarding this scan's output order must
+        // not clear its input's ordering.
+        //
+        // This is currently a scan-level property enforced by
+        // `gen_resolved_ast.py` to apply to at most one child scan field, and
+        // to the same field as `GetOrderPropagatingInputScan()` when both are
+        // set. Future multi-input scans with independent per-child ordering
+        // dependencies should migrate to a per-field API.
+        virtual bool IsInputOrderingDependent() const { return false; }
       """,
       extra_protected_defs="""
         // Implements GetPipeInputScan(), marking accessed fields if
         // `mark_accessed` is true.
         virtual const ResolvedScan* GetPipeInputScanImpl(
+            bool mark_accessed) const {
+          return nullptr;
+        }
+
+        // Implements GetOrderPropagatingInputScan(), marking accessed fields if
+        // `mark_accessed` is true.
+        virtual const ResolvedScan* GetOrderPropagatingInputScanImpl(
             bool mark_accessed) const {
           return nullptr;
         }
@@ -3582,6 +3781,7 @@ value.
               'ResolvedScan',
               tag_id=2,
               propagate_order=True,
+              input_ordering_dependent=False,
               comment="""
               The input scan whose subtree is to be encompassed by the current
               role context.
@@ -3888,11 +4088,20 @@ value.
               tag_id=2,
               ignorable=IGNORABLE_DEFAULT,
           ),
-          Field('left_scan', 'ResolvedScan', tag_id=3, is_pipe_input_scan=True),
+          Field(
+              'left_scan',
+              'ResolvedScan',
+              tag_id=3,
+              is_pipe_input_scan=True,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field(
               'right_scan',
               'ResolvedScan',
               tag_id=4,
+              propagate_order=False,
+              input_ordering_dependent=False,
               # For LATERAL, correlated references in the RHS can only name
               # columns in `parameter_list`, which must include all columns from
               # `left_scan` and from OUTER that are referenced in the RHS.
@@ -4041,6 +4250,8 @@ value.
               'ResolvedScan',
               tag_id=2,
               ignorable=IGNORABLE_DEFAULT,
+              propagate_order=False,
+              input_ordering_dependent=False,
           ),
           Field(
               'array_expr_list',
@@ -4146,7 +4357,13 @@ value.
       This node's column_list will be a subset of input_scan's column_list.
               """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field('filter_expr', 'ResolvedExpr', tag_id=3),
       ],
   )
@@ -4413,7 +4630,13 @@ value.
       is associated with a unique GROUPING function call in the SELECT list.
               """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field(
               'group_by_list', 'ResolvedComputedColumn', tag_id=3, vector=True
           ),
@@ -4432,10 +4655,11 @@ value.
               tag_id=4,
               vector=True,
               # Aggregates can also reference the group-by columns, e.g. in
-              # multi-level aggregates. A WITH GROUP ROWS subquery in an
-              # aggregate returns the input columns of this scan (and of
-              # enclosing aggregate scans), through the group_rows_input
-              # named context.
+              # multi-level aggregates (for non-multi-level aggregates, the
+              # validator enforces that `order_by_item_list` only sees
+              # `input_scan`). A WITH GROUP ROWS subquery in an aggregate
+              # returns the input columns of this scan (and of enclosing
+              # aggregate scans), through the group_rows_input named context.
               scope=[INPUT, 'group_by_list'],
               context={
                   'group_rows_input': [INPUT, CONTEXT('group_rows_input')]
@@ -4512,8 +4736,9 @@ value.
               'ResolvedExpr',
               tag_id=5,
               # Matches the validator: k_threshold_expr references an aggregate
-              # column.
+              # column, not correlated outer columns.
               scope=['aggregate_list'],
+              outer_scope=[],
           ),
           Field(
               'anonymization_option_list',
@@ -4555,8 +4780,9 @@ value.
               'ResolvedExpr',
               tag_id=5,
               # Matches the validator: the threshold expression references an
-              # aggregate column.
+              # aggregate column, not correlated outer columns.
               scope=['aggregate_list'],
+              outer_scope=[],
           ),
           Field(
               'option_list',
@@ -4725,7 +4951,13 @@ value.
       Other Scan nodes will always discard ordering.
               """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field(
               'order_by_item_list', 'ResolvedOrderByItem', tag_id=3, vector=True
           ),
@@ -4751,7 +4983,13 @@ value.
       non-null.
               """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2, propagate_order=True),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=True,
+              input_ordering_dependent=True,
+          ),
           Field(
               'limit',
               'ResolvedExpr',
@@ -4801,7 +5039,13 @@ value.
       ResolvedAnalyticFunctionGroup only for OVER () or a named window.
               """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field(
               'function_group_list',
               'ResolvedAnalyticFunctionGroup',
@@ -4842,7 +5086,13 @@ value.
       <unit> must be ROWS and <method> must be RESERVOIR.
       """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field('method', SCALAR_STRING, tag_id=3),
           Field(
               'size',
@@ -5553,7 +5803,13 @@ value.
               """,
       fields=[
           Field('expr_list', 'ResolvedComputedColumn', tag_id=2, vector=True),
-          Field('input_scan', 'ResolvedScan', tag_id=3, propagate_order=True),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=3,
+              propagate_order=True,
+              input_ordering_dependent=False,
+          ),
       ],
   )
 
@@ -5908,6 +6164,13 @@ value.
       tag_id=36,
       parent='ResolvedNode',
       is_abstract=True,
+      # Statements do not provide columns to their parent node by default; any
+      # columns created on a statement node are internal to it.
+      provided_columns=[],
+      # Statements cannot reference correlated columns from an enclosing query
+      # (e.g. when embedded in a pipe scan or nested DML) unless a child field
+      # explicitly opts in.
+      default_outer_scope_is_empty=True,
       comment="""
       The superclass of all GoogleSQL statements.
               """,
@@ -6057,12 +6320,15 @@ value.
 
       This is used for any query containing pipe syntax operators like FORK
       (that splits the query into multiple output tables) or terminal operators
-      like CREATE TABLE (that consume the output without returning a table).
-      See (broken link).
+      like CREATE TABLE (that consume the output without returning a table; see
+      (broken link)), or Graph DML operators (that have
+      side-effects and may either return a table or be terminal).
 
       This node can only occur if:
-      * FEATURE_PIPES is enabled,
-      * Some pipe operator that produces generalized output is enabled,
+      * Either:
+        - FEATURE_PIPES is enabled and some pipe operator that produces
+          generalized output is enabled, or
+        - A Graph DML language feature is enabled,
       * One of those operators occurs in the query, and
       * ResolvedGeneralizedQueryStmt is in SupportedStatementKinds in
         LanguageOptions.
@@ -6077,7 +6343,8 @@ value.
 
       Additional output tables or statement side-effects can be found
       while traversing `query`, looking at ResolvedGeneralizedQuerySubpipeline
-      nodes.
+      nodes or scans with side-effects (such as pipe DDL/export/DML scans or
+      Graph DML scans).
               """,
       fields=[
           Field(
@@ -7843,7 +8110,13 @@ value.
               # WITH subqueries can't be correlated.
               outer_scope=[],
           ),
-          Field('query', 'ResolvedScan', tag_id=3, propagate_order=True),
+          Field(
+              'query',
+              'ResolvedScan',
+              tag_id=3,
+              propagate_order=True,
+              input_ordering_dependent=False,
+          ),
           Field(
               'recursive',
               SCALAR_BOOL,
@@ -8330,6 +8603,12 @@ value.
               or default value, and the incoming new value from the insert
               source clause.
               If not set, this column does not have a USING clause.
+
+              Although the column visibility annotation on
+              ResolvedInsertStmt::insert_column_using_list includes all target
+              table and incoming row columns, each item's `using_expr` may only
+              reference its own positional target and input columns (enforced by
+              the validator).
               """,
           ),
           Field(
@@ -8360,14 +8639,6 @@ value.
       name='ResolvedInsertStmt',
       tag_id=63,
       parent='ResolvedStatement',
-      # When nested in a pipe DML scan, this provides the scan's possible output
-      # columns: the target table and input columns, and the RETURNING columns.
-      provided_columns=[
-          'table_scan',
-          'query',
-          'timestamp_version_column',
-          'returning',
-      ],
       comment="""
       This represents an INSERT statement, or a nested INSERT inside an
       UPDATE statement.
@@ -8388,8 +8659,8 @@ value.
       will wrap this node to express the terminal behavior.
 
       For top-level INSERT statements, `table_scan` gives the table to
-      scan and creates ResolvedColumns for its columns.  Those columns can be
-      referenced in `insert_column_list`.
+      insert into and creates ResolvedColumns for its columns.  Those columns
+      can be referenced in `insert_column_list`.
 
       For nested INSERTS, there is no `table_scan` or `insert_column_list`.
       There is implicitly a single column to insert, and its type is the
@@ -8507,8 +8778,10 @@ value.
               vector=True,
               ignorable=IGNORABLE_DEFAULT,
               tag_id=9,
-              # The outer columns referenced by `query`.
-              scope=[INPUT, 'table_scan', 'timestamp_version_column'],
+              # The outer columns referenced by `query`. Excludes
+              # `timestamp_version_column`, which is a target column being
+              # inserted rather than an input column.
+              scope=[INPUT, 'table_scan'],
               outer_scope=[],
           ),
           Field(
@@ -8534,9 +8807,10 @@ value.
               tag_id=7,
               vector=True,
               ignorable=IGNORABLE_DEFAULT,
-              # VALUES rows see the target table columns, and can't be
-              # correlated.
-              scope=[INPUT, 'table_scan', 'timestamp_version_column'],
+              # VALUES rows see the target table columns (or enclosing columns
+              # for nested INSERT), excluding `timestamp_version_column` (which
+              # is being inserted, not read). Never correlated.
+              scope=[INPUT, 'table_scan'],
               outer_scope=[],
           ),
           Field(
@@ -8616,6 +8890,7 @@ value.
               tag_id=18,
               ignorable=IGNORABLE_DEFAULT,
               is_optional_constructor_arg=True,
+              expr_must_be_constant=True,
           ),
           Field(
               'insert_column_using_list',
@@ -8674,15 +8949,6 @@ value.
       name='ResolvedDeleteStmt',
       tag_id=64,
       parent='ResolvedStatement',
-      # When nested in a pipe DML scan, this provides the scan's possible output
-      # columns: the target table and input columns, and the RETURNING columns.
-      provided_columns=[
-          'table_scan',
-          'using_scan',
-          'array_offset_column',
-          'timestamp_version_column',
-          'returning',
-      ],
       comment="""
       This represents one of the following cases:
       1) DELETE statement: a top-level DELETE statement.
@@ -8691,7 +8957,7 @@ value.
 
       `table_scan` must be present for DELETE statement and DELETE scan, but
       must not be present for nested DELETE. `table_scan` gives the target
-      table to scan for rows to delete.
+      table to scan to delete rows from.
 
       `where_expr` is required for all cases.
         - For DELETE statement and DELETE scan, `where_expr` acts as the join
@@ -8989,8 +9255,8 @@ value.
               TODO: Consider generalizing this to allow
               SET a[<expr1>].b = ..., a[<expr2>].c = ...
                       """,
-              # Subscripted targets can also name the element.
-              context={'dml_target': [CONTEXT('dml_target'), 'element_column']},
+              # Subscripted targets can only name the innermost element.
+              context={'dml_target': ['element_column']},
           ),
           Field(
               'delete_list',
@@ -9097,21 +9363,12 @@ value.
       name='ResolvedUpdateStmt',
       tag_id=66,
       parent='ResolvedStatement',
-      # When nested in a pipe DML scan, this provides the scan's possible output
-      # columns: the target table and input columns, and the RETURNING columns.
-      provided_columns=[
-          'table_scan',
-          'from_scan',
-          'array_offset_column',
-          'timestamp_version_column',
-          'returning',
-      ],
       comment="""
       This represents an UPDATE statement, or a nested UPDATE inside an
       UPDATE statement.
 
       For top-level UPDATE statements, <table_scan> gives the table to
-      scan and creates ResolvedColumns for its columns.  Those columns can be
+      update and creates ResolvedColumns for its columns.  Those columns can be
       referenced in the <update_item_list>. The top-level UPDATE statement may
       also have <from_scan>, the output of which is joined with
       the <table_scan> using expressions in the <where_expr>. The columns
@@ -9294,6 +9551,7 @@ value.
               tag_id=13,
               ignorable=IGNORABLE_DEFAULT,
               is_optional_constructor_arg=True,
+              expr_must_be_constant=True,
           ),
       ],
   )
@@ -9349,7 +9607,31 @@ value.
               """,
       fields=[
           Field('match_type', SCALAR_MERGE_MATCH_TYPE, tag_id=2),
-          Field('match_expr', 'ResolvedExpr', tag_id=3),
+          Field(
+              'match_expr',
+              'ResolvedExpr',
+              tag_id=3,
+              # MATCHED sees both target and source (`INPUT`),
+              # NOT_MATCHED_BY_TARGET sees only `merge_source`, and
+              # NOT_MATCHED_BY_SOURCE sees only `dml_target`.
+              scope=[
+                  IF(
+                      EQUALS(
+                          'match_type',
+                          resolved_ast_enums_pb2.ResolvedMergeWhenEnums.NOT_MATCHED_BY_TARGET,
+                      ),
+                      CONTEXT('merge_source'),
+                      else_=IF(
+                          EQUALS(
+                              'match_type',
+                              resolved_ast_enums_pb2.ResolvedMergeWhenEnums.NOT_MATCHED_BY_SOURCE,
+                          ),
+                          CONTEXT('dml_target'),
+                          else_=INPUT,
+                      ),
+                  )
+              ],
+          ),
           Field('action_type', SCALAR_MERGE_ACTION_TYPE, tag_id=4),
           Field(
               'insert_column_list',
@@ -9374,6 +9656,18 @@ value.
               tag_id=7,
               ignorable=IGNORABLE_DEFAULT,
               vector=True,
+              # Under NOT_MATCHED_BY_SOURCE, UPDATE expressions only see target
+              # table columns; under MATCHED, they see both target and source.
+              scope=[
+                  IF(
+                      EQUALS(
+                          'match_type',
+                          resolved_ast_enums_pb2.ResolvedMergeWhenEnums.NOT_MATCHED_BY_SOURCE,
+                      ),
+                      CONTEXT('dml_target'),
+                      else_=INPUT,
+                  )
+              ],
           ),
       ],
   )
@@ -11962,6 +12256,8 @@ ResolvedArgumentRef(y)
               'ResolvedScan',
               tag_id=2,
               ignorable=NOT_IGNORABLE,
+              propagate_order=False,
+              input_ordering_dependent=False,
               comment="""
               Input to the PIVOT clause
               """,
@@ -12059,8 +12355,8 @@ ResolvedArgumentRef(y)
       name='ResolvedReturningClause',
       tag_id=170,
       parent='ResolvedArgument',
-      # The RETURNING expressions and the action column.
-      provided_columns=['expr_list', 'action_column'],
+      # The output columns returned by RETURNING.
+      provided_columns=['output_column_list'],
       comment="""
               Represents the returning clause on a DML statement.
               """,
@@ -12247,7 +12543,13 @@ ResolvedArgumentRef(y)
       Details: (broken link)
               """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field(
               'value_column_list',
               SCALAR_RESOLVED_COLUMN,
@@ -12340,7 +12642,13 @@ ResolvedArgumentRef(y)
       See (broken link) for details.
               """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field(
               'option_list',
               'ResolvedOption',
@@ -12775,7 +13083,13 @@ ResolvedArgumentRef(y)
       column per estimator_function.
       """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field(
               'timestamp_column',
               'ResolvedColumnRef',
@@ -13516,6 +13830,9 @@ ResolvedArgumentRef(y)
       <edge_table_column_list> contains columns from the edge table referencing
       corresponding node table columns at the same ordinal position in
       <node_table_column_list>.
+      <node_table_column_list> may only reference columns from the `input_scan`
+      of the node table in `node_table_list` whose `alias` matches
+      <node_table_identifier> case-insensitively (enforced by the validator).
           """,
       fields=[
           Field(
@@ -13536,7 +13853,9 @@ ResolvedArgumentRef(y)
               ignorable=IGNORABLE_DEFAULT,
               vector=True,
               is_optional_constructor_arg=True,
-              # Columns of the referenced node table.
+              # Columns of the referenced node table (`graph_node_tables` holds
+              # all node tables' columns; the validator checks that only the
+              # table matching `node_table_identifier` is referenced).
               scope=[CONTEXT('graph_node_tables')],
           ),
       ],
@@ -13693,9 +14012,8 @@ ResolvedArgumentRef(y)
       name='ResolvedGraphLinearScan',
       tag_id=247,
       parent='ResolvedGraphScanBase',
-      # The last scan's columns. This is an approximation: it allows the columns
-      # of any scan in `scan_list`.
-      column_list_scope=['scan_list'],
+      # The last scan's columns.
+      column_list_scope=[LAST('scan_list')],
       comment="""GraphLinearScan consists of multiple child scans executed in
     order and outputs the last scan""",
       fields=[
@@ -13704,11 +14022,13 @@ ResolvedArgumentRef(y)
               'ResolvedScan',
               tag_id=2,
               vector=True,
-              # Each GraphRefScan in `scan_list` returns the previous scan's
-              # columns. This is an approximation: it allows the enclosing
-              # graph_ref_input named context and any scan in `scan_list`.
+              # Each GraphRefScan in `scan_list` returns the immediately
+              # preceding scan's columns, or the enclosing `graph_ref_input`
+              # context for the first scan.
               context={
-                  'graph_ref_input': [CONTEXT('graph_ref_input'), 'scan_list']
+                  'graph_ref_input': [
+                      PREVIOUS(initial=CONTEXT('graph_ref_input'))
+                  ]
               },
           ),
       ],
@@ -13737,7 +14057,17 @@ ResolvedArgumentRef(y)
       """,
       fields=[
           Field('property_graph', SCALAR_PROPERTY_GRAPH, tag_id=2),
-          Field('input_scan', 'ResolvedGraphScanBase', tag_id=3),
+          Field(
+              'input_scan',
+              'ResolvedGraphScanBase',
+              tag_id=3,
+              propagate_order=False,
+              input_ordering_dependent=False,
+              # A nested GRAPH_TABLE (e.g. inside CALL { ... }) starts a fresh
+              # linear query and cannot see an enclosing GraphLinearScan's
+              # working table.
+              context={'graph_ref_input': []},
+          ),
           Field(
               'shape_expr_list',
               'ResolvedComputedColumn',
@@ -13775,6 +14105,8 @@ ResolvedArgumentRef(y)
               'subquery',
               'ResolvedScan',
               tag_id=3,
+              propagate_order=False,
+              input_ordering_dependent=False,
               comment="""
               The subquery or the TVF to apply.
               """,
@@ -13784,7 +14116,13 @@ ResolvedArgumentRef(y)
               # the subquery.
               outer_scope=['parameter_list'],
           ),
-          Field('input_scan', 'ResolvedScan', tag_id=4),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=4,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field(
               'parameter_list',
               'ResolvedColumnRef',
@@ -13856,6 +14194,8 @@ ResolvedArgumentRef(y)
               'ResolvedScan',
               tag_id=4,
               is_optional_constructor_arg=True,
+              propagate_order=False,
+              input_ordering_dependent=False,
               comment="""
               current tabular result in the graph query to be joined with.
               See (broken link):gql-linear-comp for more details. This can only be a
@@ -14281,7 +14621,10 @@ ResolvedArgumentRef(y)
            - Compute the expressions in <pre_aggregate_computed_column_list>,
              which may refer to <element_column> and <array>.
           Then evaluate <aggregate> over these rows.  It may reference these
-          new columns, or any other columns in scope for this node.
+          new columns, or any other columns in scope for this node, and must
+          contain at least one uncorrelated reference to <element_column> or a
+          column in <pre_aggregate_computed_column_list> (enforced by the
+          validator).
 
           The aggregate input rows use the original <array>'s order unless
           <aggregate> has an ORDER BY modifier.
@@ -14313,7 +14656,9 @@ ResolvedArgumentRef(y)
               'aggregate',
               'ResolvedAggregateFunctionCall',
               tag_id=5,
-              # The aggregate also sees the element and pre-aggregate columns.
+              # The aggregate also sees the element and pre-aggregate columns
+              # (and the validator checks that it references at least one of
+              # them).
               scope=[INPUT, CREATED],
           ),
       ],
@@ -14661,7 +15006,13 @@ ResolvedArgumentRef(y)
       The output `column_list` can only contain that new column.
       """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field(
               'describe_expr',
               'ResolvedComputedColumn',
@@ -14690,7 +15041,13 @@ ResolvedArgumentRef(y)
       through some engine-specific side-channel at query prepare time.
       """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2, propagate_order=True),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=True,
+              input_ordering_dependent=False,
+          ),
           Field('describe_text', SCALAR_STRING, ignorable=IGNORABLE, tag_id=3),
       ],
   )
@@ -14711,7 +15068,13 @@ ResolvedArgumentRef(y)
       of the error message, following something like "Assert failed: ".
       """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field('condition', 'ResolvedExpr', tag_id=3),
           Field('message', 'ResolvedExpr', tag_id=4),
       ],
@@ -14737,7 +15100,13 @@ ResolvedArgumentRef(y)
       the result from `input_scan` unchanged.
       """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2, propagate_order=True),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=True,
+              input_ordering_dependent=True,
+          ),
           Field('subpipeline', 'ResolvedSubpipeline', tag_id=3),
           Field(
               'output_schema',
@@ -14782,14 +15151,25 @@ ResolvedArgumentRef(y)
 
       The subpipeline for the selected case runs over `input_scan`.
       Its output is this node's output.
-      This node's `column_list` must be a subset of the subpipeline's final
-      column list.
+      When `selected_case` is -1, `column_list` must be a subset of
+      `input_scan`'s `column_list`; otherwise, `column_list` must be a subset
+      of `if_case_list[selected_case]`'s subpipeline final `column_list`
+      (enforced by the validator).
 
       `if_case_list` is ignorable because if `selected_case` is -1, it's
       not necessary to look at any cases.
       """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          # Order propagation is handled dynamically via
+          # GetOrderPropagatingInputScanImpl (selecting either `input_scan` or
+          # the chosen case's subpipeline).
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field('selected_case', SCALAR_INT, tag_id=3),
           Field(
               'if_case_list',
@@ -14803,6 +15183,9 @@ ResolvedArgumentRef(y)
   // Get the ResolvedScan for the case that was selected.
   // When no case is selected (and there's no ELSE), this will be `input_scan`.
   const ResolvedScan* GetSelectedCaseScan() const;""",
+      extra_protected_defs="""
+  const ResolvedScan* GetOrderPropagatingInputScanImpl(
+      bool mark_accessed) const override;""",
   )
 
   gen.AddNode(
@@ -14893,7 +15276,13 @@ ResolvedArgumentRef(y)
       See (broken link).
       """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
       ],
   )
 
@@ -14916,7 +15305,13 @@ ResolvedArgumentRef(y)
       `subpipeline_list` must have at least one entry.
       """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field(
               'subpipeline_list',
               'ResolvedGeneralizedQuerySubpipeline',
@@ -14943,7 +15338,13 @@ ResolvedArgumentRef(y)
       `subpipeline_list` must have at least one entry.
       """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field(
               'subpipeline_list',
               'ResolvedGeneralizedQuerySubpipeline',
@@ -14957,9 +15358,8 @@ ResolvedArgumentRef(y)
       name='ResolvedInsertScan',
       tag_id=297,
       parent='ResolvedScan',
-      # The input (`insert_stmt.query`) and RETURNING columns. This is an
-      # approximation: it also allows other target table columns.
-      column_list_scope=['insert_stmt'],
+      # The input (`insert_stmt.query`) and RETURNING columns.
+      column_list_scope=['insert_stmt.query', 'insert_stmt.returning'],
       comment="""
       This represents an INSERT operator, typically used for pipe INSERT or
       the rewrite of GQL INSERT (ResolvedGraphInsertScan).
@@ -14979,8 +15379,8 @@ ResolvedArgumentRef(y)
               'insert_stmt',
               'ResolvedInsertStmt',
               tag_id=2,
-              # The statement sees no enclosing columns (except correlated
-              # columns, which its query can reference).
+              # The statement sees no enclosing columns (`ResolvedStatement`
+              # also clears `outer_scope` by default).
               scope=[],
           ),
       ],
@@ -15044,8 +15444,8 @@ ResolvedArgumentRef(y)
               don't make senes when there's an input table, including a pipe
               input table.
               """,
-              # The statement sees no enclosing columns (except correlated
-              # columns).
+              # The statement sees no enclosing columns (`ResolvedStatement`
+              # also clears `outer_scope` by default).
               scope=[],
           ),
       ],
@@ -15212,7 +15612,13 @@ ResolvedArgumentRef(y)
       This node does not have a corresponding syntax.
       """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2, propagate_order=True),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=True,
+              input_ordering_dependent=False,
+          ),
       ],
   )
 
@@ -15592,10 +15998,18 @@ ResolvedArgumentRef(y)
       When executed, `ResolvedGraphInsertScan` applies the side effects of
       inserting these new nodes or edges into the current property graph.
 
-      See (broken link):dml-insert for the design.
+      This node is enabled by FEATURE_SQL_GRAPH_TERMINAL_INSERT and only occurs
+      inside a `ResolvedGeneralizedQueryStmt`, which must be enabled in
+      SupportedStatementKinds. See (broken link):dml-insert for the design.
       """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field(
               'insert_node_list',
               'ResolvedComputedColumnBase',
@@ -15665,9 +16079,8 @@ ResolvedArgumentRef(y)
       name='ResolvedUpdateScan',
       tag_id=343,
       parent='ResolvedScan',
-      # The input (`update_stmt.from_scan`) and RETURNING columns. This is an
-      # approximation: it also allows other target table columns.
-      column_list_scope=['update_stmt'],
+      # The input (`update_stmt.from_scan`) and RETURNING columns.
+      column_list_scope=['update_stmt.from_scan', 'update_stmt.returning'],
       comment="""
       This represents a pipe UPDATE operator.
       - `output_mode` (OUTPUT_UPDATED_ROWS and OUTPUT_INPUT_ROWS) specifies what
@@ -15756,8 +16169,9 @@ ResolvedArgumentRef(y)
          - Each item in `property_list` must have `property_value` set.
        - PROPERTY_REPLACE:
          - Replaces all properties on the element.
-         - Updatable static properties not in `property_list` are set to NULL;
-           unlisted dynamic properties are discarded.
+         - Updatable static properties not in `property_list` are reset to
+           DEFAULT (or NULL if no explicit default is defined); unlisted dynamic
+           properties are discarded.
          - Each item in `property_list` (if any) must have `property_value` set.
        - PROPERTY_REMOVE:
          - Deletes specified dynamic properties.
@@ -15849,8 +16263,9 @@ ResolvedArgumentRef(y)
       parent='ResolvedScan',
       comment="""
       Represents a GQL SET statement or REMOVE statement. Used only when
-      FEATURE_SQL_GRAPH_TERMINAL_NON_RETURNING_UPDATE is enabled. See
-      (broken link):dml-update for more details.
+      FEATURE_SQL_GRAPH_TERMINAL_NON_RETURNING_UPDATE is enabled, and only
+      occurs inside a `ResolvedGeneralizedQueryStmt` (which must be enabled in
+      SupportedStatementKinds). See (broken link):dml-update for more details.
 
       For each input row from `input_scan`, evaluates the modifications in
       `update_element_list` to apply property/label updates to graph elements.
@@ -15867,7 +16282,13 @@ ResolvedArgumentRef(y)
       current property graph.
       """,
       fields=[
-          Field('input_scan', 'ResolvedScan', tag_id=2),
+          Field(
+              'input_scan',
+              'ResolvedScan',
+              tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
+          ),
           Field(
               'update_element_list',
               'ResolvedGraphUpdateElement',
@@ -15889,31 +16310,12 @@ ResolvedArgumentRef(y)
   )
 
   gen.AddNode(
-      name='ResolvedMakeColumnListSpec',
-      tag_id=336,
-      parent='ResolvedExpr',
-      comment="""
-      Constructs a column_list_spec object.
-      A column_list_spec is a list of unresolved column names, allowed as an
-      argument in TVFs and UNPACK expressions. The enclosed expression must
-      resolve to an array of non-empty non-null strings.
-
-      It has type COLUMN_LIST_SPEC.
-      """,
-      fields=[
-          Field(
-              'column_name_list',
-              'ResolvedExpr',
-              tag_id=2,
-              expr_must_be_constant=True,
-          ),
-      ],
-  )
-
-  gen.AddNode(
       name='ResolvedGraphDeleteScan',
       tag_id=339,
       parent='ResolvedScan',
+      # Default `column_list_scope` allows all `input_scan` and
+      # `delete_item_list` columns; the validator enforces the exclusion of
+      # `input_scan` columns referenced in `delete_item_list`.
       comment="""
       Represents a GQL DELETE operator, specifying graph elements to be
       deleted from a property graph:
@@ -15922,10 +16324,13 @@ ResolvedArgumentRef(y)
       For each row of the `input_scan`, compute columns in `delete_item_list`
       and apply deletions to the target graph elements. The output `column_list`
       must be a subset of the union of `input_scan`'s `column_list` (excluding
-      columns referenced in `delete_item_list`) and `delete_item_list`'s
-      computed columns.
+      columns referenced in `delete_item_list`, enforced by the validator) and
+      `delete_item_list`'s computed columns.
 
-      This node is enabled by FEATURE_SQL_GRAPH_TERMINAL_NON_RETURNING_DELETE.
+      This node is enabled by FEATURE_SQL_GRAPH_TERMINAL_NON_RETURNING_DELETE
+      and only occurs inside a `ResolvedGeneralizedQueryStmt`, which must be
+      enabled in SupportedStatementKinds.
+
       See (broken link):dml-delete for more details.
       """,
       fields=[
@@ -15933,6 +16338,8 @@ ResolvedArgumentRef(y)
               'input_scan',
               'ResolvedScan',
               tag_id=2,
+              propagate_order=False,
+              input_ordering_dependent=False,
           ),
           Field(
               'delete_item_list',
@@ -15987,9 +16394,8 @@ ResolvedArgumentRef(y)
       name='ResolvedDeleteScan',
       tag_id=346,
       parent='ResolvedScan',
-      # The input (`delete_stmt.using_scan`) and RETURNING columns. This is an
-      # approximation: it also allows other target table columns.
-      column_list_scope=['delete_stmt'],
+      # The input (`delete_stmt.using_scan`) and RETURNING columns.
+      column_list_scope=['delete_stmt.using_scan', 'delete_stmt.returning'],
       comment="""
       This represents a pipe DELETE operator.
       The overall procedure for this operator is as follows:

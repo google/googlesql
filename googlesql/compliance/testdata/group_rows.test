@@ -54,6 +54,12 @@ ARRAY<STRUCT<
  }]
 ==
 
+[prepare_database]
+CREATE TEMP AGGREGATE FUNCTION SumIds(x INT64) AS (
+  SUM(x)
+);
+==
+
 [name=group_rows_not_referenced]
 SELECT (
   WITH group_rows() AS GROUP ROWS
@@ -1358,5 +1364,34 @@ ARRAY<STRUCT<team STRING, top_name ARRAY<>, ids ARRAY<>>>[known order:
     "B",
     ARRAY<STRING>["carot"],
     ARRAY<INT64>[3]
+  }
+]
+==
+
+# Group rows subquery alongside an inlined SQL-defined aggregate function.
+[name=group_rows_with_inlined_sql_uda]
+SELECT
+  team,
+  SumIds(id) AS sum_id,
+  ARRAY(
+    WITH gr() AS GROUP ROWS
+    SELECT name
+    FROM gr()
+    ORDER BY id
+  ) AS names
+FROM TestTable
+GROUP BY team
+ORDER BY team
+--
+ARRAY<STRUCT<team STRING, sum_id INT64, names ARRAY<>>>[known order:
+  {
+    "A",
+    3,
+    ARRAY<STRING>[unknown order:"anya", "boren"]
+  },
+  {
+    "B",
+    3,
+    ARRAY<STRING>["carot"]
   }
 ]

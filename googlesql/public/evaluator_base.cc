@@ -49,6 +49,7 @@
 #include "googlesql/resolved_ast/resolved_column.h"
 #include "googlesql/resolved_ast/resolved_node_kind.h"
 #include "googlesql/resolved_ast/resolved_node_kind.pb.h"
+#include "googlesql/resolved_ast/rewrite_utils.h"
 #include "googlesql/resolved_ast/validator.h"
 #include "googlesql/base/case.h"
 #include "absl/base/thread_annotations.h"
@@ -584,8 +585,15 @@ absl::Status Evaluator::PrepareIfUnpreparedLocked(
   return PrepareLocked(analyzer_options_, nullptr);  // no custom catalog
 }
 
-static AlgebrizerOptions GetAlgebrizerOptions(
-    std::unique_ptr<const AnalyzerOutput>& analyzer_output) {
+// Returns the options to algebrize `node`, the statement or expression being
+// prepared.
+//
+// `max_seen_column_id` is set to at least the largest column id in `node`,
+// because algebrizing a measure allocates new columns above it. It comes from
+// `analyzer_output` when non-null (the evaluator analyzed the SQL itself), or
+// from scanning `node` when the caller passed in a Resolved AST.
+static absl::StatusOr<AlgebrizerOptions> GetAlgebrizerOptions(
+    const AnalyzerOutput* analyzer_output, const ResolvedNode& node) {
   AlgebrizerOptions algebrizer_options;
   algebrizer_options.consolidate_proto_field_accesses = true;
   algebrizer_options.allow_hash_join = true;
@@ -593,10 +601,13 @@ static AlgebrizerOptions GetAlgebrizerOptions(
   algebrizer_options.push_down_filters = true;
   algebrizer_options.inline_with_entries = true;
 
-  if (analyzer_output) {
-    algebrizer_options.max_seen_column_id =
-        std::make_shared<int>(analyzer_output->max_column_id());
+  int max_column_id = 0;
+  if (analyzer_output != nullptr) {
+    max_column_id = analyzer_output->max_column_id();
+  } else {
+    GOOGLESQL_ASSIGN_OR_RETURN(max_column_id, GetMaxColumnId(&node));
   }
+  algebrizer_options.max_seen_column_id = std::make_shared<int>(max_column_id);
 
   return algebrizer_options;
 }
@@ -643,12 +654,14 @@ absl::Status Evaluator::PrepareLocked(const AnalyzerOptions& options,
     if (analyzer_options_.parameter_mode() == PARAMETER_POSITIONAL) {
       algebrizer_parameters_.set_named(false);
     }
+    GOOGLESQL_ASSIGN_OR_RETURN(const AlgebrizerOptions algebrizer_options,
+                     GetAlgebrizerOptions(analyzer_output_.get(), *statement_));
     ResolvedColumnList output_column_list;
     std::vector<std::string> output_column_names;
     switch (statement_->node_kind()) {
       case RESOLVED_QUERY_STMT: {
         GOOGLESQL_RETURN_IF_ERROR(Algebrizer::AlgebrizeQueryStatementAsRelation(
-            options.language(), GetAlgebrizerOptions(analyzer_output_),
+            options.language(), algebrizer_options,
             evaluator_options_.type_factory,
             statement_->GetAs<ResolvedQueryStmt>(), &output_column_list,
             &compiled_relational_op_, &output_column_names,
@@ -668,7 +681,7 @@ absl::Status Evaluator::PrepareLocked(const AnalyzerOptions& options,
       case RESOLVED_MULTI_STMT:
       case RESOLVED_TERMINAL_QUERY_STMT: {
         GOOGLESQL_RETURN_IF_ERROR(Algebrizer::AlgebrizeStatement(
-            options.language(), GetAlgebrizerOptions(analyzer_output_),
+            options.language(), algebrizer_options,
             evaluator_options_.type_factory, statement_, &compiled_value_expr_,
             &algebrizer_parameters_, &algebrizer_column_map_,
             &algebrizer_system_variables_));
@@ -696,11 +709,12 @@ absl::Status Evaluator::PrepareLocked(const AnalyzerOptions& options,
     if (analyzer_options_.parameter_mode() == PARAMETER_POSITIONAL) {
       algebrizer_parameters_.set_named(false);
     }
+    GOOGLESQL_ASSIGN_OR_RETURN(const AlgebrizerOptions algebrizer_options,
+                     GetAlgebrizerOptions(analyzer_output_.get(), *expr_));
     GOOGLESQL_RETURN_IF_ERROR(Algebrizer::AlgebrizeExpression(
-        options.language(), GetAlgebrizerOptions(analyzer_output_),
-        evaluator_options_.type_factory, expr_, &compiled_value_expr_,
-        &algebrizer_parameters_, &algebrizer_column_map_,
-        &algebrizer_system_variables_));
+        options.language(), algebrizer_options, evaluator_options_.type_factory,
+        expr_, &compiled_value_expr_, &algebrizer_parameters_,
+        &algebrizer_column_map_, &algebrizer_system_variables_));
   }
 
   // Build the TupleSchema for the parameters.

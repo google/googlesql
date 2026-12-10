@@ -593,20 +593,21 @@ TEST_F(ExpressionAlgebrizerTest, AlgebrizeResolvedExpressions) {
                       "ConstExpr(Double(2.2250738585072014e-308))");
   // String "boundaries"
   TestAlgebrizeString("", "ConstExpr(String(\"\"))");
-  TestAlgebrizeString("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                      "1234567890,./;'[]\\-=`<>?:\"{}|_+~!@#$%^&*()",
-                      "ConstExpr(String(\""
-                      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                      "1234567890,./;'[]\\\\-=`<>?:\\\"{}|_+~!@#$%^&*()\"))");
+  TestAlgebrizeString(
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+      "1234567890,./;'[]\\-=`<>?:\"{}|_+~!@#$%^&*()",
+      "ConstExpr(String(\""
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+      "1234567890,./;'[]\\\\-=`<>?:\\\"{}|_+~!@#$%^&*()\"))");
   // Simple column references
-  TestAlgebrizeColumnRef(
-      kInt64ColId, kInt64Col, Int64Type(), "DerefExpr(col_int64)");
-  TestAlgebrizeColumnRef(
-      kStringColId, kStringCol, StringType(), "DerefExpr(col_string)");
-  TestAlgebrizeColumnRef(
-      kBoolColId, kBoolCol, BoolType(), "DerefExpr(col_bool)");
-  TestAlgebrizeColumnRef(
-      kDoubleColId, kDoubleCol, DoubleType(), "DerefExpr(col_double)");
+  TestAlgebrizeColumnRef(kInt64ColId, kInt64Col, Int64Type(),
+                         "DerefExpr(col_int64)");
+  TestAlgebrizeColumnRef(kStringColId, kStringCol, StringType(),
+                         "DerefExpr(col_string)");
+  TestAlgebrizeColumnRef(kBoolColId, kBoolCol, BoolType(),
+                         "DerefExpr(col_bool)");
+  TestAlgebrizeColumnRef(kDoubleColId, kDoubleCol, DoubleType(),
+                         "DerefExpr(col_double)");
 }
 
 TEST_F(ExpressionAlgebrizerTest, AlgebrizeResolvedCivilTimeExpressions) {
@@ -865,7 +866,7 @@ TEST_F(ExpressionAlgebrizerTest, AlgebrizeVariantType) {
   VirtualTupleSlot slot(&result, &shared_proto_state);
   EXPECT_TRUE(algebra_output->Eval({}, &context, &slot, &status)) << status;
   GOOGLESQL_ASSERT_OK(status);
-  EXPECT_EQ(result, Value::String("null"));
+  EXPECT_EQ(result, Value::String("VARIANT_NULL"));
 }
 
 TEST_F(ExpressionAlgebrizerTest, AlgebrizeVariantTypeSafeErrorMode) {
@@ -1252,7 +1253,7 @@ TEST_F(StatementAlgebrizerTest, TableSelectAll) {
   // Use reverse order to test that algebrization doesn't depend on the
   // ordering of the columns.
   std::vector<std::unique_ptr<const ResolvedComputedColumn>> column_refs;
-  for (int i = columns_.size() - 1; i >= 0 ; --i) {
+  for (int i = columns_.size() - 1; i >= 0; --i) {
     column_refs.push_back(MakeResolvedComputedColumn(
         columns_[i], MakeResolvedColumnRef(columns_[i].type(), columns_[i],
                                            kNonCorrelated)));
@@ -1407,24 +1408,20 @@ class AlgebrizerTestFunctions
   static std::vector<FunctionTest> AllFunctionTests() {
     FunctionSignature bool_int64_int64(BoolType(), {Int64Type(), Int64Type()},
                                        -1 /* context_id */);
-    FunctionSignature bool_string_string(BoolType(),
-                                         {StringType(), StringType()},
-                                         -1 /* context_id */);
-    FunctionSignature bool_bool(BoolType(), {BoolType()},
-                                -1 /* context_id */);
+    FunctionSignature bool_string_string(
+        BoolType(), {StringType(), StringType()}, -1 /* context_id */);
+    FunctionSignature bool_bool(BoolType(), {BoolType()}, -1 /* context_id */);
     FunctionSignature bool_bool_bool(BoolType(), {BoolType(), BoolType()},
                                      -1 /* context_id */);
-    FunctionSignature bool_double_double(BoolType(),
-                                         {DoubleType(), DoubleType()},
-                                         -1 /* context_id */);
+    FunctionSignature bool_double_double(
+        BoolType(), {DoubleType(), DoubleType()}, -1 /* context_id */);
     FunctionSignature int64_int64(Int64Type(), {Int64Type()}, -1);
     FunctionSignature int64_int64_int64(Int64Type(), {Int64Type(), Int64Type()},
                                         -1);
     FunctionSignature double_double(DoubleType(), {DoubleType()},
                                     -1 /* context_id */);
-    FunctionSignature double_double_double(DoubleType(),
-                                           {DoubleType(), DoubleType()},
-                                           -1 /* context_id */);
+    FunctionSignature double_double_double(
+        DoubleType(), {DoubleType(), DoubleType()}, -1 /* context_id */);
     FunctionSignature int64_sequence(Int64Type(),
                                      {FunctionArgumentType::AnySequence()},
                                      -1 /* context_id */);
@@ -1562,27 +1559,20 @@ Function* GetAFunctionWithExprArgument() {
 const Sequence* AlgebrizerTestFunctions::test_sequence_ =
     new SimpleSequence("test_sequence");
 
-const Function* AlgebrizerTestFunctions::fn_equal =
-    new Function("$equal", Function::kGoogleSQLFunctionGroupName,
-                 Function::SCALAR);
-const Function* AlgebrizerTestFunctions::fn_add =
-    new Function("$add", Function::kGoogleSQLFunctionGroupName,
-                 Function::SCALAR);
-const Function* AlgebrizerTestFunctions::fn_subtract =
-    new Function("$subtract", Function::kGoogleSQLFunctionGroupName,
-                 Function::SCALAR);
-const Function* AlgebrizerTestFunctions::fn_unary_minus =
-    new Function("$unary_minus", Function::kGoogleSQLFunctionGroupName,
-                 Function::SCALAR);
-const Function* AlgebrizerTestFunctions::fn_and =
-    new Function("$and", Function::kGoogleSQLFunctionGroupName,
-                 Function::SCALAR);
-const Function* AlgebrizerTestFunctions::fn_not =
-    new Function("$not", Function::kGoogleSQLFunctionGroupName,
-                 Function::SCALAR);
-const Function* AlgebrizerTestFunctions::fn_or =
-    new Function("$or", Function::kGoogleSQLFunctionGroupName,
-                 Function::SCALAR);
+const Function* AlgebrizerTestFunctions::fn_equal = new Function(
+    "$equal", Function::kGoogleSQLFunctionGroupName, Function::SCALAR);
+const Function* AlgebrizerTestFunctions::fn_add = new Function(
+    "$add", Function::kGoogleSQLFunctionGroupName, Function::SCALAR);
+const Function* AlgebrizerTestFunctions::fn_subtract = new Function(
+    "$subtract", Function::kGoogleSQLFunctionGroupName, Function::SCALAR);
+const Function* AlgebrizerTestFunctions::fn_unary_minus = new Function(
+    "$unary_minus", Function::kGoogleSQLFunctionGroupName, Function::SCALAR);
+const Function* AlgebrizerTestFunctions::fn_and = new Function(
+    "$and", Function::kGoogleSQLFunctionGroupName, Function::SCALAR);
+const Function* AlgebrizerTestFunctions::fn_not = new Function(
+    "$not", Function::kGoogleSQLFunctionGroupName, Function::SCALAR);
+const Function* AlgebrizerTestFunctions::fn_or = new Function(
+    "$or", Function::kGoogleSQLFunctionGroupName, Function::SCALAR);
 const Function* AlgebrizerTestFunctions::fn_sequence_ =
     GetNextSequenceValueFunction();
 const Function* AlgebrizerTestFunctions::fn_with_expr_arg_ =
@@ -1695,7 +1685,7 @@ TEST_F(ExpressionAlgebrizerTest, UnknownFunction) {
 
 // Algebrizer::Parameters used for a single filter test.
 struct FilterTest {
-  FunctionSignature signature;  // Test input
+  FunctionSignature signature;                 // Test input
   std::vector<const ResolvedExpr*> arguments;  // Test input
   std::string filter_condition;                // Test output
 };
@@ -1706,14 +1696,12 @@ class AlgebrizerTestFilters : public StatementAlgebrizerTest,
   static std::vector<FilterTest> AllFilterTests() {
     FunctionSignature bool_int64_int64(BoolType(), {Int64Type(), Int64Type()},
                                        -1 /* context_id */);
-    FunctionSignature bool_string_string(BoolType(),
-                                         {StringType(), StringType()},
-                                         -1 /* context_id */);
+    FunctionSignature bool_string_string(
+        BoolType(), {StringType(), StringType()}, -1 /* context_id */);
     FunctionSignature bool_bool_bool(BoolType(), {BoolType(), BoolType()},
                                      -1 /* context_id */);
-    FunctionSignature bool_double_double(BoolType(),
-                                         {DoubleType(), DoubleType()},
-                                         -1 /* context_id */);
+    FunctionSignature bool_double_double(
+        BoolType(), {DoubleType(), DoubleType()}, -1 /* context_id */);
     return {
         // Compare a column to a constant.
         {bool_int64_int64,
@@ -1764,9 +1752,8 @@ TEST_P(AlgebrizerTestFilters, Filters) {
   // Create a resolved AST for a table scan.
   auto table_scan = MakeResolvedTableScan(columns_, &table_, nullptr);
   // Create the function and the function signature.
-  std::unique_ptr<const Function> equal_function(
-      new Function("$equal", Function::kGoogleSQLFunctionGroupName,
-                   Function::SCALAR));
+  std::unique_ptr<const Function> equal_function(new Function(
+      "$equal", Function::kGoogleSQLFunctionGroupName, Function::SCALAR));
   FunctionSignature signature(ARG_KIND_EXPR_ANY_1,
                               {ARG_KIND_EXPR_ANY_1, ARG_KIND_EXPR_ANY_1}, -1);
   // Create the complete filter expression.
@@ -1806,8 +1793,7 @@ TEST_F(StatementAlgebrizerTest, SubqueryInFrom) {
   }
   std::unique_ptr<ResolvedProjectScan> lower_project =
       CreateResolvedProjectScan(std::move(column_refs), std::move(table_scan));
-  const ResolvedColumnList& project_columns =
-      lower_project->column_list();
+  const ResolvedColumnList& project_columns = lower_project->column_list();
   // Put a project over the lower project.
   // Build the column references.
   std::vector<std::unique_ptr<const ResolvedComputedColumn>> upper_column_refs;
@@ -1881,14 +1867,12 @@ class AlgebrizerTestJoins : public StatementAlgebrizerTest,
   static std::vector<FilterTest> AllJoinTests() {
     FunctionSignature bool_int64_int64(BoolType(), {Int64Type(), Int64Type()},
                                        -1 /* context_id */);
-    FunctionSignature bool_string_string(BoolType(),
-                                         {StringType(), StringType()},
-                                         -1 /* context_id */);
+    FunctionSignature bool_string_string(
+        BoolType(), {StringType(), StringType()}, -1 /* context_id */);
     FunctionSignature bool_bool_bool(BoolType(), {BoolType(), BoolType()},
                                      -1 /* context_id */);
-    FunctionSignature bool_double_double(BoolType(),
-                                         {DoubleType(), DoubleType()},
-                                         -1 /* context_id */);
+    FunctionSignature bool_double_double(
+        BoolType(), {DoubleType(), DoubleType()}, -1 /* context_id */);
     return {
         {bool_bool_bool,
          {MakeResolvedColumnRef(
@@ -1994,9 +1978,8 @@ TEST_P(AlgebrizerTestJoins, InnerJoin) {
     join_output_columns.push_back(right_columns[i]);
   }
   // Create the join condition.
-  std::unique_ptr<const Function> equal_function(
-      new Function("$equal", Function::kGoogleSQLFunctionGroupName,
-                   Function::SCALAR));
+  std::unique_ptr<const Function> equal_function(new Function(
+      "$equal", Function::kGoogleSQLFunctionGroupName, Function::SCALAR));
   FunctionSignature signature(ARG_KIND_EXPR_ANY_1,
                               {ARG_KIND_EXPR_ANY_1, ARG_KIND_EXPR_ANY_1}, -1);
   auto join_expr =
@@ -2059,9 +2042,8 @@ TEST_P(AlgebrizerTestJoins, CorrelatedInnerJoin) {
   std::unique_ptr<const ResolvedTableScan> right_table_scan =
       ScanTableAllTypes2(&column_id);
   // Create the function and the function signature.
-  std::unique_ptr<const Function> equal_filter_function(
-      new Function("$equal", Function::kGoogleSQLFunctionGroupName,
-                   Function::SCALAR));
+  std::unique_ptr<const Function> equal_filter_function(new Function(
+      "$equal", Function::kGoogleSQLFunctionGroupName, Function::SCALAR));
   FunctionSignature signature(ARG_KIND_EXPR_ANY_1,
                               {ARG_KIND_EXPR_ANY_1, ARG_KIND_EXPR_ANY_1}, -1);
   // Create a filter expression.
@@ -2095,9 +2077,8 @@ TEST_P(AlgebrizerTestJoins, CorrelatedInnerJoin) {
     join_output_columns.push_back(right_columns[i]);
   }
   // Create the join condition.
-  std::unique_ptr<const Function> equal_join_function(
-      new Function("$equal", Function::kGoogleSQLFunctionGroupName,
-                   Function::SCALAR));
+  std::unique_ptr<const Function> equal_join_function(new Function(
+      "$equal", Function::kGoogleSQLFunctionGroupName, Function::SCALAR));
   auto join_expr =
       MakeResolvedFunctionCall(BoolType(), equal_join_function.get(), signature,
                                parameters.arguments, DEFAULT_ERROR_MODE);
@@ -2168,9 +2149,9 @@ class AlgebrizerTestGroupingAggregation
         googlesql::IdString::MakeGlobal(output_column_name), result_type);
     output_columns->push_back(output_column);
     // Build the aggregate function
-    functions_.emplace_back(new Function(
-        FunctionSignatureIdToName(fn_id),
-        Function::kGoogleSQLFunctionGroupName, Function::AGGREGATE));
+    functions_.emplace_back(new Function(FunctionSignatureIdToName(fn_id),
+                                         Function::kGoogleSQLFunctionGroupName,
+                                         Function::AGGREGATE));
     std::vector<std::unique_ptr<const ResolvedExpr>> arguments;
     FunctionArgumentTypeList argument_type_list;
     bool has_argument = (argument_column_id != kInvalidColIdx);
@@ -2333,8 +2314,8 @@ TEST_P(AlgebrizerTestGroupingAggregation, GroupByMax) {
   // Create the aggregate expressions.
   std::vector<std::unique_ptr<const ResolvedComputedColumn>> aggregate_exprs;
   int first_agg_id = column_id;  // Used soley for generating aggregate names.
-  AddAggregateColumn(FN_MAX, BoolType(), kBoolColIdx, &column_id,
-                     first_agg_id, &aggregate_exprs, &output_columns);
+  AddAggregateColumn(FN_MAX, BoolType(), kBoolColIdx, &column_id, first_agg_id,
+                     &aggregate_exprs, &output_columns);
   AddAggregateColumn(FN_MAX, DoubleType(), kDoubleColIdx, &column_id,
                      first_agg_id, &aggregate_exprs, &output_columns);
   AddAggregateColumn(FN_MAX, Int64Type(), kInt64ColIdx, &column_id,
@@ -2384,8 +2365,8 @@ TEST_P(AlgebrizerTestGroupingAggregation, GroupByMin) {
   // Create the aggregate expressions.
   std::vector<std::unique_ptr<const ResolvedComputedColumn>> aggregate_exprs;
   int first_agg_id = column_id;  // Used soley for generating aggregate names.
-  AddAggregateColumn(FN_MIN, BoolType(), kBoolColIdx, &column_id,
-                     first_agg_id, &aggregate_exprs, &output_columns);
+  AddAggregateColumn(FN_MIN, BoolType(), kBoolColIdx, &column_id, first_agg_id,
+                     &aggregate_exprs, &output_columns);
   AddAggregateColumn(FN_MIN, DoubleType(), kDoubleColIdx, &column_id,
                      first_agg_id, &aggregate_exprs, &output_columns);
   AddAggregateColumn(FN_MIN, Int64Type(), kInt64ColIdx, &column_id,
@@ -2906,6 +2887,129 @@ TEST_F(BarrierScanAlgebrizerTest, FilterPushdownNotAllowedJoinScan) {
             "      +-col3\n"
             "      +-col4\n"
             "      +-table: table2))))");
+}
+
+TEST_F(TableAsArrayAlgebrizerTest, TableScanWithTableColumnList) {
+  // Test algebrizing a ResolvedTableScan with `table_column_list` when
+  // `use_arrays_for_tables=true`.
+  table_.set_column_list_mode(Table::ColumnListMode::LAZY);
+  Value table_array =
+      Array({Struct({"col_int32", "col_uint32", "col_int64", "col_uint64",
+                     "col_string", "col_bool", "col_double"},
+                    {Int32(1), Uint32(2), Int64(10), Uint64(20),
+                     String("hello"), Bool(true), Double(1.5)}),
+             Struct({"col_int32", "col_uint32", "col_int64", "col_uint64",
+                     "col_string", "col_bool", "col_double"},
+                    {Int32(3), Uint32(4), Int64(30), Uint64(40),
+                     String("world"), Bool(false), Double(2.5)})});
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Table::FindLazyColumnsResult found_cols,
+      table_.FindLazyColumns({kStringCol, kInt64Col}, /*context=*/nullptr,
+                             Catalog::FindOptions()));
+  ASSERT_EQ(found_cols.size(), 2);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const Column* table_str_col, found_cols[0]);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const Column* table_int64_col, found_cols[1]);
+
+  // Project a reordered subset of columns via `table_column_list` (with empty
+  // `column_index_list`), as produced when scanning lazy resolution tables.
+  ResolvedColumn str_col(1, googlesql::IdString::MakeGlobal(kAllTypesTable),
+                         googlesql::IdString::MakeGlobal(kStringCol),
+                         StringType());
+  ResolvedColumn int64_col(2, googlesql::IdString::MakeGlobal(kAllTypesTable),
+                           googlesql::IdString::MakeGlobal(kInt64Col),
+                           Int64Type());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedTableScan> subset_scan,
+      ResolvedTableScanBuilder()
+          .set_table(&table_)
+          .set_column_list({str_col, int64_col})
+          .set_table_column_list({table_str_col, table_int64_col})
+          .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ArrayNestExpr> subset_expr,
+                       AlgebrizeAndNestInStruct(subset_scan.get()));
+  GOOGLESQL_ASSERT_OK(subset_expr->SetSchemasForEvaluation(/*params_schemas=*/{}));
+
+  EvaluationContext context((EvaluationOptions()));
+  GOOGLESQL_ASSERT_OK(context.AddTableAsArray(kAllTypesTable, /*is_value_table=*/false,
+                                    table_array, LanguageOptions()));
+  TupleSlot slot;
+  absl::Status status;
+  ASSERT_TRUE(subset_expr->EvalSimple(/*params=*/{}, &context, &slot, &status))
+      << status;
+  EXPECT_EQ(
+      slot.value(),
+      Array(
+          {Struct({"col_string", "col_int64"}, {String("hello"), Int64(10)}),
+           Struct({"col_string", "col_int64"}, {String("world"), Int64(30)})}));
+
+  // 0-column scan (e.g. `SELECT 1 FROM LazyTable` / `SELECT COUNT(*) ...`).
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedTableScan> empty_col_scan,
+                       ResolvedTableScanBuilder().set_table(&table_).Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<RelationalOp> empty_rel_op,
+                       AlgebrizeScan(*empty_col_scan.get()));
+  GOOGLESQL_ASSERT_OK(empty_rel_op->SetSchemasForEvaluation(/*params_schemas=*/{}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<TupleIterator> iter,
+                       empty_rel_op->CreateIterator(
+                           /*params=*/{}, /*num_extra_slots=*/0, &context));
+  int row_count = 0;
+  while (true) {
+    const TupleData* next_row = iter->Next();
+    if (next_row == nullptr) {
+      GOOGLESQL_ASSERT_OK(iter->Status());
+      break;
+    }
+    ++row_count;
+  }
+  EXPECT_EQ(row_count, 2);
+
+  // A ResolvedTableScan reading from a lazy resolution table will be resolved
+  // with `read_as_row_type=true`. This is currently unsupported by Ref Impl,
+  // which requires REWRITE_ROW_TYPE to replace this with a `table_column_list`.
+  // TODO: Add native ref impl support for RowType, and clean up
+  // this test case.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedTableScan> row_type_scan,
+                       ResolvedTableScanBuilder()
+                           .set_table(&table_)
+                           .set_read_as_row_type(true)
+                           .Build());
+  EXPECT_THAT(AlgebrizeScan(*row_type_scan.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Reading table as ROW type not supported")));
+
+  // Populating both `column_index_list` and `table_column_list` is rejected.
+  // This is an invalid Resolved AST.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedTableScan> invalid_scan,
+                       ResolvedTableScanBuilder()
+                           .set_table(&table_)
+                           .set_column_list({int64_col})
+                           .set_column_index_list({2})
+                           .set_table_column_list({table_int64_col})
+                           .Build());
+  EXPECT_THAT(
+      AlgebrizeScan(*invalid_scan.get()),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("both column_index_list and table_column_list")));
+
+  // A Column* not belonging to the table is rejected even if its name matches.
+  SimpleColumn foreign_col(kAllTypesTable, kInt64Col, Int64Type());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedTableScan> foreign_col_scan,
+      ResolvedTableScanBuilder()
+          .set_table(&table_)
+          .set_column_list({int64_col})
+          .set_table_column_list({&foreign_col})
+          .Build());
+  EXPECT_THAT(
+      AlgebrizeScan(*foreign_col_scan.get()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("not found in table")));
+
+  // FIND_ONLY tables are not supported in `use_arrays_for_tables` mode.
+  table_.set_column_list_mode(Table::ColumnListMode::FIND_ONLY);
+  EXPECT_THAT(AlgebrizeScan(*subset_scan.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("SupportsListLazyColumns()")));
 }
 
 }  // namespace googlesql

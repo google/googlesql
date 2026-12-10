@@ -224,4 +224,36 @@ bool ShouldPropagateError(const absl::Status& status) {
          absl::IsUnavailable(status);
 }
 
+// For built-in functions, we expect to see only OUT_OF_RANGE.
+// We also allow INVALID_ARGUMENT here for historical cast/coercion paths and
+// user-defined functions.
+bool IsSafeModeConvertibleError(const absl::Status& status) {
+  switch (status.code()) {
+    // These are probably not input-based semantic errors.
+    case absl::StatusCode::kOk:
+    case absl::StatusCode::kCancelled:
+    case absl::StatusCode::kUnknown:
+    case absl::StatusCode::kDeadlineExceeded:
+    case absl::StatusCode::kPermissionDenied:
+    case absl::StatusCode::kUnauthenticated:
+    case absl::StatusCode::kResourceExhausted:
+    case absl::StatusCode::kAborted:
+    case absl::StatusCode::kUnimplemented:
+    case absl::StatusCode::kInternal:
+    case absl::StatusCode::kUnavailable:
+    case absl::StatusCode::kDataLoss:
+    case absl::StatusCode::kFailedPrecondition:
+    case absl::StatusCode::kNotFound:
+    case absl::StatusCode::kAlreadyExists:
+    default:
+      return false;
+
+    // These are probably errors caused by bad input values, and errors
+    // should be replaced with NULL in SAFE mode.
+    case absl::StatusCode::kInvalidArgument:
+    case absl::StatusCode::kOutOfRange:
+      return true;
+  }
+}
+
 }  // namespace googlesql

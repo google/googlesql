@@ -819,6 +819,18 @@ bool Type::SupportsEquality(const LanguageOptions& language_options) const {
   return this->SupportsEquality();
 }
 
+bool Type::IsAnalysisOnlyType() const {
+  if (IsAnalysisOnlyTypeKind(kind_)) {
+    return true;
+  }
+  for (const Type* component_type : ComponentTypes()) {
+    if (component_type->IsAnalysisOnlyType()) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool Type::SupportsReturning(const LanguageOptions& language_options,
                              std::string* type_description,
                              const Type** non_returnable_type) const {
@@ -841,10 +853,14 @@ bool Type::SupportsReturning(const LanguageOptions& language_options,
 
 bool Type::SupportsReturningImpl(const LanguageOptions& language_options,
                                  const Type** no_returning_type) const {
+  // An analysis-only kind is never returnable. Types with components override
+  // this and recurse into them, so this also rejects a type that contains an
+  // analysis-only type, reporting that component.
+  const bool supports_returning = !IsAnalysisOnlyTypeKind(kind_);
   if (no_returning_type != nullptr) {
-    *no_returning_type = nullptr;
+    *no_returning_type = supports_returning ? nullptr : this;
   }
-  return true;
+  return supports_returning;
 }
 
 void Type::CopyValueContent(const ValueContent& from, ValueContent* to) const {

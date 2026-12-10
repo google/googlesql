@@ -4383,6 +4383,38 @@ ERROR: Default argument value does not match the argument type. Got: STRING, exp
                              ^
 ==
 
+[language_features=MAXIMUM,+COLUMN_LIST_SPEC]
+[use_constant_evaluator]
+[java]
+[run_deserializer]
+# An invalid COLUMNS(...) as a DEFAULT value is rejected like any other
+# COLUMNS(...) expression.
+create temporary table function my_tvf(
+  t TABLE<a INT64, b STRING>,
+  c COLUMN_LIST_SPEC default COLUMNS({{['']|['a', NULL]|NULL}}))
+AS (
+  SELECT **c FROM t
+);
+--
+ALTERNATION GROUP: ['']
+--
+ERROR: Column name in column list spec cannot be an empty string [at 5:38]
+  c COLUMN_LIST_SPEC default COLUMNS(['']))
+                                     ^
+--
+ALTERNATION GROUP: ['a', NULL]
+--
+ERROR: Column name in column list spec cannot be NULL [at 5:38]
+  c COLUMN_LIST_SPEC default COLUMNS(['a', NULL]))
+                                     ^
+--
+ALTERNATION GROUP: NULL
+--
+ERROR: Column list spec must be an array [at 5:38]
+  c COLUMN_LIST_SPEC default COLUMNS(NULL))
+                                     ^
+==
+
 # SQL UDF with COLUMN_LIST_SPEC parameter
 [language_features=NONE,+COLUMN_LIST_SPEC,+TEMPLATE_FUNCTIONS,+FUNCTION_ARGUMENTS_WITH_DEFAULTS]
 [use_constant_evaluator]
@@ -4461,73 +4493,3 @@ create temporary table function my_tvf_non_sql(c COLUMN_LIST_SPEC)
                                 ^
 ==
 
-# COLUMN_LIST_SPEC nested in ARRAY
-[language_features=NONE,+COLUMN_LIST_SPEC,+TEMPLATE_FUNCTIONS,+FUNCTION_ARGUMENTS_WITH_DEFAULTS]
-[use_constant_evaluator]
-[java]
-[run_deserializer]
-create temporary function nested_array(c ARRAY<COLUMN_LIST_SPEC>)
-returns int64
-as (1);
---
-CreateFunctionStmt
-+-name_path=nested_array
-+-create_scope=CREATE_TEMP
-+-has_explicit_return_type=TRUE
-+-return_type=INT64
-+-argument_name_list=[c]
-+-signature=(ARRAY<COLUMN_LIST_SPEC> c) -> INT64
-+-language="SQL"
-+-code="1"
-+-function_expression=
-  +-Literal(type=INT64, value=1)
-==
-
-# COLUMN_LIST_SPEC nested in STRUCT
-[language_features=NONE,+COLUMN_LIST_SPEC,+TEMPLATE_FUNCTIONS,+FUNCTION_ARGUMENTS_WITH_DEFAULTS]
-[use_constant_evaluator]
-[java]
-[run_deserializer]
-create temporary function nested_struct(c STRUCT<a COLUMN_LIST_SPEC>)
-returns int64
-as (1);
---
-CreateFunctionStmt
-+-name_path=nested_struct
-+-create_scope=CREATE_TEMP
-+-has_explicit_return_type=TRUE
-+-return_type=INT64
-+-argument_name_list=[c]
-+-signature=(STRUCT<a COLUMN_LIST_SPEC> c) -> INT64
-+-language="SQL"
-+-code="1"
-+-function_expression=
-  +-Literal(type=INT64, value=1)
-==
-
-# COLUMN_LIST_SPEC nested in TABLE
-[language_features=MAXIMUM,+COLUMN_LIST_SPEC]
-[use_constant_evaluator]
-[java]
-[run_deserializer]
-create temporary table function nested_table(t TABLE<a COLUMN_LIST_SPEC>)
-returns table<x int64>
-as (select 1 x);
---
-CreateTableFunctionStmt
-+-name_path=nested_table
-+-create_scope=CREATE_TEMP
-+-argument_name_list=[t]
-+-signature=(TABLE<a COLUMN_LIST_SPEC> t) -> TABLE<x INT64>
-+-has_explicit_return_schema=TRUE
-+-language="SQL"
-+-code="select 1 x"
-+-query=
-| +-ProjectScan
-|   +-column_list=[$query.x#1]
-|   +-expr_list=
-|   | +-x#1 := Literal(type=INT64, value=1)
-|   +-input_scan=
-|     +-SingleRowScan
-+-output_column_list=
-  +-$query.x#1 AS x [INT64]

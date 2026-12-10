@@ -318,6 +318,16 @@ class FunctionSignatureMatcher {
       SignatureMatchResult* signature_match_result,
       std::vector<FunctionArgumentOverride>* arg_overrides) const;
 
+  // Verifies resolved lambdas and function references against the final
+  // concrete signature. Function references require exact parameter and result
+  // type matches (no implicit coercion), and a templated inline lambda body
+  // type can diverge if a later argument widens the template parameter.
+  absl::StatusOr<bool> VerifyResolvedLambdaArguments(
+      const std::vector<const ASTNode*>& arg_ast_nodes,
+      const FunctionSignature& concrete_signature,
+      absl::Span<const FunctionArgumentOverride> arg_overrides,
+      SignatureMatchResult* signature_match_result) const;
+
   // Returns if a single input argument type matches the corresponding signature
   // argument type, and updates related templated argument type information.
   //
@@ -524,8 +534,8 @@ absl::StatusOr<bool> FunctionSignatureMatcher::GetConcreteArgument(
   // or already carries the default value as a literal which can be referenced
   // later. So in both cases it is safe to remove the default from the argument
   // options.
-  if (argument.IsTemplated() && !argument.IsRelation() && !argument.IsModel() &&
-      !argument.IsConnection() && !argument.IsLambda() &&
+  if (argument.ContainsTemplatedTypes() && !argument.IsRelation() &&
+      !argument.IsModel() && !argument.IsConnection() && !argument.IsLambda() &&
       !argument.IsSequence() && !argument.IsGraph()) {
     const Type* const* found_type =
         googlesql_base::FindOrNull(templated_argument_map, argument.kind());
@@ -976,7 +986,7 @@ FunctionSignatureMatcher::CheckResolveLambdaTypeAndCollectTemplatedArguments(
       if (!result) return false;
     }
 
-    if (arg_type_lambda.body_type().IsTemplated()) {
+    if (arg_type_lambda.body_type().ContainsTemplatedTypes()) {
       InputArgumentType body_arg_type(sig.result_type().type());
       GOOGLESQL_ASSIGN_OR_RETURN(
           bool result,
@@ -1075,7 +1085,7 @@ FunctionSignatureMatcher::CheckResolveLambdaTypeAndCollectTemplatedArguments(
   bool body_result_type_is_from_template_map = false;
   // If lambda body is templated and we already have a registered concrete type
   // for it, use that type as body result type.
-  if (arg_type_lambda.body_type().IsTemplated()) {
+  if (arg_type_lambda.body_type().ContainsTemplatedTypes()) {
     SignatureArgumentKindTypeSet* param_typeset = googlesql_base::FindOrNull(
         *templated_argument_map, arg_type_lambda.body_type().kind());
     if (param_typeset != nullptr) {
@@ -1120,7 +1130,7 @@ FunctionSignatureMatcher::CheckResolveLambdaTypeAndCollectTemplatedArguments(
     return false;
   }
 
-  if (arg_type_lambda.body_type().IsTemplated() &&
+  if (arg_type_lambda.body_type().ContainsTemplatedTypes() &&
       !body_result_type_is_from_template_map) {
     // Update <templated_argument_map> with lambda expr.
     // This is useful when this lambda's body result type determines:
@@ -1358,9 +1368,10 @@ absl::StatusOr<bool> FunctionSignatureMatcher::
         arg_idx, arg_ast_node, signature_argument, input_argument,
         resolve_lambda_callback, templated_argument_map, signature_match_result,
         arg_overrides);
-  } else if (!signature_argument.IsTemplated()) {
+  } else if (!signature_argument.ContainsTemplatedTypes()) {
     // Input argument type must either be equivalent or (if coercion is
-    // allowed) coercible to signature argument type.
+    // allowed) coercible to signature argument type. This includes
+    // COLUMN_LIST_SPEC arguments, which have a fixed type.
     if (!input_argument.type()->Equivalent(signature_argument.type())) {
       bool coerces_to =
           allow_argument_coercion_ &&
@@ -2071,6 +2082,74 @@ FunctionSignatureMatcher::InferTemplatedFunctionArgument(
   }
 }
 
+absl::StatusOr<bool> FunctionSignatureMatcher::VerifyResolvedLambdaArguments(
+    const std::vector<const ASTNode*>& arg_ast_nodes,
+    const FunctionSignature& concrete_signature,
+    absl::Span<const FunctionArgumentOverride> arg_overrides,
+    SignatureMatchResult* signature_match_result) const {
+  for (const FunctionArgumentOverride& arg_override : arg_overrides) {
+    const int arg_idx = arg_override.index;
+    const FunctionArgumentType& signature_argument =
+        concrete_signature.ConcreteArgument(arg_idx);
+    GOOGLESQL_RET_CHECK(signature_argument.IsLambda());
+    const ASTNode* arg_ast_node =
+        arg_idx < arg_ast_nodes.size() ? arg_ast_nodes[arg_idx] : nullptr;
+    const FunctionArgumentType::ArgumentTypeLambda& concrete_lambda =
+        signature_argument.lambda();
+    if (const ResolvedFunctionRef* function_ref =
+            arg_override.argument->function_ref();
+        function_ref != nullptr) {
+      const FunctionSignature& ref_signature = function_ref->signature();
+      GOOGLESQL_RET_CHECK_EQ(ref_signature.arguments().size(),
+                   concrete_lambda.argument_types().size());
+      for (int i = 0; i < ref_signature.arguments().size(); ++i) {
+        if (!ref_signature.argument(i).type()->Equals(
+                concrete_lambda.argument_types()[i].type())) {
+          SET_MISMATCH_ERROR_WITH_INDEX(absl::StrFormat(
+              "Lambda argument type mismatch at index %d: expected %s, "
+              "found %s",
+              i, ShortTypeName(concrete_lambda.argument_types()[i].type()),
+              ShortTypeName(ref_signature.argument(i).type())));
+          return false;
+        }
+      }
+      if (!ref_signature.result_type().type()->Equals(
+              concrete_lambda.body_type().type())) {
+        SET_MISMATCH_ERROR_WITH_INDEX(absl::StrFormat(
+            "Lambda result type mismatch: expected %s, found %s",
+            ShortTypeName(concrete_lambda.body_type().type()),
+            ShortTypeName(ref_signature.result_type().type())));
+        return false;
+      }
+    } else {
+      const ResolvedInlineLambda* lambda =
+          arg_override.argument->inline_lambda();
+      GOOGLESQL_RET_CHECK(lambda != nullptr);
+      GOOGLESQL_RET_CHECK_EQ(lambda->argument_list().size(),
+                   concrete_lambda.argument_types().size());
+      for (int i = 0; i < lambda->argument_list_size(); ++i) {
+        GOOGLESQL_RET_CHECK(lambda->argument_list(i).type()->Equals(
+            concrete_lambda.argument_types()[i].type()))
+            << "Failed to infer the type of lambda argument at index " << i
+            << ". It is inferred from arguments preceding the lambda to be "
+            << ShortTypeName(lambda->argument_list(i).type())
+            << " but found to be "
+            << ShortTypeName(concrete_lambda.argument_types()[i].type())
+            << " after considering arguments following the lambda";
+      }
+      if (!lambda->body()->type()->Equals(concrete_lambda.body_type().type())) {
+        SET_MISMATCH_ERROR_WITH_INDEX(absl::StrFormat(
+            "Lambda body is resolved to have type %s but the signature "
+            "requires it to be %s",
+            ShortTypeName(lambda->body()->type()),
+            ShortTypeName(concrete_lambda.body_type().type())));
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 absl::StatusOr<bool> FunctionSignatureMatcher::SignatureMatches(
     const std::vector<const ASTNode*>& arg_ast_nodes,
     absl::Span<const InputArgumentType> input_arguments,
@@ -2218,6 +2297,20 @@ absl::StatusOr<bool> FunctionSignatureMatcher::SignatureMatches(
   *concrete_result_signature = std::make_unique<FunctionSignature>(
       std::move(*result_type), std::move(arg_list), signature.context_id(),
       signature.options());
+
+  // Verify resolved lambdas and function references against the final concrete
+  // signature.
+  if (arg_overrides != nullptr) {
+    GOOGLESQL_ASSIGN_OR_RETURN(bool lambdas_match,
+                     VerifyResolvedLambdaArguments(
+                         arg_ast_nodes, **concrete_result_signature,
+                         *arg_overrides, signature_match_result));
+    if (!lambdas_match) {
+      concrete_result_signature->reset();
+      arg_overrides->clear();
+      return false;
+    }
+  }
   // We have a matching concrete signature, so update <signature_match_result>
   // for all arguments as compared to this signature.
   for (int idx = 0; idx < input_arguments.size(); ++idx) {

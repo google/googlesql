@@ -4712,3 +4712,15 @@ FROM
   ) AS aml_1
 |> SELECT
      aml_1.a_4 AS len;
+==
+
+# UNION ALL of GRAPH_PATH from different graphs produces an incompatible-types
+# error instead of an internal error.
+[language_features=NONE,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+SQL_GRAPH_PATH_TYPE,+SQL_GRAPH_EXPOSE_GRAPH_ELEMENT]
+SELECT p FROM GRAPH_TABLE(aml MATCH p = (a)-[e]->(b) RETURN p)
+UNION ALL
+SELECT p FROM GRAPH_TABLE(aml_enhanced MATCH p = (a)-[e]->(b) RETURN p);
+--
+ERROR: Column 1 in UNION ALL has incompatible types: PATH<GRAPH_NODE(aml)<age UINT32, balance UINT64, birthday DATE, ...>, GRAPH_EDGE(aml)<accountId INT64, amount UINT64, personId INT64, ...>>, PATH<GRAPH_NODE(aml_enhanced)<cityId INT64, countryId INT64, id INT64, ...>, GRAPH_EDGE(aml_enhanced)<accountId INT64, countryId INT64, personId INT64, ...>> [at 3:1]
+SELECT p FROM GRAPH_TABLE(aml_enhanced MATCH p = (a)-[e]->(b) RETURN p);
+^

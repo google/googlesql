@@ -816,5 +816,86 @@ TEST_F(ExpressionSubstitutorTest, SubstituteWithTargetStructType) {
   }
 }
 
+TEST_F(ExpressionSubstitutorTest, LambdaInSubqueryInExpr) {
+  // Verify that a lambda invoked in SubqueryExpr::in_expr attaches its
+  // parameters to the enclosing scope rather than the IN subquery's
+  // parameter_list.
+  constexpr absl::string_view input_sql = R"sql(
+  ARRAY(SELECT x FROM UNNEST([1, 2, 3]) x WITH OFFSET off
+        WHERE mylambda(x, off) IN (SELECT TRUE))
+  )sql";
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<ResolvedExpr> result,
+      AnalyzeSubstitute(options_, catalog_, type_factory_, input_sql, {},
+                        /*lambdas=*/{{"mylambda", filter_lambda_}}));
+
+  const auto* outer_subquery = result->GetAs<ResolvedSubqueryExpr>();
+  ASSERT_EQ(outer_subquery->parameter_list_size(), 1);
+  EXPECT_EQ(outer_subquery->parameter_list(0)->column().name(), "Int64Col");
+  EXPECT_FALSE(outer_subquery->parameter_list(0)->is_correlated());
+
+  const auto* array_subquery = outer_subquery->subquery()
+                                   ->GetAs<ResolvedProjectScan>()
+                                   ->expr_list(0)
+                                   ->expr()
+                                   ->GetAs<ResolvedSubqueryExpr>();
+  ASSERT_EQ(array_subquery->parameter_list_size(), 1);
+  EXPECT_EQ(array_subquery->parameter_list(0)->column().name(), "Int64Col");
+  EXPECT_TRUE(array_subquery->parameter_list(0)->is_correlated());
+
+  const auto* in_subquery = array_subquery->subquery()
+                                ->GetAs<ResolvedProjectScan>()
+                                ->input_scan()
+                                ->GetAs<ResolvedFilterScan>()
+                                ->filter_expr()
+                                ->GetAs<ResolvedSubqueryExpr>();
+  EXPECT_EQ(in_subquery->subquery_type(), ResolvedSubqueryExpr::IN);
+  EXPECT_TRUE(in_subquery->parameter_list().empty());
+}
+
+TEST_F(ExpressionSubstitutorTest, LambdaInLateralJoinScan) {
+  // Verify that a lambda invoked in the right_scan of a lateral JoinScan
+  // attaches its parameters to the JoinScan and enclosing SubqueryExprs.
+  AnalyzerOptions options = options_;
+  options.mutable_language()->EnableLanguageFeature(FEATURE_LATERAL_JOIN);
+  constexpr absl::string_view input_sql = R"sql(
+  ARRAY(
+    SELECT y
+    FROM UNNEST([1, 2, 3]) x WITH OFFSET off
+    CROSS JOIN LATERAL (SELECT mylambda(x, off) AS y)
+  )
+  )sql";
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<ResolvedExpr> result,
+      AnalyzeSubstitute(options, catalog_, type_factory_, input_sql, {},
+                        /*lambdas=*/{{"mylambda", filter_lambda_}}));
+
+  const auto* outer_subquery = result->GetAs<ResolvedSubqueryExpr>();
+  ASSERT_EQ(outer_subquery->parameter_list_size(), 1);
+  EXPECT_EQ(outer_subquery->parameter_list(0)->column().name(), "Int64Col");
+  EXPECT_FALSE(outer_subquery->parameter_list(0)->is_correlated());
+
+  const auto* array_subquery = outer_subquery->subquery()
+                                   ->GetAs<ResolvedProjectScan>()
+                                   ->expr_list(0)
+                                   ->expr()
+                                   ->GetAs<ResolvedSubqueryExpr>();
+  ASSERT_EQ(array_subquery->parameter_list_size(), 1);
+  EXPECT_EQ(array_subquery->parameter_list(0)->column().name(), "Int64Col");
+  EXPECT_TRUE(array_subquery->parameter_list(0)->is_correlated());
+
+  const auto* join_scan = array_subquery->subquery()
+                              ->GetAs<ResolvedProjectScan>()
+                              ->input_scan()
+                              ->GetAs<ResolvedJoinScan>();
+  ASSERT_TRUE(join_scan->is_lateral());
+  ASSERT_EQ(join_scan->parameter_list_size(), 3);
+  EXPECT_EQ(join_scan->parameter_list(0)->column().name(), "x");
+  EXPECT_FALSE(join_scan->parameter_list(0)->is_correlated());
+  EXPECT_EQ(join_scan->parameter_list(1)->column().name(), "off");
+  EXPECT_FALSE(join_scan->parameter_list(1)->is_correlated());
+  EXPECT_EQ(join_scan->parameter_list(2)->column().name(), "Int64Col");
+  EXPECT_TRUE(join_scan->parameter_list(2)->is_correlated());
+}
 }  // namespace
 }  // namespace googlesql

@@ -759,7 +759,7 @@ FROM KeyValue k1 JOIN KeyValue k2 USING (Key)
        b AS Key >= 10
    )
 --
-ERROR: Name Value provided to ** does not refer to a column or field [at 3:21]
+ERROR: Column name Value is ambiguous [at 3:21]
      PARTITION BY **COLUMNS(['Value'])
                     ^
 ==
@@ -810,3 +810,50 @@ SELECT * FROM KeyValue MATCH_RECOGNIZE(
 ERROR: Unpack expression (**) is not supported in the MATCH_RECOGNIZE MEASURES clause [at 3:12]
   MEASURES **COLUMNS(['Key']) AS m
            ^
+==
+
+# A name that exists only in an outer query is an error, not a correlated
+# reference.
+SELECT (SELECT 1
+        FROM (SELECT 1 AS x)
+        MATCH_RECOGNIZE(PARTITION BY **COLUMNS(['Key'])
+                        ORDER BY x
+                        MEASURES 1 AS m
+                        PATTERN (a)
+                        DEFINE a AS true))
+FROM KeyValue
+--
+ERROR: Name Key provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 3:40]
+        MATCH_RECOGNIZE(PARTITION BY **COLUMNS(['Key'])
+                                       ^
+==
+
+# Inside DEFINE, a name of the MATCH_RECOGNIZE input used from a subquery is
+# an access error rather than a correlated reference, so ** reports that
+# error.
+SELECT * FROM KeyValue
+MATCH_RECOGNIZE(
+  ORDER BY Key
+  MEASURES COUNT(*) AS m
+  PATTERN (a)
+  DEFINE a AS EXISTS(SELECT **COLUMNS(['Key']) FROM UNNEST([1]) AS e)
+)
+--
+ERROR: Correlated access to MATCH_RECOGNIZE columns in the DEFINE clause is not allowed [at 6:31]
+  DEFINE a AS EXISTS(SELECT **COLUMNS(['Key']) FROM UNNEST([1]) AS e)
+                              ^
+==
+
+# A MATCH_RECOGNIZE pattern variable is not a value table, so naming one in **
+# is an error even when the input is a scalar value table.
+SELECT * FROM Int64ValueTable
+MATCH_RECOGNIZE(
+  ORDER BY Int64ValueTable
+  MEASURES ARRAY_AGG(Int64ValueTable ORDER BY **COLUMNS(['a'])) AS m
+  PATTERN (a)
+  DEFINE a AS Int64ValueTable < 10
+)
+--
+ERROR: Name a provided to ** does not refer to a column or field [at 4:49]
+  MEASURES ARRAY_AGG(Int64ValueTable ORDER BY **COLUMNS(['a'])) AS m
+                                                ^

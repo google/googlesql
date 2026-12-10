@@ -341,7 +341,7 @@ FROM
 # Unpack a nested field from the proto value column
 FROM TestBcPBValueProtoTable v |> EXTEND **COLUMNS(['value.b'])
 --
-ERROR: Name value.b not found in the current scope [at 1:44]
+ERROR: Name `value.b` not found in the current scope [at 1:44]
 FROM TestBcPBValueProtoTable v |> EXTEND **COLUMNS(['value.b'])
                                            ^
 ==

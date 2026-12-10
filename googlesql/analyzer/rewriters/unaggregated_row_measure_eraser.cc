@@ -33,7 +33,6 @@
 #include "googlesql/resolved_ast/resolved_ast_visitor.h"
 #include "googlesql/resolved_ast/resolved_column.h"
 #include "googlesql/resolved_ast/resolved_node.h"
-#include "googlesql/resolved_ast/rewrite_utils.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
@@ -224,8 +223,7 @@ absl::StatusOr<std::unique_ptr<const ResolvedNode>> EraseRowMeasures(
   }
 
   UnaggregatedRowMeasureRewriter rewriter(target_measures, type_factory);
-  GOOGLESQL_ASSIGN_OR_RETURN(node, rewriter.VisitAll(std::move(node)));
-  return PruneUnusedCorrelatedParameters(std::move(node));
+  return rewriter.VisitAll(std::move(node));
 }
 
 }  // namespace googlesql

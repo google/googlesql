@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "google/protobuf/wrappers.pb.h"
@@ -30,6 +31,7 @@
 #include "googlesql/common/testing/testing_proto_util.h"
 #include "googlesql/proto/function.pb.h"
 #include "googlesql/proto/simple_catalog.pb.h"
+#include "googlesql/proto/simple_property_graph.pb.h"
 #include "googlesql/public/analyzer_options.h"
 #include "googlesql/public/formatter_options.pb.h"
 #include "googlesql/public/functions/date_time_util.h"
@@ -2872,6 +2874,94 @@ TEST_F(GoogleSqlLocalServiceImplTest,
 
   // Unprepare query
   GOOGLESQL_EXPECT_OK(UnprepareQuery(prepare_response.prepared().prepared_query_id()));
+}
+
+namespace {
+
+SimpleCatalogProto MakePropertyGraphCatalogProto() {
+  SimpleCatalogProto catalog;
+  ABSL_CHECK(google::protobuf::TextFormat::ParseFromString(
+      R"pb(
+        name: "catalog"
+        builtin_function_options {}
+        table {
+          name: "Person"
+          column {
+            name: "id"
+            type { type_kind: TYPE_INT64 }
+          }
+          column {
+            name: "name"
+            type { type_kind: TYPE_STRING }
+          }
+          primary_key_column_index: 0
+        }
+        property_graph {
+          name_path: "aml"
+          property_declarations {
+            name: "id"
+            property_graph_name_path: "aml"
+            type { type_kind: TYPE_INT64 }
+          }
+          property_declarations {
+            name: "name"
+            property_graph_name_path: "aml"
+            type { type_kind: TYPE_STRING }
+          }
+          labels {
+            name: "PersonLabel"
+            property_graph_name_path: "aml"
+            property_declaration_names: "id"
+            property_declaration_names: "name"
+          }
+          node_tables {
+            name: "Person"
+            property_graph_name_path: "aml"
+            kind: NODE
+            input_table_name: "Person"
+            key_columns: 0
+            label_names: "PersonLabel"
+            property_definitions {
+              property_declaration_name: "id"
+              value_expression_sql: "id"
+            }
+            property_definitions {
+              property_declaration_name: "name"
+              value_expression_sql: "name"
+            }
+          }
+        }
+      )pb",
+      &catalog));
+  return catalog;
+}
+
+void PopulatePersonTableContent(
+    google::protobuf::Map<std::string, TableContent>* table_content) {
+  TableContent content;
+  TableData::Row* row1 = content.mutable_table_data()->add_row();
+  row1->add_cell()->set_int64_value(1);
+  row1->add_cell()->set_string_value("Alice");
+  TableData::Row* row2 = content.mutable_table_data()->add_row();
+  row2->add_cell()->set_int64_value(2);
+  row2->add_cell()->set_string_value("Bob");
+  (*table_content)["Person"] = std::move(content);
+}
+
+}  // namespace
+
+TEST_F(GoogleSqlLocalServiceImplTest,
+       RegisterCatalogWithDuplicatePropertyGraphAndTableContent) {
+  RegisterCatalogRequest request;
+  SimpleCatalogProto catalog = MakePropertyGraphCatalogProto();
+  *catalog.add_property_graph() = catalog.property_graph(0);
+  *request.mutable_simple_catalog() = std::move(catalog);
+  PopulatePersonTableContent(request.mutable_table_content());
+
+  RegisterResponse response;
+  EXPECT_THAT(RegisterCatalog(request, &response),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Duplicate property graph")));
 }
 
 TEST_F(GoogleSqlLocalServiceImplTest,

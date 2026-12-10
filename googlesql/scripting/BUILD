@@ -195,6 +195,7 @@ cc_library(
         "//googlesql/base:map_util",
         "//googlesql/base:ret_check",
         "//googlesql/base:status",
+        "//googlesql/base:strings",
         "//googlesql/common:errors",
         "//googlesql/common:status_payload_utils",
         "//googlesql/parser",

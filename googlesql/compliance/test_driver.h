@@ -44,6 +44,7 @@
 #include "googlesql/public/value.h"
 #include "absl/base/attributes.h"
 #include "absl/base/macros.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/flags/declare.h"
 #include "googlesql/base/check.h"
 #include "absl/log/log.h"
@@ -284,6 +285,7 @@ struct TestDatabase {
     proto_names.clear();
     enum_names.clear();
     tables.clear();
+    lazy_tables.clear();
     tvfs.clear();
     property_graph_defs.clear();
     measure_function_defs.clear();
@@ -292,8 +294,8 @@ struct TestDatabase {
   // Returns true if empty.
   bool empty() const {
     return proto_files.empty() && proto_names.empty() && enum_names.empty() &&
-           tables.empty() && tvfs.empty() && property_graph_defs.empty() &&
-           measure_function_defs.empty();
+           tables.empty() && lazy_tables.empty() && tvfs.empty() &&
+           property_graph_defs.empty() && measure_function_defs.empty();
   }
   // LINT.IfChange
   // File paths (*.proto) relative to the build workspace
@@ -302,6 +304,12 @@ struct TestDatabase {
   std::set<std::string> proto_names;        // Set of proto type names.
   std::set<std::string> enum_names;         // Set of enum type names.
   std::map<std::string, TestTable> tables;  // Keyed on table name.
+  // Tables that should be registered as lazy resolution tables (with
+  // Table::ColumnListMode::LAZY). Keyed on table name. Kept separate from
+  // `tables` so engine test drivers must explicitly create lazy resolution
+  // tables rather than accidentally passing tests by treating them as regular
+  // tables.
+  std::map<std::string, TestTable> lazy_tables;
   std::map<std::string, std::string> tvfs;  // Keyed on TVF name.
   std::map<std::string, std::string>
       property_graph_defs;  // Keyed on graph name.

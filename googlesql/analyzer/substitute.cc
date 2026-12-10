@@ -24,6 +24,7 @@
 
 #include "googlesql/base/logging.h"
 #include "googlesql/analyzer/analyzer_impl.h"
+#include "googlesql/analyzer/analyzer_output_mutator.h"
 #include "googlesql/common/errors.h"
 #include "googlesql/common/internal_analyzer_options.h"
 #include "googlesql/public/analyzer_options.h"
@@ -41,7 +42,9 @@
 #include "googlesql/resolved_ast/column_factory.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "googlesql/resolved_ast/resolved_ast_deep_copy_visitor.h"
+#include "googlesql/resolved_ast/resolved_ast_rewrite_visitor.h"
 #include "googlesql/resolved_ast/resolved_column.h"
+#include "googlesql/resolved_ast/resolved_node.h"
 #include "googlesql/resolved_ast/rewrite_utils.h"
 #include "absl/cleanup/cleanup.h"
 #include "absl/container/flat_hash_map.h"
@@ -53,6 +56,7 @@
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/substitute.h"
+#include "absl/types/span.h"
 #include "googlesql/base/map_util.h"
 #include "googlesql/base/ret_check.h"
 
@@ -65,47 +69,11 @@ namespace {
 static const int kSubstitutionLambdaContextId = -1000;
 
 // A ColumnRefLayer represents the columns, keyed by column id, referred to by
-// subqueries below a certain subquery. These references end up getting added to
-// the parameter list of the corresponding subquery.
+// lambdas within a correlation scope. These references end up getting added to
+// the parameter list of the enclosing correlation boundary.
 // These ColumnRef pointers point to ColumnRefs in parameter_list of lambdas,
-// they are valid during the AnalyzeSubstituteCall.
+// and they are valid during the AnalyzeSubstitute call.
 using ColumnRefLayer = absl::flat_hash_map<int, const ResolvedColumnRef*>;
-
-// Adds a new ColumnRefLayer to a stack of such layers, representing the columns
-// referenced by a stack of subqueries. The new layer represents the innermost
-// subquery. On destruction, if the subquery is not the outermost subquery,
-// propagates any new column refs from the inner layers to the next layer out.
-// This is done because any columns referenced by inner subqueries which are not
-// created in those subqueries must also be referenced in the parameter lists of
-// subqueries higher in the stack.
-class ScopedColumnRefLayer {
- public:
-  explicit ScopedColumnRefLayer(std::vector<ColumnRefLayer>& column_refs_stack)
-      : column_refs_stack_(column_refs_stack) {
-    // Adds a new layer to the column refs stack.
-    column_refs_stack_.emplace_back();
-  }
-
-  // Pops the top layer of the column refs stack.
-  ~ScopedColumnRefLayer() {
-    ABSL_DCHECK(!column_refs_stack_.empty());
-    if (column_refs_stack_.empty()) {
-      return;
-    }
-    auto layer_count = column_refs_stack_.size();
-    if (layer_count > 1) {
-      // Move column refs in the current layer into the next upper layer.
-      const ColumnRefLayer& current_layer = column_refs_stack_[layer_count - 1];
-      ColumnRefLayer& upper_layer = column_refs_stack_[layer_count - 2];
-      for (auto& col : current_layer) {
-        upper_layer.insert({col.first, col.second});
-      }
-    }
-    column_refs_stack_.pop_back();
-  }
-
-  std::vector<ColumnRefLayer>& column_refs_stack_;
-};
 
 // A visitor that manages replacement of column refs and columns in a lambda
 // body ResolvedAST node. It replaces column refs with the
@@ -186,13 +154,12 @@ absl::StatusOr<std::unique_ptr<ResolvedExpr>> ReplaceColumnRefsAndRemapColumns(
   return column_map_replacer.ConsumeRootNode<ResolvedExpr>();
 }
 
-// TODO: Migrate to ResolvedASTRewriteVisitor.
-class VariableReplacementInserter : public ResolvedASTDeepCopyVisitor {
+class VariableReplacementInserter : public ResolvedASTRewriteVisitor {
  public:
   // 'referenced_columns' is inserted into the parameter list for the
   // outermost subquery.
   //
-  // This deep copy visitor does that replacement work. We use
+  // This rewrite visitor does that replacement work. We use
   // AnalyzerOptions::lookup_expression_callback_ for in-place ResolvedExpr
   // substitution based on column name lookup. We use in-place substitution for
   // 'lambdas' as they need to be evaluated at the location specified by
@@ -204,89 +171,58 @@ class VariableReplacementInserter : public ResolvedASTDeepCopyVisitor {
           lambdas,
       ColumnFactory* column_factory);
 
-  absl::Status VisitResolvedSubqueryExpr(
-      const ResolvedSubqueryExpr* node) override {
-    return ProcessCorrelatedContext(node);
-  }
-
-  absl::Status VisitResolvedInlineLambda(
-      const ResolvedInlineLambda* node) override {
-    return ProcessCorrelatedContext(node);
-  }
-
-  absl::Status VisitResolvedFunctionCall(
-      const ResolvedFunctionCall* node) override;
-
- private:
-  // Returns if the enclosing SubqueryExpr is the outermost.
-  bool InOutermostSubquery() { return column_refs_stack_.size() == 1; }
-
-  // Template specialization for the 3 special nodes so that we can use a single
-  // template containing CopyVisitXyz().
-  template <typename ResolvedNodeType>
-  absl::Status CopyVisitNode(const ResolvedNodeType* node) {
-    GOOGLESQL_RET_CHECK_FAIL() << "Unexpected node type: "
-                     << ResolvedNodeKind_Name(node->node_kind());
-  }
-  template <>
-  absl::Status CopyVisitNode(const ResolvedSubqueryExpr* node) {
-    return CopyVisitResolvedSubqueryExpr(node);
-  }
-  template <>
-  absl::Status CopyVisitNode(const ResolvedInlineLambda* node) {
-    return CopyVisitResolvedInlineLambda(node);
-  }
-  template <>
-  absl::Status CopyVisitNode(const ResolvedJoinScan* node) {
-    return CopyVisitResolvedJoinScan(node);
-  }
-
-  template <typename ResolvedNodeType>
-  absl::Status ProcessCorrelatedContext(const ResolvedNodeType* node) {
-    ScopedColumnRefLayer scoped_column_ref_layer(column_refs_stack_);
-
-    // Leverage template specialization to dispatch to the correct
-    // CopyVisitXyz() method.
-    GOOGLESQL_RETURN_IF_ERROR(CopyVisitNode(node->template GetAs<ResolvedNodeType>()));
-    std::unique_ptr<ResolvedNodeType> subquery_expr =
-        ConsumeTopOfStack<ResolvedNodeType>();
-    if (InOutermostSubquery()) {
-      // Add column refs in projected 'variables' to outermost SubqueryExpr.
-      for (const auto& ref : referenced_columns_) {
-        GOOGLESQL_RETURN_IF_ERROR(CopyVisitResolvedColumnRef(ref.get()));
-        subquery_expr->add_parameter_list(
-            ConsumeTopOfStack<ResolvedColumnRef>());
-      }
-    }
-
-    GOOGLESQL_RETURN_IF_ERROR(AddLambdaColumnRefsToParameterList(subquery_expr.get()));
-
-    PushNodeToStack(std::move(subquery_expr));
+ protected:
+  absl::Status EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list)
+      override {
+    active_scope_stack_.emplace_back();
     return absl::OkStatus();
   }
 
-  // Adds collected lambda column refs to parameter_list of `node`, which can be
-  // either a SubqueryExpr or an InlineLambda.
-  // If `node` is the outermost, column refs are added unchanged from the
-  // original lambda parameter_list.
-  // If 'node' is not the outermost, column refs are added to
-  // parameter_list as correlated.
-  template <typename ResolvedNodeType>
-  absl::Status AddLambdaColumnRefsToParameterList(ResolvedNodeType* node) {
+  absl::Status ExitCorrelationScope(
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
+      override {
+    GOOGLESQL_RET_CHECK(!active_scope_stack_.empty());
+    ColumnRefLayer exited_layer = std::move(active_scope_stack_.back());
+    active_scope_stack_.pop_back();
+    if (!active_scope_stack_.empty()) {
+      // Propagate column refs from the exited scope to the enclosing scope so
+      // enclosing correlation boundaries also capture them.
+      ColumnRefLayer& enclosing_layer = active_scope_stack_.back();
+      for (const auto& [column_id, column_ref] : exited_layer) {
+        enclosing_layer.insert({column_id, column_ref});
+      }
+    }
+
+    const bool is_outermost = active_scope_stack_.empty();
+    if (is_outermost) {
+      // Add column refs in projected 'variables' to outermost SubqueryExpr.
+      for (const auto& ref : referenced_columns_) {
+        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ResolvedColumnRef> copy,
+                         ResolvedASTDeepCopyVisitor::Copy(ref.get()));
+        parameter_list.push_back(std::move(copy));
+      }
+    }
+
+    if (exited_layer.empty()) {
+      return absl::OkStatus();
+    }
+
     // Build a set of added column ids to avoid duplicates.
     absl::flat_hash_set<int> added_column_id_set;
-    for (const auto& ref : node->parameter_list()) {
+    for (const auto& ref : parameter_list) {
       added_column_id_set.emplace(ref->column().column_id());
     }
 
     std::vector<std::unique_ptr<const ResolvedColumnRef>> lambda_refs;
-    for (const auto& id_and_column : column_refs_stack_.back()) {
-      if (!added_column_id_set.insert(id_and_column.first).second) {
+    for (const auto& [column_id, column_ref] : exited_layer) {
+      if (!added_column_id_set.insert(column_id).second) {
         continue;
       }
 
-      GOOGLESQL_ASSIGN_OR_RETURN(auto copy, ProcessNode(id_and_column.second));
-      if (!InOutermostSubquery()) {
+      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ResolvedColumnRef> copy,
+                       ResolvedASTDeepCopyVisitor::Copy(column_ref));
+      if (!is_outermost) {
         copy->set_is_correlated(true);
       }
       lambda_refs.push_back(std::move(copy));
@@ -296,19 +232,26 @@ class VariableReplacementInserter : public ResolvedASTDeepCopyVisitor {
     // ordering.
     SortUniqueColumnRefs(lambda_refs);
     for (auto& ref : lambda_refs) {
-      node->add_parameter_list(std::move(ref));
+      parameter_list.push_back(std::move(ref));
     }
     return absl::OkStatus();
   }
 
+  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+  PostVisitResolvedFunctionCall(
+      std::unique_ptr<const ResolvedFunctionCall> node) override;
+
+ private:
   const std::vector<std::unique_ptr<const ResolvedColumnRef>>&
       referenced_columns_;
   const absl::flat_hash_map<std::string, const ResolvedInlineLambda*>& lambdas_;
 
-  // A stack of ColumnRef collection for recording lambda column refs.
-  // One layer is created for each SubqueryExpr. ColumnRefs collected are
-  // added to the parameter_list of the SubqueryExpr.
-  std::vector<ColumnRefLayer> column_refs_stack_;
+  // Active correlation scopes currently being visited. Each layer records
+  // external `ResolvedColumnRef`s from `lambdas_` inlined within that scope
+  // (which are not yet present in the template's `parameter_list`) so they can
+  // be appended to `parameter_list` on scope exit and propagated to enclosing
+  // correlation boundaries without pulling in non-lambda template parameters.
+  std::vector<ColumnRefLayer> active_scope_stack_;
 
   ColumnFactory* column_factory_;
 };
@@ -533,10 +476,15 @@ absl::StatusOr<std::unique_ptr<ResolvedExpr>> ExpressionSubstitutor::Substitute(
 
   GOOGLESQL_VLOG(1) << "Initial ast: " << output->resolved_expr()->DebugString();
 
+  std::unique_ptr<const ResolvedNode> output_node =
+      AnalyzerOutputMutator(output).release_output_node();
+  GOOGLESQL_RET_CHECK(output_node != nullptr);
   VariableReplacementInserter replacer(referenced_columns, lambdas,
                                        column_factory_);
-  GOOGLESQL_RETURN_IF_ERROR(output->resolved_expr()->Accept(&replacer));
-  return replacer.ConsumeRootNode<ResolvedExpr>();
+  GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedExpr> rewritten_expr,
+                   replacer.VisitAll<ResolvedExpr>(std::move(output_node)));
+  return std::unique_ptr<ResolvedExpr>(
+      const_cast<ResolvedExpr*>(rewritten_expr.release()));
 }
 
 VariableReplacementInserter::VariableReplacementInserter(
@@ -549,10 +497,11 @@ VariableReplacementInserter::VariableReplacementInserter(
       lambdas_(lambdas),
       column_factory_(column_factory) {}
 
-absl::Status VariableReplacementInserter::VisitResolvedFunctionCall(
-    const ResolvedFunctionCall* node) {
+absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+VariableReplacementInserter::PostVisitResolvedFunctionCall(
+    std::unique_ptr<const ResolvedFunctionCall> node) {
   if (lambdas_.empty()) {
-    return CopyVisitResolvedFunctionCall(node);
+    return node;
   }
   // We use a function group name of "SubstitutionLambda" and a
   // fixed context_id to denote lambda functions present
@@ -563,7 +512,7 @@ absl::Status VariableReplacementInserter::VisitResolvedFunctionCall(
           kSubstitutionLambdaContextId &&
       node->function()->GetGroup() == "SubstitutionLambda";
   if (!is_lambda_function) {
-    return CopyVisitResolvedFunctionCall(node);
+    return node;
   }
 
   auto it = lambdas_.find(node->function()->Name());
@@ -571,11 +520,11 @@ absl::Status VariableReplacementInserter::VisitResolvedFunctionCall(
       << "No lambda named " << node->function()->Name() << " is found";
   const ResolvedInlineLambda* lambda = it->second;
 
-  // Record lambda column refs for the enclosing SubqueryExpr.
-  // The recorded ColumnRefs would be put into parameter_list of the enclosing
-  // SubqueryExpr.
-  GOOGLESQL_RET_CHECK(!column_refs_stack_.empty()) << node->DebugString();
-  ColumnRefLayer& ref_layer = column_refs_stack_.back();
+  // Record lambda column refs for the enclosing correlation scope.
+  // The recorded ColumnRefs will be put into parameter_list of the enclosing
+  // correlation boundary.
+  GOOGLESQL_RET_CHECK(!active_scope_stack_.empty()) << node->DebugString();
+  ColumnRefLayer& ref_layer = active_scope_stack_.back();
   for (const auto& ref : lambda->parameter_list()) {
     ref_layer.emplace(ref->column().column_id(), ref.get());
   }
@@ -613,13 +562,8 @@ absl::Status VariableReplacementInserter::VisitResolvedFunctionCall(
     column_map.emplace(column_ref->column(), column_ref->column());
   }
 
-  GOOGLESQL_ASSIGN_OR_RETURN(
-      std::unique_ptr<ResolvedExpr> body,
-      ReplaceColumnRefsAndRemapColumns(lambda->body(), lambda_columns_map,
-                                       column_map, *column_factory_));
-
-  PushNodeToStack(std::move(body));
-  return absl::OkStatus();
+  return ReplaceColumnRefsAndRemapColumns(lambda->body(), lambda_columns_map,
+                                          column_map, *column_factory_);
 }
 
 }  // namespace

@@ -39,29 +39,6 @@ absl::Status ColumnRefVisitor::VisitResolvedColumnRef(
   return absl::OkStatus();
 }
 
-absl::Status ColumnRefVisitor::VisitResolvedSubqueryExpr(
-    const ResolvedSubqueryExpr* node) {
-  for (const auto& column : node->parameter_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(VisitResolvedColumnRef(column.get()));
-  }
-  if (node->in_expr() != nullptr) {
-    GOOGLESQL_RETURN_IF_ERROR(node->in_expr()->Accept(this));
-  }
-  // Cut off traversal once we hit a subquery. Column refs inside subquery are
-  // either internal or already collected in parameter_list.
-  return absl::OkStatus();
-}
-
-absl::Status ColumnRefVisitor::VisitResolvedInlineLambda(
-    const ResolvedInlineLambda* node) {
-  for (const auto& column_ref : node->parameter_list()) {
-    GOOGLESQL_RETURN_IF_ERROR(VisitResolvedColumnRef(column_ref.get()));
-  }
-  // Cut off traversal once we hit a lambda. Column refs inside lambda body
-  // are either internal or already collected in parameter_list.
-  return absl::OkStatus();
-}
-
 absl::Status ColumnRefVisitor::VisitResolvedWithExpr(
     const ResolvedWithExpr* node) {
   // Exclude the assignment columns because they are internal.

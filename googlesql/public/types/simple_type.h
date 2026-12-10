@@ -108,9 +108,6 @@ class SimpleType : public Type {
   bool SupportsGroupingImpl(const LanguageOptions& language_options,
                             const Type** no_grouping_type) const override;
 
-  bool SupportsReturningImpl(const LanguageOptions& language_options,
-                             const Type** no_returning_type) const override;
-
   absl::Status SerializeToProtoAndDistinctFileDescriptorsImpl(
       const BuildFileDescriptorMapOptions& options, TypeProto* type_proto,
       FileDescriptorSetMap* file_descriptor_set_map) const override;

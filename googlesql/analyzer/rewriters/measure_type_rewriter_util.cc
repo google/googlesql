@@ -270,7 +270,7 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
     // If we are within an inner correlation scope (e.g., a subquery, inline
     // lambda body, lateral join RHS, or graph call subquery), then we don't
     // need to grain-lock the aggregate function.
-    if (correlation_scope_depth_ > 0) {
+    if (correlation_scope_depth() > 0) {
       return node;
     }
     // Inject the WHERE modifier to discard NULL STRUCT values.
@@ -382,20 +382,6 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
     return rewritten_aggregate_function;
   }
 
-  absl::Status EnterCorrelationScope(
-      absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list)
-      override {
-    correlation_scope_depth_++;
-    return absl::OkStatus();
-  }
-
-  absl::Status ExitCorrelationScope(
-      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
-      override {
-    correlation_scope_depth_--;
-    return absl::OkStatus();
-  }
-
  private:
   // Returns one grain locking key per row identity column the measure needs,
   // each a `GetStructField` reaching a field of the "key_columns" sub-struct.
@@ -458,11 +444,11 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
   absl::StatusOr<std::unique_ptr<const ResolvedAggregateFunctionCall>>
   MaybeInjectWhereModifier(
       std::unique_ptr<const ResolvedAggregateFunctionCall> node) {
-    // If `aggregate_function_depth_` == 1 && `correlation_scope_depth_` == 0,
+    // If `aggregate_function_depth_` == 1 && `correlation_scope_depth()` == 0,
     // then we are currently within a top-level aggregate function call, and a
     // WHERE modifier should be injected to discard NULL struct column values.
     // Only inject the WHERE modifier if the aggregate filtering is enabled.
-    if (aggregate_function_depth_ == 1 && correlation_scope_depth_ == 0 &&
+    if (aggregate_function_depth_ == 1 && correlation_scope_depth() == 0 &&
         language_options_.LanguageFeatureEnabled(FEATURE_AGGREGATE_FILTERING)) {
       // Measure validator should have already verified that there is no
       // WHERE clause on the aggregate function call.
@@ -509,12 +495,7 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
   const absl::btree_set<std::string, googlesql_base::CaseLess>&
       row_identity_column_names_;
 
-  // If `correlation_scope_depth_` > 0, then we are currently within an inner
-  // correlation scope (subquery, inline lambda body, lateral join RHS, or graph
-  // call subquery) and any aggregate functions should not be rewritten to
-  // grain-lock.
-  uint64_t correlation_scope_depth_ = 0;
-  // If `aggregate_function_depth_` == 1 && `correlation_scope_depth_` == 0,
+  // If `aggregate_function_depth_` == 1 && `correlation_scope_depth()` == 0,
   // then we are currently within a top-level aggregate function call, and a
   // WHERE modifier should be injected to discard NULL struct column values.
   uint64_t aggregate_function_depth_ = 0;
@@ -522,7 +503,7 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
 
 // `StructColumnReferenceRewriter` rewrites a measure expression to reference
 // columns from the STRUCT-typed column used to replace the measure column.
-class StructColumnReferenceRewriter : public ResolvedASTDeepCopyVisitor {
+class StructColumnReferenceRewriter : public ResolvedASTRewriteVisitor {
  public:
   StructColumnReferenceRewriter(ResolvedColumn struct_column,
                                 bool struct_column_refs_are_correlated,
@@ -535,86 +516,31 @@ class StructColumnReferenceRewriter : public ResolvedASTDeepCopyVisitor {
       const StructColumnReferenceRewriter&) = delete;
 
  protected:
-  absl::Status VisitResolvedSubqueryExpr(
-      const ResolvedSubqueryExpr* node) override {
-    // First, process the `in_expr` field. The `in_expr` does not see the
-    // parameter list, so we must process it first, before we push a new
-    // CorrelatedParameterInfo onto the stack.
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedExpr> rewritten_in_expr,
-                     ProcessNode(node->in_expr()));
-
-    // Now, push a new CorrelatedParameterInfo onto the stack and process the
-    // `subquery` field.
+  absl::Status EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>>) override {
     correlated_parameter_info_list_.push_back(CorrelatedParameterInfo());
-    auto cleanup_correlated_parameter_info = absl::MakeCleanup(
-        [this] { correlated_parameter_info_list_.pop_back(); });
-    GOOGLESQL_ASSIGN_OR_RETURN(
-        std::unique_ptr<const ResolvedScan> rewritten_subquery_scan,
-        ProcessNode(node->subquery()));
-
-    // Make a copy of the subquery expr, and set the `subquery` and `in_expr`
-    // fields.
-    GOOGLESQL_ASSIGN_OR_RETURN(
-        std::unique_ptr<const ResolvedSubqueryExpr> copied_subquery_expr,
-        ResolvedASTDeepCopyVisitor::Copy(node));
-    ResolvedSubqueryExprBuilder subquery_expr_builder =
-        ToBuilder(std::move(copied_subquery_expr));
-    subquery_expr_builder.set_subquery(std::move(rewritten_subquery_scan));
-    subquery_expr_builder.set_in_expr(std::move(rewritten_in_expr));
-    GOOGLESQL_RET_CHECK(!correlated_parameter_info_list_.empty());
-    if (correlated_parameter_info_list_.back()
-            .add_struct_column_to_parameter_list) {
-      std::unique_ptr<ResolvedColumnRef> struct_column_ref =
-          MakeResolvedColumnRef(
-              struct_column_,
-              /*is_correlated=*/
-              correlated_parameter_info_list_.back().is_correlated);
-      subquery_expr_builder.add_parameter_list(std::move(struct_column_ref));
-    }
-    GOOGLESQL_ASSIGN_OR_RETURN(
-        std::unique_ptr<ResolvedSubqueryExpr> rewritten_subquery_expr,
-        std::move(subquery_expr_builder).BuildMutable());
-    PushNodeToStack(std::move(rewritten_subquery_expr));
     return absl::OkStatus();
   }
 
-  absl::Status VisitResolvedInlineLambda(
-      const ResolvedInlineLambda* node) override {
-    // Push a new CorrelatedParameterInfo onto the stack and process the
-    // `body` of the lambda.
-    correlated_parameter_info_list_.push_back(CorrelatedParameterInfo());
-    auto cleanup_correlated_parameter_info = absl::MakeCleanup(
-        [this] { correlated_parameter_info_list_.pop_back(); });
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedExpr> rewritten_lambda_body,
-                     ProcessNode(node->body()));
-
-    // Make a copy of the lambda, set the `body` field and augment the parameter
-    // list with the struct column if needed.
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedInlineLambda> copied_lambda,
-                     ResolvedASTDeepCopyVisitor::Copy(node));
-    ResolvedInlineLambdaBuilder lambda_builder =
-        ToBuilder(std::move(copied_lambda));
-    lambda_builder.set_body(std::move(rewritten_lambda_body));
+  absl::Status ExitCorrelationScope(
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
+      override {
     GOOGLESQL_RET_CHECK(!correlated_parameter_info_list_.empty());
-    if (correlated_parameter_info_list_.back()
-            .add_struct_column_to_parameter_list) {
-      std::unique_ptr<ResolvedColumnRef> struct_column_ref =
-          MakeResolvedColumnRef(
-              struct_column_,
-              /*is_correlated=*/
-              correlated_parameter_info_list_.back().is_correlated);
-      lambda_builder.add_parameter_list(std::move(struct_column_ref));
+    CorrelatedParameterInfo scope_info = correlated_parameter_info_list_.back();
+    correlated_parameter_info_list_.pop_back();
+    if (scope_info.add_struct_column_to_parameter_list) {
+      parameter_list.push_back(
+          MakeResolvedColumnRef(struct_column_,
+                                /*is_correlated=*/scope_info.is_correlated));
     }
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ResolvedInlineLambda> rewritten_lambda,
-                     std::move(lambda_builder).BuildMutable());
-    PushNodeToStack(std::move(rewritten_lambda));
     return absl::OkStatus();
   }
 
-  absl::Status VisitResolvedExpressionColumn(
-      const ResolvedExpressionColumn* node) override {
+  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+  PostVisitResolvedExpressionColumn(
+      std::unique_ptr<const ResolvedExpressionColumn> node) override {
     // If we visit an ExpressionColumn, then we need to augment the parameter
-    // list of any enclosing subqueries or lambdas to include the struct column.
+    // list of any enclosing correlation scopes to include the struct column.
     for (int i = 0; i < correlated_parameter_info_list_.size(); ++i) {
       correlated_parameter_info_list_[i].add_struct_column_to_parameter_list =
           true;
@@ -623,8 +549,8 @@ class StructColumnReferenceRewriter : public ResolvedASTDeepCopyVisitor {
       }
     }
     // Make a column ref to the struct column. If
-    // `struct_column_refs_are_correlated` is true, OR we are within a subquery,
-    // then the column ref is correlated.
+    // `struct_column_refs_are_correlated_` is true, OR we are within an inner
+    // correlation scope, then the column ref is correlated.
     //
     // struct_column_ref = ColumnRef(
     //   type=STRUCT<STRUCT<referenced_columns>, STRUCT<key_columns>>
@@ -676,13 +602,13 @@ class StructColumnReferenceRewriter : public ResolvedASTDeepCopyVisitor {
             field->type, std::move(get_struct_field_expr), field_index);
     GOOGLESQL_RETURN_IF_ERROR(annotation_propagator_.CheckAndPropagateAnnotations(
         nullptr, get_field_expr.get()));
-    PushNodeToStack(std::move(get_field_expr));
-    return absl::OkStatus();
+    return get_field_expr;
   }
 
  private:
-  // `CorrelatedParameterInfo` is used to track information about correlated
-  // parameters for both subqueries and lambdas.
+  // `CorrelatedParameterInfo` is used to track whether an enclosing
+  // correlation-scope node needs `struct_column_` added to its
+  // `parameter_list`, and whether that parameter reference is correlated.
   struct CorrelatedParameterInfo {
     bool add_struct_column_to_parameter_list = false;
     bool is_correlated = false;
@@ -703,14 +629,13 @@ class StructColumnReferenceRewriter : public ResolvedASTDeepCopyVisitor {
 //
 // Returns the rewritten expression.
 static absl::StatusOr<std::unique_ptr<const ResolvedExpr>> RewriteReferences(
-    const ResolvedExpr* expr, const ResolvedColumnRef* closure_struct_ref,
+    std::unique_ptr<const ResolvedExpr> expr,
+    const ResolvedColumnRef* closure_struct_ref,
     AnnotationPropagator& annotation_propagator) {
   StructColumnReferenceRewriter rewriter(closure_struct_ref->column(),
                                          closure_struct_ref->is_correlated(),
                                          annotation_propagator);
-  GOOGLESQL_RETURN_IF_ERROR(expr->Accept(&rewriter));
-
-  return rewriter.ConsumeRootNode<ResolvedExpr>();
+  return rewriter.VisitAll<ResolvedExpr>(std::move(expr));
 }
 
 // Rewrites the expression `expr` to use multi-level aggregation to grain-lock
@@ -855,9 +780,10 @@ absl::StatusOr<RewriteMeasureExprResult> RewriteMeasureExpr(
       // We do not allow defining measures with AGG calls nested under other
       // aggregate functions, so the expression here is guaranteed to not
       // contain any nested AGG calls.
-      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedExpr> expr,
-                       RewriteReferences(builder.expr(), closure_struct_ref,
-                                         annotation_propagator));
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          std::unique_ptr<const ResolvedExpr> expr,
+          RewriteReferences(builder.release_expr(), closure_struct_ref,
+                            annotation_propagator));
       GOOGLESQL_ASSIGN_OR_RETURN(expr, GrainLock(std::move(expr), closure_struct_ref,
                                        measure_info.row_identity_column_names,
                                        any_value_fn, function_call_builder,
@@ -872,15 +798,20 @@ absl::StatusOr<RewriteMeasureExprResult> RewriteMeasureExpr(
       //
       // - ExpressionColumn, e.g., `AGG(b)`
       // - GetStructField, e.g., `AGG(STRUCT(b).b)`
-      const ResolvedAggregateFunctionCall* agg_call =
-          builder.expr()->GetAs<ResolvedAggregateFunctionCall>();
-      GOOGLESQL_RET_CHECK(agg_call != nullptr);
-      GOOGLESQL_RET_CHECK_EQ(agg_call->argument_list().size(), 1);
+      GOOGLESQL_RET_CHECK(builder.expr() != nullptr);
+      GOOGLESQL_RET_CHECK(builder.expr()->Is<ResolvedAggregateFunctionCall>());
+      ResolvedAggregateFunctionCallBuilder agg_call_builder = ToBuilder(
+          absl::WrapUnique(builder.release_expr()
+                               .release()
+                               ->GetAs<ResolvedAggregateFunctionCall>()));
+      std::vector<std::unique_ptr<const ResolvedExpr>> agg_args =
+          agg_call_builder.release_argument_list();
+      GOOGLESQL_RET_CHECK_EQ(agg_args.size(), 1);
 
       // The `agg_arg` is can be a complex expression that evaluates to
       // a measure type, e.g., `STRUCT(b).b`, not necessarily a
       // ResolvedExpressionColumn.
-      const ResolvedExpr* agg_arg = agg_call->argument_list()[0].get();
+      std::unique_ptr<const ResolvedExpr> agg_arg = std::move(agg_args[0]);
       const MeasureType* dep_measure_type = agg_arg->type()->AsMeasure();
       GOOGLESQL_RET_CHECK(dep_measure_type != nullptr);
       GOOGLESQL_RET_CHECK(agg_arg->Is<ResolvedExpressionColumn>() ||
@@ -935,7 +866,7 @@ absl::StatusOr<RewriteMeasureExprResult> RewriteMeasureExpr(
       // `STRUCT(closure_struct_ref.referenced_columns.dep_m AS f).f`, which
       // evaluates to the closure expression of `dep_m`.
       GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedExpr> dep_closure_expr,
-                       RewriteReferences(agg_arg, closure_struct_ref,
+                       RewriteReferences(std::move(agg_arg), closure_struct_ref,
                                          annotation_propagator));
 
       // Create a local ResolvedComputedColumn to hold the closure struct

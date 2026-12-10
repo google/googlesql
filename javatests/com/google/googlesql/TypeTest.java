@@ -95,6 +95,10 @@ public class TypeTest {
         Arrays.asList(TypeKind.TYPE_STRUCT, TypeKind.TYPE_PROTO),
         Type::isStructOrProto,
         "isStructOrProto");
+    verifyIsType(
+        Arrays.asList(TypeKind.TYPE_COLUMN_LIST_SPEC),
+        Type::isAnalysisOnlyType,
+        "isAnalysisOnlyType");
   }
 
   /**
@@ -133,6 +137,7 @@ public class TypeTest {
     types.add(TypeFactory.createSimpleType(TypeKind.TYPE_BIGNUMERIC));
     types.add(TypeFactory.createSimpleType(TypeKind.TYPE_JSON));
     types.add(TypeFactory.createSimpleType(TypeKind.TYPE_UUID));
+    types.add(TypeFactory.createSimpleType(TypeKind.TYPE_COLUMN_LIST_SPEC));
 
     for (Type type : types) {
       String typeString = type.getKind().toString();
@@ -144,6 +149,21 @@ public class TypeTest {
         assertWithMessage("Expected %s function to return false for type %s", funcName, typeString)
             .that(func.test(type))
             .isFalse();
+      }
+    }
+  }
+
+  @Test
+  public void isAnalysisOnlyTypeKind_allKinds() {
+    // Mirrors TypeTest.AnalysisOnlyTypes in C++: the analysis-only kinds are exactly these.
+    for (TypeKind kind : TypeKind.values()) {
+      assertWithMessage("isAnalysisOnlyTypeKind(%s)", kind)
+          .that(Type.isAnalysisOnlyTypeKind(kind))
+          .isEqualTo(kind == TypeKind.TYPE_COLUMN_LIST_SPEC);
+      if (TypeFactory.isSimpleType(kind)) {
+        assertWithMessage("isAnalysisOnlyType() for %s", kind)
+            .that(TypeFactory.createSimpleType(kind).isAnalysisOnlyType())
+            .isEqualTo(Type.isAnalysisOnlyTypeKind(kind));
       }
     }
   }

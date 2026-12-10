@@ -1120,6 +1120,45 @@ TEST(TVFTest, TVFInputArgumentType_Copyable) {
   EXPECT_EQ(moved.DebugString(), copy.DebugString());
 }
 
+TEST(TVFTest, TVFInputArgumentType_Lambda) {
+  FunctionArgumentTypeOptions options;
+  options.set_argument_name("pred", kPositionalOrNamed);
+  FunctionArgumentType lambda_type = FunctionArgumentType::Lambda(
+      {types::Int64Type(), types::StringType()}, types::BoolType(), options);
+
+  TVFInputArgumentType arg = TVFInputArgumentType::MakeLambda(lambda_type);
+  EXPECT_TRUE(arg.is_lambda());
+  EXPECT_FALSE(arg.is_scalar());
+  EXPECT_FALSE(arg.is_relation());
+  EXPECT_FALSE(arg.is_model());
+  EXPECT_FALSE(arg.is_connection());
+  EXPECT_FALSE(arg.is_descriptor());
+  EXPECT_FALSE(arg.is_graph());
+
+  ASSERT_TRUE(arg.lambda().IsLambda());
+  ASSERT_EQ(arg.lambda().lambda().argument_types().size(), 2);
+  EXPECT_TRUE(arg.lambda().lambda().argument_types()[0].type()->Equals(
+      types::Int64Type()));
+  EXPECT_TRUE(arg.lambda().lambda().argument_types()[1].type()->Equals(
+      types::StringType()));
+  EXPECT_TRUE(
+      arg.lambda().lambda().body_type().type()->Equals(types::BoolType()));
+  EXPECT_EQ(arg.lambda().argument_name(), "pred");
+  // DebugString omits argument name and options, printing only the function
+  // type.
+  EXPECT_EQ(arg.DebugString(), "FUNCTION<(INT64, STRING)->BOOL>");
+
+  TVFInputArgumentType copy = arg;
+  EXPECT_TRUE(copy.is_lambda());
+  EXPECT_EQ(copy.DebugString(), arg.DebugString());
+  EXPECT_EQ(copy.lambda().argument_name(), "pred");
+
+  TVFInputArgumentType moved = std::move(arg);
+  EXPECT_TRUE(moved.is_lambda());
+  EXPECT_EQ(moved.DebugString(), copy.DebugString());
+  EXPECT_EQ(moved.lambda().argument_name(), "pred");
+}
+
 TEST(TVFTest, NoGraphSignatureAndJustScalarsOverload) {
   TypeFactory factory;
   std::unique_ptr<TableValuedFunction> tvf;

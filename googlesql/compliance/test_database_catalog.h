@@ -31,6 +31,7 @@
 #include "googlesql/public/type.h"
 #include "googlesql/public/types/type_factory.h"
 #include "absl/base/attributes.h"
+#include "absl/base/macros.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
@@ -60,17 +61,21 @@ class TestDatabaseCatalog {
 
   absl::Status IsInitialized() const;
 
-  // Does not add measure tables.
-  ABSL_DEPRECATED("Use AddTableWithStatus instead")
-  void AddTable(const std::string& table_name, const TestTable& table);
-
   // Adds a table to the catalog.
   //
   // The provided `language_options` is used to analyze the expressions of the
   // measure columns of the table, if any.
+  absl::Status AddTable(
+      const std::string& table_name, const TestTable& table,
+      const LanguageOptions& language_options,
+      Table::ColumnListMode column_list_mode = Table::ColumnListMode::DEFAULT);
+  // Legacy function name, to be removed once no longer used.
+  ABSL_DEPRECATED("Inline me!")
   absl::Status AddTableWithStatus(const std::string& table_name,
                                   const TestTable& table,
-                                  const LanguageOptions& language_options);
+                                  const LanguageOptions& language_options) {
+    return AddTable(table_name, table, language_options);
+  }
 
   absl::Status LoadProtoEnumTypes(const std::set<std::string>& filenames,
                                   const std::set<std::string>& proto_names,
@@ -97,7 +102,8 @@ class TestDatabaseCatalog {
   ABSL_DEPRECATED(
       "DO NOT USE THIS. USED ONLY FOR AN EXTERNAL LEGACY TEST"
       "WHICH IS USING FAKE IN-MEMORY DESCRIPTORS")
-  absl::Status SetTestDatabaseWithLeakyDescriptors(const TestDatabase& test_db);
+  absl::Status SetTestDatabaseWithLeakyDescriptors(
+      const TestDatabase& test_db, const LanguageOptions& language_options);
   friend class ReferenceDriver;
 
   class BuiltinFunctionCache {

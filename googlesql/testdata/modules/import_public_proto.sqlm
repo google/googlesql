@@ -1,0 +1,66 @@
+-- A module for use in test case:
+--
+--    googlesql/common/testdata/import_public_proto.module_test
+--
+-- The imported proto file exposes the types of other proto files with
+-- 'import public', directly and transitively.  Those types must be visible in
+-- this module in addition to the types the file declares itself.
+
+MODULE import_public_proto;
+
+-- 'transitive_public_import_schema.proto' publicly imports
+-- 'public_import_schema.proto', which publicly imports
+-- 'referenced_schema.proto'.
+IMPORT PROTO 'googlesql/testdata/transitive_public_import_schema.proto';
+
+-- References a type declared in the imported file.
+CREATE PUBLIC FUNCTION TestTransitivePublicImportPB(a int64)
+AS (
+  NEW googlesql_test.TestTransitivePublicImportPB(
+    NEW googlesql_test.TestReferencedPB(a AS id) AS referenced_pb)
+);
+
+-- References a type that is one 'import public' away.
+CREATE PUBLIC FUNCTION TestPublicImportPB(a int64)
+AS (
+  NEW googlesql_test.TestPublicImportPB(
+    NEW googlesql_test.TestReferencedPB(a AS id) AS referenced_pb)
+);
+
+CREATE PUBLIC FUNCTION TestPublicImportEnum(a int32)
+AS (
+  CAST(a AS googlesql_test.TestPublicImportEnum)
+);
+
+-- References a nested type that is one 'import public' away.
+CREATE PUBLIC FUNCTION TestNestedPublicImportPB(a int64)
+AS (
+  NEW googlesql_test.TestPublicImportPB.NestedPublicImportPB(a AS id)
+);
+
+-- References an extension declared one 'import public' away.
+CREATE PUBLIC FUNCTION TestPublicImportExtension(a int64)
+AS (
+  (
+    NEW googlesql_test.TestPublicImportPB(
+      a AS (googlesql_test.public_import_ext))).(googlesql_test.public_import_ext)
+);
+
+-- References types that are two 'import public' hops away.
+CREATE PUBLIC FUNCTION TestReferencedPB(a int64)
+AS (
+  NEW googlesql_test.TestReferencedPB(a AS id)
+);
+
+CREATE PUBLIC FUNCTION TestReferencedEnum(a int32)
+AS (
+  CAST(a AS googlesql_test.TestReferencedEnum)
+);
+
+CREATE PUBLIC TABLE FUNCTION TestPublicImportPBTable(
+  proto_value googlesql_test.TestReferencedPB)
+AS (
+  SELECT
+    NEW googlesql_test.TestPublicImportPB(
+      proto_value AS referenced_pb) AS public_import_pb
+);

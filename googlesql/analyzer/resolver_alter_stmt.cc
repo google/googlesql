@@ -1059,10 +1059,12 @@ absl::Status Resolver::ResolveAddColumnAction(
     // Collect all active columns, include existing and new columns, minus
     // dropped columns.
     std::vector<IdString> all_column_names;
-    for (int i = 0; i < table->NumColumns(); ++i) {
-      const IdString column_name = MakeIdString(table->GetColumn(i)->Name());
-      if (columns_to_drop->find(column_name) == columns_to_drop->end()) {
-        all_column_names.push_back(column_name);
+    if (table != nullptr) {
+      for (int i = 0; i < table->NumColumns(); ++i) {
+        const IdString column_name = MakeIdString(table->GetColumn(i)->Name());
+        if (columns_to_drop->find(column_name) == columns_to_drop->end()) {
+          all_column_names.push_back(column_name);
+        }
       }
     }
     for (const IdString new_column_name : *new_columns) {
@@ -1245,37 +1247,37 @@ absl::Status Resolver::ResolveAlterColumnTypeAction(
                                            column->GetType());
       column_reference = MakeColumnRef(resolved_column);
     }
+  }
 
-    NameList column_name_list;
-    std::unique_ptr<ResolvedGeneratedColumnInfo> generated_column_info;
-    std::unique_ptr<ResolvedColumnDefaultValue> column_default_value;
+  NameList column_name_list;
+  std::unique_ptr<ResolvedGeneratedColumnInfo> generated_column_info;
+  std::unique_ptr<ResolvedColumnDefaultValue> column_default_value;
 
-    GOOGLESQL_RETURN_IF_ERROR(ResolveColumnSchema(
-        action->schema(), column_name_list, &resolved_type, &annotations,
-        &generated_column_info, &column_default_value));
+  GOOGLESQL_RETURN_IF_ERROR(ResolveColumnSchema(
+      action->schema(), column_name_list, &resolved_type, &annotations,
+      &generated_column_info, &column_default_value));
 
-    // Parser already made sure SET DATA TYPE won't have generated column, or
-    // default value expression. That's why we throw GOOGLESQL_RET_CHECK here.
-    GOOGLESQL_RET_CHECK(generated_column_info == nullptr);
-    GOOGLESQL_RET_CHECK(column_default_value == nullptr);
+  // Parser already made sure SET DATA TYPE won't have generated column, or
+  // default value expression. That's why we throw GOOGLESQL_RET_CHECK here.
+  GOOGLESQL_RET_CHECK(generated_column_info == nullptr);
+  GOOGLESQL_RET_CHECK(column_default_value == nullptr);
 
-    if (annotations != nullptr) {
-      // OPTIONS not allowed.
-      if (OptionsPresent(annotations.get())) {
-        return MakeSqlErrorAt(action->schema())
-               << "For ALTER TABLE ALTER COLUMN SET DATA TYPE, the updated "
-               << "data type cannot contain OPTIONS";
-      }
-      // NOT NULL not allowed.
-      if (NotNullPresent(annotations.get())) {
-        return MakeSqlErrorAt(action->schema())
-               << "For ALTER TABLE ALTER COLUMN SET DATA TYPE, the updated "
-               << "data type cannot contain NOT NULL";
-      }
-
-      GOOGLESQL_ASSIGN_OR_RETURN(type_parameters,
-                       annotations->GetFullTypeParameters(resolved_type));
+  if (annotations != nullptr) {
+    // OPTIONS not allowed.
+    if (OptionsPresent(annotations.get())) {
+      return MakeSqlErrorAt(action->schema())
+             << "For ALTER TABLE ALTER COLUMN SET DATA TYPE, the updated "
+             << "data type cannot contain OPTIONS";
     }
+    // NOT NULL not allowed.
+    if (NotNullPresent(annotations.get())) {
+      return MakeSqlErrorAt(action->schema())
+             << "For ALTER TABLE ALTER COLUMN SET DATA TYPE, the updated "
+             << "data type cannot contain NOT NULL";
+    }
+
+    GOOGLESQL_ASSIGN_OR_RETURN(type_parameters,
+                     annotations->GetFullTypeParameters(resolved_type));
   }
 
   SignatureMatchResult result;

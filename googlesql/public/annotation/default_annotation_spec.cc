@@ -403,19 +403,21 @@ absl::Status DefaultAnnotationSpec::CheckAndPropagateForCast(
 
 absl::Status DefaultAnnotationSpec::ScalarMergeIfCompatible(
     const AnnotationMap* in, AnnotationMap& out) const {
-  const SimpleValue* value_before = out.GetAnnotation(Id());
   const SimpleValue* value_in =
       in != nullptr ? in->GetAnnotation(Id()) : nullptr;
+  if (value_in == nullptr) {
+    return absl::OkStatus();
+  }
 
+  const SimpleValue* value_before = out.GetAnnotation(Id());
   if (value_before == nullptr) {
     // If <out> doesn't already have a value for Id(), copy the one that's in
-    // <in>, if <in> does contain a value.
-    if (value_in == nullptr) return absl::OkStatus();
+    // <in>.
     out.SetAnnotation(Id(), *value_in);
     return absl::OkStatus();
   }
 
-  if (value_in == nullptr || !value_in->Equals(*value_before)) {
+  if (!value_in->Equals(*value_before)) {
     // If both <out> and <in> have a value and they are not the same, it's an
     // error.
     return MakeSqlError() << Name()

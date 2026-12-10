@@ -37,8 +37,10 @@
 #include "googlesql/public/function.h"
 #include "googlesql/public/function_signature.h"
 #include "googlesql/public/functions/date_time_util.h"
+#include "googlesql/public/functions/unsupported_fields.pb.h"
 #include "googlesql/public/interval_value.h"
 #include "googlesql/public/json_value.h"
+#include "googlesql/public/numeric_value.h"
 #include "googlesql/public/options.pb.h"
 #include "googlesql/public/proto/vector_encoding_id.pb.h"
 #include "googlesql/public/type.pb.h"
@@ -78,6 +80,7 @@
 #include "absl/strings/cord.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
+#include "absl/strings/string_view.h"
 #include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "google/protobuf/descriptor.h"
@@ -927,7 +930,7 @@ class BasicTestFunction : public SimpleBuiltinScalarFunction {
     return absl::UnimplementedError("Not implemented");
   }
 
-  std::vector<googlesql_base::optional_ref<AlgebraArg>> non_value_args_for_testing()
+  std::vector<absl::optional_ref<AlgebraArg>> non_value_args_for_testing()
       const {
     return extended_args();
   }
@@ -975,9 +978,9 @@ TEST(BuiltinFunctionRegistryTest, CreateCallPopulatesNonValueArgsInFunction) {
                            FunctionKind::kMapFromArray, LanguageOptions(),
                            types::BoolType(), std::move(args)));
 
-  std::function<void(std::string*, googlesql_base::optional_ref<AlgebraArg>)>
+  std::function<void(std::string*, absl::optional_ref<AlgebraArg>)>
       algebra_arg_formatter =
-          [](std::string* out, googlesql_base::optional_ref<AlgebraArg> arg) {
+          [](std::string* out, absl::optional_ref<AlgebraArg> arg) {
             absl::StrAppend(out, arg.has_value() ? arg->DebugString() : "null");
           };
 
@@ -2464,6 +2467,367 @@ TEST(ValidateMicrosPrecisionTest,
           DatetimeValue::FromYMDHMSAndNanos(2024, 1, 1, 0, 0, 0, 123456789)))});
   EXPECT_THAT(ValidateMicrosPrecision(array_of_variants, &context),
               StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(NonDeterministicEvaluationContextTest, ToJsonVariantDoubleTest) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  EXPECT_TRUE(context.IsDeterministicOutput());
+  GOOGLESQL_EXPECT_OK(EvalBuiltinScalarFunction(
+      FunctionKind::kToJson, types::JsonType(), &context,
+      {test_values::Variant(Value::Double(1.5)), Value::Bool(false)}));
+  EXPECT_FALSE(context.IsDeterministicOutput());
+}
+
+TEST(NonDeterministicEvaluationContextTest, ToJsonVariantInt64IsDeterministic) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  EXPECT_TRUE(context.IsDeterministicOutput());
+  GOOGLESQL_EXPECT_OK(EvalBuiltinScalarFunction(
+      FunctionKind::kToJson, types::JsonType(), &context,
+      {test_values::Variant(Value::Int64(42)), Value::Bool(false)}));
+  EXPECT_TRUE(context.IsDeterministicOutput());
+}
+
+TEST(NonDeterministicEvaluationContextTest,
+     ToJsonStructContainingVariantDoubleTest) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  EXPECT_TRUE(context.IsDeterministicOutput());
+  Value struct_with_variant =
+      test_values::Struct({{"v", test_values::Variant(Value::Double(1.25))}});
+  GOOGLESQL_EXPECT_OK(EvalBuiltinScalarFunction(
+      FunctionKind::kToJson, types::JsonType(), &context,
+      {struct_with_variant, Value::Bool(false)}));
+  EXPECT_FALSE(context.IsDeterministicOutput());
+}
+
+TEST(NonDeterministicEvaluationContextTest,
+     ToJsonArrayContainingVariantDoubleTest) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  EXPECT_TRUE(context.IsDeterministicOutput());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value array_with_variant,
+      Value::MakeArray(types::VariantArrayType(),
+                       {test_values::Variant(Value::Double(1.25))}));
+  GOOGLESQL_EXPECT_OK(EvalBuiltinScalarFunction(
+      FunctionKind::kToJson, types::JsonType(), &context,
+      {array_with_variant, Value::Bool(false)}));
+  EXPECT_FALSE(context.IsDeterministicOutput());
+}
+
+TEST(NonDeterministicEvaluationContextTest,
+     ToJsonVariantMapContainingDoubleTest) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  EXPECT_TRUE(context.IsDeterministicOutput());
+  Value variant_map = test_values::Variant(
+      test_values::Map({{Value::String("k"), Value::Double(1.25)}}));
+  GOOGLESQL_EXPECT_OK(EvalBuiltinScalarFunction(FunctionKind::kToJson, types::JsonType(),
+                                      &context,
+                                      {variant_map, Value::Bool(false)}));
+  EXPECT_FALSE(context.IsDeterministicOutput());
+}
+
+TEST(FunctionEvaluationTest, ToJsonVariantStructEval) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  Value variant_struct = test_values::Variant(
+      test_values::Struct({{"a", Value::Int64(1)}, {"b", Value::String("x")}}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue expected,
+                       JSONValue::ParseJSONString(R"({"a":1,"b":"x"})"));
+  EXPECT_THAT(
+      EvalBuiltinScalarFunction(FunctionKind::kToJson, types::JsonType(),
+                                &context, {variant_struct, Value::Bool(false)}),
+      IsOkAndHolds(Value::Json(std::move(expected))));
+}
+
+TEST(FunctionEvaluationTest, ToJsonVariantUnsupportedReturnsOutOfRange) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  Value variant_map = test_values::Variant(
+      test_values::Map({{Value::Int64(1), Value::String("a")}}));
+  EXPECT_THAT(
+      EvalBuiltinScalarFunction(FunctionKind::kToJson, types::JsonType(),
+                                &context, {variant_map, Value::Bool(false)}),
+      StatusIs(absl::StatusCode::kOutOfRange));
+}
+
+TEST(FunctionEvaluationTest, ToJsonVariantUnsupportedIgnoreAndPlaceholderEval) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  Value variant_map = test_values::Variant(
+      test_values::Map({{Value::Int64(1), Value::String("a")}}));
+  EXPECT_THAT(EvalBuiltinScalarFunction(
+                  FunctionKind::kToJson, types::JsonType(), &context,
+                  {variant_map, Value::Bool(false),
+                   Value::Enum(types::UnsupportedFieldsEnumType(),
+                               functions::UnsupportedFieldsEnum::IGNORE)}),
+              IsOkAndHolds(Value::Json(JSONValue())));
+  EXPECT_THAT(EvalBuiltinScalarFunction(
+                  FunctionKind::kToJson, types::JsonType(), &context,
+                  {variant_map, Value::Bool(false),
+                   Value::Enum(types::UnsupportedFieldsEnumType(),
+                               functions::UnsupportedFieldsEnum::PLACEHOLDER)}),
+              IsOkAndHolds(Value::Json(JSONValue(
+                  absl::string_view("Unsupported: MAP<INT64, STRING>")))));
+}
+
+TEST(FunctionEvaluationTest,
+     ToJsonVariantNullStringifyWideNumbersReturnsSqlNull) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  Value variant_int = test_values::Variant(Value::Int64(1));
+  EXPECT_THAT(
+      EvalBuiltinScalarFunction(FunctionKind::kToJson, types::JsonType(),
+                                &context, {variant_int, Value::NullBool()}),
+      IsOkAndHolds(Value::NullJson()));
+}
+
+TEST(FunctionEvaluationTest, SafeToJsonVariantUnsupportedReturnsJsonNull) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  Value variant_map = test_values::Variant(
+      test_values::Map({{Value::Int64(1), Value::String("a")}}));
+  EXPECT_THAT(
+      EvalBuiltinScalarFunction(FunctionKind::kSafeToJson, types::JsonType(),
+                                &context, {variant_map}),
+      IsOkAndHolds(Value::Json(JSONValue())));
+}
+
+TEST(FunctionEvaluationTest,
+     SafeErrorModeToJsonVariantUnsupportedReturnsSqlNull) {
+  RegisterBuiltinJsonFunctions();
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_VARIANT_TYPE);
+  language_options.EnableLanguageFeature(FEATURE_JSON_TYPE);
+  EvaluationContext context{/*options=*/{}};
+  context.SetLanguageOptions(language_options);
+
+  Value variant_map = test_values::Variant(
+      test_values::Map({{Value::Int64(1), Value::String("a")}}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ValueExpr> variant_expr,
+                       ConstExpr::Create(variant_map));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ValueExpr> stringify_expr,
+                       ConstExpr::Create(Value::Bool(false)));
+  std::vector<std::unique_ptr<AlgebraArg>> args;
+  args.push_back(std::make_unique<ExprArg>(std::move(variant_expr)));
+  args.push_back(std::make_unique<ExprArg>(std::move(stringify_expr)));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<ScalarFunctionCallExpr> safe_call_expr,
+      BuiltinScalarFunction::CreateCall(
+          FunctionKind::kToJson, language_options, types::JsonType(),
+          std::move(args), ResolvedFunctionCallBase::SAFE_ERROR_MODE));
+  TupleSlot slot;
+  VirtualTupleSlot vslot(&slot);
+  absl::Status status;
+  EXPECT_TRUE(safe_call_expr->Eval(/*params=*/{}, &context, &vslot, &status));
+  GOOGLESQL_EXPECT_OK(status);
+  EXPECT_EQ(slot.value(), Value::NullJson());
+}
+
+TEST(FunctionEvaluationTest,
+     ToJsonVariantNullStringifyWideNumbersPrecedenceReturnsSqlNull) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  Value variant_map = test_values::Variant(
+      test_values::Map({{Value::Int64(1), Value::String("a")}}));
+  for (const Value& input :
+       {Value::NullVariant(), Value::VariantNull(), variant_map}) {
+    EXPECT_THAT(
+        EvalBuiltinScalarFunction(FunctionKind::kToJson, types::JsonType(),
+                                  &context, {input, Value::NullBool()}),
+        IsOkAndHolds(Value::NullJson()));
+  }
+}
+
+TEST(FunctionEvaluationTest, SafeToJsonVariantWideIntAndUnsupportedField) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  Value variant_struct = test_values::Variant(test_values::Struct(
+      {{"wide", Value::Int64(9007199254740993)},
+       {"unsupported",
+        test_values::Map({{Value::Int64(1), Value::String("a")}})}}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      JSONValue expected,
+      JSONValue::ParseJSONString(
+          R"({"wide":"9007199254740993","unsupported":null})"));
+  EXPECT_THAT(
+      EvalBuiltinScalarFunction(FunctionKind::kSafeToJson, types::JsonType(),
+                                &context, {variant_struct}),
+      IsOkAndHolds(Value::Json(std::move(expected))));
+}
+
+TEST(NonDeterministicEvaluationContextTest,
+     SafeToJsonVariantDoubleMarksNonDeterministic) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  EXPECT_TRUE(context.IsDeterministicOutput());
+  GOOGLESQL_EXPECT_OK(EvalBuiltinScalarFunction(
+      FunctionKind::kSafeToJson, types::JsonType(), &context,
+      {test_values::Variant(Value::Double(1.5))}));
+  EXPECT_FALSE(context.IsDeterministicOutput());
+}
+
+TEST(NonDeterministicEvaluationContextTest, ToJsonVariantJsonIsDeterministic) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  EXPECT_TRUE(context.IsDeterministicOutput());
+  GOOGLESQL_EXPECT_OK(EvalBuiltinScalarFunction(
+      FunctionKind::kToJson, types::JsonType(), &context,
+      {test_values::Variant(Value::Json(JSONValue(1.5))), Value::Bool(false)}));
+  EXPECT_TRUE(context.IsDeterministicOutput());
+}
+
+TEST(NonDeterministicEvaluationContextTest,
+     ToJsonStringStructContainingVariantDoubleTest) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  EXPECT_TRUE(context.IsDeterministicOutput());
+  Value struct_with_variant =
+      test_values::Struct({{"v", test_values::Variant(Value::Double(1.25))}});
+  GOOGLESQL_EXPECT_OK(EvalBuiltinScalarFunction(FunctionKind::kToJsonString,
+                                      types::StringType(), &context,
+                                      {struct_with_variant}));
+  EXPECT_FALSE(context.IsDeterministicOutput());
+}
+
+TEST(FunctionEvaluationTest, ToJsonStringVariantWideIntEval) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  EXPECT_THAT(EvalBuiltinScalarFunction(
+                  FunctionKind::kToJsonString, types::StringType(), &context,
+                  {test_values::Variant(Value::Int64(9007199254740993LL))}),
+              IsOkAndHolds(Value::String("9007199254740993")));
+}
+
+TEST(FunctionEvaluationTest, ToJsonStringStructContainingVariantWideIntEval) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  Value struct_with_variant = test_values::Struct(
+      {{"id", test_values::Variant(Value::Int64(9007199254740993LL))}});
+  EXPECT_THAT(EvalBuiltinScalarFunction(FunctionKind::kToJsonString,
+                                        types::StringType(), &context,
+                                        {struct_with_variant}),
+              IsOkAndHolds(Value::String(R"({"id":9007199254740993})")));
+}
+
+TEST(FunctionEvaluationTest, ToJsonStringVariantNumericRoundsByDefault) {
+  RegisterBuiltinJsonFunctions();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(NumericValue lossy_numeric,
+                       NumericValue::FromStringStrict("9007199254740993.5"));
+  Value numeric_variant = test_values::Variant(Value::Numeric(lossy_numeric));
+  EvaluationContext default_context{/*options=*/{}};
+  EXPECT_THAT(EvalBuiltinScalarFunction(FunctionKind::kToJsonString,
+                                        types::StringType(), &default_context,
+                                        {numeric_variant}),
+              IsOkAndHolds(Value::String("9.007199254740994e+15")));
+}
+
+TEST(FunctionEvaluationTest,
+     ToJsonStringVariantNumericStrictReturnsOutOfRange) {
+  RegisterBuiltinJsonFunctions();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      NumericValue lossy_numeric,
+      NumericValue::FromStringStrict("1234567890123456789.123456789"));
+  Value numeric_variant = test_values::Variant(Value::Numeric(lossy_numeric));
+  LanguageOptions strict_options;
+  strict_options.EnableLanguageFeature(FEATURE_JSON_STRICT_NUMBER_PARSING);
+  EvaluationContext strict_context{/*options=*/{}};
+  strict_context.SetLanguageOptions(strict_options);
+  EXPECT_THAT(EvalBuiltinScalarFunction(FunctionKind::kToJsonString,
+                                        types::StringType(), &strict_context,
+                                        {numeric_variant}),
+              StatusIs(absl::StatusCode::kOutOfRange));
+}
+
+TEST(FunctionEvaluationTest, ToJsonStringVariantGraphNodeEval) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue dynamic_props,
+                       JSONValue::ParseJSONString(R"({"score": 5})"));
+  Value node = test_values::DynamicGraphNode(
+      {"graph_name"}, "id1", /*static_properties=*/{},
+      /*dynamic_properties=*/dynamic_props.GetConstRef(),
+      /*static_labels=*/{"Person"}, /*dynamic_labels=*/{},
+      /*element_table_name=*/"Person");
+  EXPECT_THAT(EvalBuiltinScalarFunction(FunctionKind::kToJsonString,
+                                        types::StringType(), &context,
+                                        {test_values::Variant(node)}),
+              IsOkAndHolds(Value::String(
+                  R"({"identifier":"aWQx","kind":"node","labels":["Person"],)"
+                  R"("properties":{"score":5}})")));
+}
+
+TEST(FunctionEvaluationTest,
+     ToJsonStringVariantGraphNodeWithDefinitionNameFeatureEval) {
+  RegisterBuiltinJsonFunctions();
+  LanguageOptions options;
+  options.EnableLanguageFeature(
+      FEATURE_SQL_GRAPH_ELEMENT_DEFINITION_NAME_IN_JSON_RESULT);
+  EvaluationContext context{/*options=*/{}};
+  context.SetLanguageOptions(options);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue dynamic_props,
+                       JSONValue::ParseJSONString(R"({"score": 5})"));
+  Value node = test_values::DynamicGraphNode(
+      {"graph_name"}, "id1", /*static_properties=*/{},
+      /*dynamic_properties=*/dynamic_props.GetConstRef(),
+      /*static_labels=*/{"Person"}, /*dynamic_labels=*/{},
+      /*element_table_name=*/"Person");
+  EXPECT_THAT(
+      EvalBuiltinScalarFunction(FunctionKind::kToJsonString,
+                                types::StringType(), &context,
+                                {test_values::Variant(node)}),
+      IsOkAndHolds(Value::String(
+          R"({"element_definition_name":"Person","identifier":"aWQx",)"
+          R"("kind":"node","labels":["Person"],"properties":{"score":5}})")));
+}
+
+TEST(FunctionEvaluationTest,
+     ToJsonStringStructContainingVariantForwardsLanguageOptions) {
+  RegisterBuiltinJsonFunctions();
+  LanguageOptions options;
+  options.EnableLanguageFeature(
+      FEATURE_SQL_GRAPH_ELEMENT_DEFINITION_NAME_IN_JSON_RESULT);
+  EvaluationContext context{/*options=*/{}};
+  context.SetLanguageOptions(options);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue dynamic_props,
+                       JSONValue::ParseJSONString(R"({"score": 5})"));
+  Value node = test_values::DynamicGraphNode(
+      {"graph_name"}, "id1", /*static_properties=*/{},
+      /*dynamic_properties=*/dynamic_props.GetConstRef(),
+      /*static_labels=*/{"Person"}, /*dynamic_labels=*/{},
+      /*element_table_name=*/"Person");
+  Value struct_with_variant =
+      test_values::Struct({{"n", test_values::Variant(node)}});
+  EXPECT_THAT(
+      EvalBuiltinScalarFunction(FunctionKind::kToJsonString,
+                                types::StringType(), &context,
+                                {struct_with_variant}),
+      IsOkAndHolds(Value::String(
+          R"({"n":{"element_definition_name":"Person","identifier":"aWQx",)"
+          R"("kind":"node","labels":["Person"],"properties":{"score":5}}})")));
+}
+
+TEST(FunctionEvaluationTest, ToJsonStringVariantNullPrettyPrintReturnsSqlNull) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  EXPECT_THAT(EvalBuiltinScalarFunction(
+                  FunctionKind::kToJsonString, types::StringType(), &context,
+                  {test_values::Variant(Value::Int64(1)), Value::NullBool()}),
+              IsOkAndHolds(Value::NullString()));
+}
+
+TEST(FunctionEvaluationTest, ToJsonStringVariantUnsupportedReturnsOutOfRange) {
+  RegisterBuiltinJsonFunctions();
+  EvaluationContext context{/*options=*/{}};
+  Value variant_map = test_values::Variant(
+      test_values::Map({{Value::Int64(1), Value::String("a")}}));
+  EXPECT_THAT(
+      EvalBuiltinScalarFunction(FunctionKind::kToJsonString,
+                                types::StringType(), &context, {variant_map}),
+      StatusIs(absl::StatusCode::kOutOfRange));
 }
 
 }  // namespace

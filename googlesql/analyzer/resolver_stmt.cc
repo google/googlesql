@@ -468,10 +468,13 @@ absl::Status Resolver::ResolveStatement(
   switch (statement->node_kind()) {
     case AST_QUERY_STATEMENT:
       if (language().SupportsStatementKind(RESOLVED_QUERY_STMT)) {
+        const auto* query_stmt =
+            static_cast<const ASTQueryStatement*>(statement);
+        googlesql_base::VarSetter<const ASTGqlQuery*> standalone_gql_query_setter(
+            &standalone_gql_query_,
+            query_stmt->query()->query_expr()->GetAsOrNull<ASTGqlQuery>());
         std::shared_ptr<const NameList> name_list;
-        GOOGLESQL_RETURN_IF_ERROR(ResolveQueryStatement(
-            static_cast<const ASTQueryStatement*>(statement), &stmt,
-            &name_list));
+        GOOGLESQL_RETURN_IF_ERROR(ResolveQueryStatement(query_stmt, &stmt, &name_list));
       }
       break;
 
@@ -2171,6 +2174,14 @@ absl::Status Resolver::ResolveColumnSchema(
       GOOGLESQL_RETURN_IF_ERROR(ResolvePathExpressionAsType(
           simple_schema->type_name(),
           /* is_single_identifier = */ false, resolved_type));
+
+      // The value of an analysis-only type is consumed by the analyzer and
+      // never computed at execution time, so no column can have such a type.
+      if ((*resolved_type)->IsAnalysisOnlyType()) {
+        return MakeSqlErrorAt(simple_schema->type_name())
+               << "Type " << (*resolved_type)->ShortTypeName(product_mode())
+               << " is not allowed here";
+      }
       break;
     }
 
@@ -2184,8 +2195,10 @@ absl::Status Resolver::ResolveColumnSchema(
         return MakeSqlErrorAt(array_schema)
                << "Arrays of arrays are not supported";
       }
-      GOOGLESQL_ASSIGN_OR_RETURN(*resolved_type, type_factory_->MakeArrayType(
-                                           resolved_element_type, language()));
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          *resolved_type,
+          type_factory_->MakeArrayType(resolved_element_type, language()),
+          _.With(LocationOverride(array_schema)));
       break;
     }
 
@@ -2236,7 +2249,8 @@ absl::Status Resolver::ResolveColumnSchema(
       }
 
       GOOGLESQL_RETURN_IF_ERROR(
-          type_factory_->MakeStructType(struct_fields, resolved_type));
+          type_factory_->MakeStructType(struct_fields, resolved_type))
+          .With(LocationOverride(struct_schema));
       for (std::unique_ptr<const ResolvedColumnAnnotations>& child :
            child_annotation_list) {
         if (child == nullptr) {
@@ -2298,7 +2312,8 @@ absl::Status Resolver::ResolveColumnSchema(
 
       GOOGLESQL_ASSIGN_OR_RETURN(*resolved_type,
                        type_factory_->MakeMapType(
-                           resolved_key_type, resolved_value_type, language()));
+                           resolved_key_type, resolved_value_type, language()),
+                       _.With(LocationOverride(map_schema)));
       break;
     }
     case AST_INFERRED_TYPE_COLUMN_SCHEMA: {
@@ -6760,25 +6775,7 @@ absl::Status Resolver::ResolveScalarFunctionParameter(
              << "Function parameter default value must be a literal";
     }
 
-    if (resolved_expr->node_kind() == RESOLVED_MAKE_COLUMN_LIST_SPEC) {
-      const ASTColumnListSpec* ast_column_list_spec =
-          default_value_expr->GetAsOrDie<ASTColumnListSpec>();
-      const ResolvedMakeColumnListSpec* column_list_spec =
-          resolved_expr->GetAs<ResolvedMakeColumnListSpec>();
-      GOOGLESQL_ASSIGN_OR_RETURN(std::vector<IdString> id_column_names,
-                       ValidateAndExtractColumnListSpecColumnNames(
-                           *ast_column_list_spec->column_names(),
-                           *column_list_spec->column_name_list()));
-
-      std::vector<std::string> column_names;
-      column_names.reserve(id_column_names.size());
-      for (const IdString& column_name : id_column_names) {
-        column_names.push_back(column_name.ToString());
-      }
-      GOOGLESQL_ASSIGN_OR_RETURN(default_value, Value::MakeColumnListSpec(
-                                          values::StringArray(column_names)));
-      default_value_has_explicit_type = true;
-    } else if (resolved_expr->node_kind() == RESOLVED_LITERAL) {
+    if (resolved_expr->node_kind() == RESOLVED_LITERAL) {
       const ResolvedLiteral* resolved_literal =
           resolved_expr->GetAs<ResolvedLiteral>();
       GOOGLESQL_RET_CHECK(resolved_literal != nullptr);
@@ -6851,7 +6848,13 @@ absl::Status Resolver::ResolveScalarFunctionParameter(
   GOOGLESQL_RETURN_IF_ERROR(ResolveType(function_param.type(),
                               {.allow_type_parameters = allow_type_modifiers,
                                .allow_collation = allow_type_modifiers,
-                               .context = "function arguments"},
+                               .context = "function arguments",
+                               // Function parameters are the only place an
+                               // analysis-only type may be declared (DROP
+                               // FUNCTION signatures name them too). Which
+                               // kinds of functions accept it is checked by the
+                               // CREATE statement resolvers.
+                               .allow_analysis_only_types = true},
                               &resolved_type, &resolved_type_modifiers));
   GOOGLESQL_RET_CHECK(resolved_type != nullptr) << function_param.DebugString();
   if (default_value.has_value()) {
@@ -6907,9 +6910,13 @@ absl::Status Resolver::ResolveScalarFunctionParameter(
     argument_type_options.set_cardinality(FunctionArgumentType::OPTIONAL);
   }
 
+  // The analyzer consumes the value of an analysis-only argument when it
+  // resolves the function body, so the argument must be known at analysis time.
+  if (resolved_type->IsAnalysisOnlyType()) {
+    argument_type_options.set_must_be_analysis_constant();
+  }
   if (resolved_type->IsColumnListSpec()) {
     argument_type_options.set_must_be_non_null(true);
-    argument_type_options.set_must_be_analysis_constant();
   }
 
   GOOGLESQL_ASSIGN_OR_RETURN(const AnnotationMap* annotation_map,
@@ -8026,7 +8033,8 @@ absl::Status Resolver::ResolveDropFunctionStatement(
       } else {
         const Type* resolved_type;
         GOOGLESQL_RETURN_IF_ERROR(ResolveType(function_param->type(),
-                                    {.context = "function arguments"},
+                                    {.context = "function arguments",
+                                     .allow_analysis_only_types = true},
                                     &resolved_type,
                                     /*resolved_type_modifiers=*/nullptr));
         // Argument names are ignored for DROP FUNCTION statements, and are

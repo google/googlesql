@@ -271,6 +271,9 @@ message TVFArgumentProto {
   optional TVFConnectionProto connection_argument = 4;
   optional TVFDescriptorProto descriptor_argument = 5;
   optional TVFGraphProto graph_argument = 6;
+  // The concrete function-typed argument, for an inline lambda or a function
+  // reference passed to a function-typed parameter.
+  optional FunctionArgumentTypeProto lambda_argument = 7;
 }
 
 message TVFSignatureOptionsProto {

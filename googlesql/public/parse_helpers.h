@@ -82,8 +82,9 @@ ResolvedNodeKind GetNextStatementKind(
     const LanguageOptions& language_options = LanguageOptions());
 
 // Properties of a statement, currently including the statement kind, the
-// statement category (DDL, DML, etc.), statement level hints, and whether
-// the statement creates a TEMP object.
+// statement category (DDL, DML, etc.), statement level hints, whether the
+// statement creates a TEMP object, and whether the statement uses top-level
+// GRAPH statement syntax.
 //
 // Note that script statements are not currently supported.
 struct StatementProperties {
@@ -110,6 +111,10 @@ struct StatementProperties {
   // RESOLVED_CREATE_*).
   bool is_create_temporary_object = false;
 
+  // Whether the statement uses top-level GRAPH statement syntax (i.e., starts
+  // with GRAPH, ignoring whitespace, comments, and statement-level hints).
+  bool is_top_level_graph_statement = false;
+
   // Statement level hints, mapping from hint name to hint expression.
   // The mapping is on the actual SQL text indicated by the ParseLocation
   // of the left and right sides of the hint assignment.  For example, for
@@ -122,9 +127,17 @@ struct StatementProperties {
 };
 
 // Returns the statement properties, including ResolvedNodeKind, statement
-// type (SELECT, DDL, DML, etc.), and others.  Currently fetches properties
-// that do not require parsing the entire statement.  Can be extended to
-// return additional properties over time, as needed.
+// type (SELECT, DDL, DML, etc.), and others.  Most properties are fetched
+// without parsing the entire statement.  Can be extended to return additional
+// properties over time, as needed.
+//
+// For top-level GRAPH statements, this parses the statement to detect Graph
+// DML, refining `statement_category` to `StatementProperties::DML` and
+// `node_kind` to `RESOLVED_GENERALIZED_QUERY_STMT`.  As a result, `node_kind`
+// can differ from prefix-only `GetStatementKind()` / `GetNextStatementKind()`,
+// which still return `RESOLVED_QUERY_STMT`.  Syntactically invalid Graph DML
+// statements fall back to `RESOLVED_QUERY_STMT` and
+// `StatementProperties::SELECT`.
 //
 // <language_options> impacts parsing behavior.
 //

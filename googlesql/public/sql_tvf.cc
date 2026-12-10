@@ -40,6 +40,7 @@
 #include "googlesql/public/function.h"
 #include "googlesql/public/function_signature.h"
 #include "googlesql/public/id_string.h"
+#include "googlesql/public/input_argument_type.h"
 #include "googlesql/public/parse_location.h"
 #include "googlesql/public/parse_resume_location.h"
 #include "googlesql/public/strings.h"
@@ -47,6 +48,7 @@
 #include "googlesql/public/types/annotation.h"
 #include "googlesql/public/types/type.h"
 #include "googlesql/public/types/type_factory.h"
+#include "googlesql/public/value.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "absl/base/casts.h"
 #include "absl/status/status.h"
@@ -85,6 +87,24 @@ absl::Status SQLTableValuedFunction::Create(
       new SQLTableValuedFunction(create_tvf_statement, tvf_options));
   (*simple_sql_tvf)->set_sql_security(create_tvf_statement->sql_security());
   return absl::OkStatus();
+}
+
+absl::StatusOr<Value>
+SQLTableValuedFunctionInterface::GetColumnListSpecArgumentValue(
+    const TVFInputArgumentType& tvf_arg_type, IdString tvf_arg_name) const {
+  GOOGLESQL_ASSIGN_OR_RETURN(InputArgumentType scalar_arg_type,
+                   tvf_arg_type.GetScalarArgType());
+  GOOGLESQL_RET_CHECK(scalar_arg_type.type()->IsColumnListSpec());
+  if (scalar_arg_type.literal_value() == nullptr) {
+    // `COLUMNS(...)` is always folded into a literal by the resolver, so this
+    // is an analysis-constant expression that was not folded.
+    // TODO: Attach proper error locations to the returned Status.
+    return MakeTVFQueryAnalysisError(absl::StrCat(
+        "Argument ", tvf_arg_name.ToString(),
+        " of type COLUMN_LIST_SPEC must have a value that is known at "
+        "analysis time"));
+  }
+  return *scalar_arg_type.literal_value();
 }
 
 static absl::StatusOr<bool> TableArgHasEqualAnnotationsToDefinition(
@@ -297,6 +317,16 @@ absl::Status SQLTableValuedFunctionInterface::ResolveInternal(
         // TODO: Attach proper error locations to the returned Status.
         return MakeTVFQueryAnalysisError(
             absl::StrCat("Duplicate argument name ", tvf_arg_name.ToString()));
+      }
+      if (annotated_type.type->IsColumnListSpec()) {
+        GOOGLESQL_ASSIGN_OR_RETURN(
+            Value column_list_spec_value,
+            GetColumnListSpecArgumentValue(tvf_arg_type, tvf_arg_name));
+        GOOGLESQL_RETURN_IF_ERROR(function_arguments->AddColumnListSpecArg(
+            tvf_arg_name, ResolvedArgumentDefEnums::SCALAR,
+            FunctionArgumentType(annotated_type.type),
+            annotated_type.annotation_map, std::move(column_list_spec_value)));
+        continue;
       }
       GOOGLESQL_RETURN_IF_ERROR(function_arguments->AddScalarArg(
           tvf_arg_name, ResolvedArgumentDefEnums::SCALAR,

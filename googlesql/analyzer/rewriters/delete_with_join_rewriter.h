@@ -22,8 +22,9 @@
 namespace googlesql {
 
 // Returns a pointer to the delete with join rewriter.
-// This rewriter rewrites DELETE ... USING statements into DELETE statements
-// with EXISTS subquery in the WHERE clause.
+// This rewriter rewrites top-level DELETE ... USING statements into DELETE
+// statements with an EXISTS subquery in the WHERE clause. `ResolvedDeleteStmt`
+// nodes inside `ResolvedDeleteScan` or without `using_scan` are left untouched.
 const Rewriter* GetDeleteWithJoinRewriter();
 
 }  // namespace googlesql

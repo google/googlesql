@@ -257,13 +257,18 @@ struct GroupByColumnState {
   // The computed column above will contain a column reference of the computed
   // column named `key1`, whose the original form of pre-group-by expression in
   // the select list is `key+1`.
-  const ResolvedExpr* pre_group_by_expr = nullptr;
+  //
+  // The GroupByColumnState owns this expression, so it does not depend on the
+  // lifetime of the select list expression. It can be null, e.g. for a GROUP
+  // BY expression that is not in the select list; GetPreGroupByResolvedExpr()
+  // then falls back to the expression in `computed_column`.
+  std::unique_ptr<const ResolvedExpr> pre_group_by_expr;
 
   GroupByColumnState(
       std::unique_ptr<const ResolvedComputedColumn> computed_column,
-      const ResolvedExpr* pre_group_by_expr)
+      std::unique_ptr<const ResolvedExpr> pre_group_by_expr)
       : computed_column(std::move(computed_column)),
-        pre_group_by_expr(pre_group_by_expr) {}
+        pre_group_by_expr(std::move(pre_group_by_expr)) {}
 
   GroupByColumnState(const GroupByColumnState&) = delete;
   GroupByColumnState& operator=(const GroupByColumnState&) = delete;
@@ -286,7 +291,7 @@ struct GroupByColumnState {
   // Returns the pre-group-by expression for a given group-by column state.
   const ResolvedExpr* GetPreGroupByResolvedExpr() const {
     if (pre_group_by_expr != nullptr) {
-      return pre_group_by_expr;
+      return pre_group_by_expr.get();
     }
     return computed_column->expr();
   }
@@ -774,9 +779,13 @@ class QueryResolutionInfo {
   // group by computed columns AND `override_existing_column` is set to false,
   // the column is not added to the list. Returns an unowned pointer to the
   // ResolvedComputedColumn for this expression.
+  //
+  // Takes ownership of `pre_group_by_expr` and stores it with the new column;
+  // see `GroupByColumnState::pre_group_by_expr`. It can be null.
   const ResolvedComputedColumn* AddGroupByComputedColumnIfNeeded(
       const ResolvedColumn& column, std::unique_ptr<const ResolvedExpr> expr,
-      const ResolvedExpr* pre_group_by_expr, bool override_existing_column);
+      std::unique_ptr<const ResolvedExpr> pre_group_by_expr,
+      bool override_existing_column);
 
   // Returns a pointer to an existing equivalent ResolvedComputedColumn in
   // group_by_columns_to_compute(), as determined by IsSameFieldPath(), or
@@ -1524,6 +1533,13 @@ absl::StatusOr<bool> HasGroupRowsInQuery(
 // This is a no-op if FEATURE_COLLATION_SUPPORT is not enabled.
 absl::Status SetCollationList(const LanguageOptions& language_options,
                               ResolvedAggregateScanBase& aggregate_scan);
+
+// Clears `is_ordered` on `scan` and recursively on any order-preserving
+// pass-through child scans whose ordering only existed to preserve the output
+// order of `scan` (stopping after clearing scans where
+// `IsInputOrderingDependent()` is true, such as `ResolvedLimitOffsetScan` and
+// `ResolvedLogScan`).
+void ClearIsOrdered(ResolvedScan* scan);
 
 }  // namespace googlesql
 

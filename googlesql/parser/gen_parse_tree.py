@@ -8196,27 +8196,30 @@ def main(argv):
               'target_path',
               'ASTPathExpression',
               tag_id=2,
-              field_loader=FieldLoaderMethod.REQUIRED),
-          Field(
-              'alias',
-              'ASTAlias',
-              tag_id=3),
+              field_loader=FieldLoaderMethod.REQUIRED,
+          ),
+          Field('at_version', 'ASTAtVersionClause', tag_id=7),
+          Field('alias', 'ASTAlias', tag_id=3),
           Field(
               'table_expression',
               'ASTTableExpression',
               tag_id=4,
-              field_loader=FieldLoaderMethod.REQUIRED),
+              field_loader=FieldLoaderMethod.REQUIRED,
+          ),
           Field(
               'merge_condition',
               'ASTExpression',
               tag_id=5,
-              field_loader=FieldLoaderMethod.REQUIRED),
+              field_loader=FieldLoaderMethod.REQUIRED,
+          ),
           Field(
               'when_clauses',
               'ASTMergeWhenClauseList',
               tag_id=6,
-              field_loader=FieldLoaderMethod.REQUIRED),
-      ])
+              field_loader=FieldLoaderMethod.REQUIRED,
+          ),
+      ],
+  )
 
   gen.AddNode(
       name='ASTPrivilege',

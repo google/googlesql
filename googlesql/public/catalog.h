@@ -849,9 +849,10 @@ namespace internal {
 // - Therefore, MacroExpander / Parser cannot directly depend on ModuleCatalog.
 class ModuleCatalogInterface : public Catalog {
  protected:
-  // Returns the internal resolution catalog for this module, which includes
-  // both public and private objects defined within the module.
-  virtual Catalog* GetInternalResolutionCatalog() = 0;
+  // Returns the internal macro resolution catalog for this module, which
+  // includes imported module catalogs and both public and private macros
+  // defined within the module.
+  virtual Catalog* GetInternalMacroResolutionCatalog() = 0;
 
   friend class parser::macros::MacroExpander;
 };

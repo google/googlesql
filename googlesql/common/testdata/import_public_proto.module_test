@@ -1,0 +1,135 @@
+# This test verifies that IMPORT PROTO also imports the types that the
+# imported proto file exposes through 'import public'.  Public imports are
+# transitive, so the types of the whole public import graph must be visible.
+
+[no_input_is_module_contents]
+IMPORT MODULE googlesql.testdata.modules.import_public_proto
+    AS import_public_proto;
+--
+Lazy_resolution_function:TestNestedPublicImportPB
+  (INT64 a) -> PROTO<googlesql_test.TestPublicImportPB.NestedPublicImportPB>
+
+Lazy_resolution_function:TestPublicImportEnum
+  (INT32 a) -> ENUM<googlesql_test.TestPublicImportEnum>
+
+Lazy_resolution_function:TestPublicImportExtension
+  (INT64 a) -> INT64
+
+Lazy_resolution_function:TestPublicImportPB
+  (INT64 a) -> PROTO<googlesql_test.TestPublicImportPB>
+
+Lazy_resolution_function:TestReferencedEnum
+  (INT32 a) -> ENUM<googlesql_test.TestReferencedEnum>
+
+Lazy_resolution_function:TestReferencedPB
+  (INT64 a) -> PROTO<googlesql_test.TestReferencedPB>
+
+Lazy_resolution_function:TestTransitivePublicImportPB
+  (INT64 a) -> PROTO<googlesql_test.TestTransitivePublicImportPB>
+
+TVF:TestPublicImportPBTable
+  (PROTO<googlesql_test.TestReferencedPB> proto_value) -> TABLE<public_import_pb PROTO<googlesql_test.TestPublicImportPB>>
+
+ENUM<googlesql_test.TestPublicImportEnum>
+
+PROTO<googlesql_test.TestPublicImportPB.NestedPublicImportPB>
+
+PROTO<googlesql_test.TestPublicImportPB>
+
+ENUM<googlesql_test.TestReferencedEnum>
+
+PROTO<googlesql_test.TestReferencedPB>
+
+PROTO<googlesql_test.TestTransitivePublicImportPB>
+
+PROTO<googlesql_test.UnreferencedPB>
+==
+
+# The same proto file is reachable from more than one IMPORT PROTO statement,
+# both directly and through 'import public'.  This must not produce errors.
+
+[no_input_is_module_contents]
+IMPORT MODULE googlesql.testdata.modules.import_public_proto_duplicate
+    AS import_public_proto_duplicate;
+--
+Lazy_resolution_function:TestReferencedPB
+  (INT64 a) -> PROTO<googlesql_test.TestReferencedPB>
+
+ENUM<googlesql_test.TestPublicImportEnum>
+
+PROTO<googlesql_test.TestPublicImportPB.NestedPublicImportPB>
+
+PROTO<googlesql_test.TestPublicImportPB>
+
+ENUM<googlesql_test.TestReferencedEnum>
+
+PROTO<googlesql_test.TestReferencedPB>
+
+PROTO<googlesql_test.TestTransitivePublicImportPB>
+
+PROTO<googlesql_test.UnreferencedPB>
+==
+
+# The same proto file appears in two IMPORT PROTO statements.  Duplicate
+# imports of equivalent types are allowed without error.
+
+[no_input_is_module_contents]
+IMPORT MODULE googlesql.testdata.modules.import_proto_duplicate_statement
+    AS import_proto_duplicate_statement;
+--
+Lazy_resolution_function:TestReferencedPB
+  (INT64 a) -> PROTO<googlesql_test.TestReferencedPB>
+
+ENUM<googlesql_test.TestReferencedEnum>
+
+PROTO<googlesql_test.TestReferencedPB>
+
+PROTO<googlesql_test.UnreferencedPB>
+==
+
+# The files that the last IMPORT PROTO statement exposes through 'import
+# public' were already imported directly.  Reaching their types again is not an
+# error.
+
+[no_input_is_module_contents]
+IMPORT MODULE googlesql.testdata.modules.import_public_proto_target_first
+    AS import_public_proto_target_first;
+--
+Lazy_resolution_function:TestTransitivePublicImportPB
+  (INT64 a) -> PROTO<googlesql_test.TestTransitivePublicImportPB>
+
+ENUM<googlesql_test.TestPublicImportEnum>
+
+PROTO<googlesql_test.TestPublicImportPB.NestedPublicImportPB>
+
+PROTO<googlesql_test.TestPublicImportPB>
+
+ENUM<googlesql_test.TestReferencedEnum>
+
+PROTO<googlesql_test.TestReferencedPB>
+
+PROTO<googlesql_test.TestTransitivePublicImportPB>
+
+PROTO<googlesql_test.UnreferencedPB>
+==
+
+# The imported file declares a type whose name differs only by case from a type
+# it exposes through 'import public'.  Type names are matched
+# case-insensitively, so the type declared in the imported file wins and the
+# publicly imported one is skipped without an error.
+
+[no_input_is_module_contents]
+IMPORT MODULE googlesql.testdata.modules.import_public_proto_case_collision
+    AS import_public_proto_case_collision;
+--
+Lazy_resolution_function:TestCaseCollision
+  (STRING a) -> PROTO<googlesql_test.TESTREFERENCEDPB>
+
+Lazy_resolution_function:TestCaseCollisionLookup
+  (STRING a) -> PROTO<googlesql_test.TESTREFERENCEDPB>
+
+ENUM<googlesql_test.TestReferencedEnum>
+
+PROTO<googlesql_test.TESTREFERENCEDPB>
+
+PROTO<googlesql_test.UnreferencedPB>

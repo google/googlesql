@@ -1230,9 +1230,12 @@ CreateFunctionStmt
 # We expect it to fail because GoogleSQL requires exact matches for function types.
 create function f_test_coercion(p FUNCTION<INT64 -> BOOL>) AS (f_expects_double(FUNCTION p));
 --
-ERROR: Lambda argument type mismatch at index 0: expected DOUBLE, found INT64 [at 4:81]
-...p FUNCTION<INT64 -> BOOL>) AS (f_expects_double(FUNCTION p));
-                                                   ^
+ERROR: No matching signature for function Lazy_resolution_function:f_expects_double
+  Argument types: LAMBDA
+  Signature: f_expects_double(FUNCTION<DOUBLE->BOOL>)
+    Argument 1: Lambda argument type mismatch at index 0: expected DOUBLE, found INT64 [at 4:64]
+...f_test_coercion(p FUNCTION<INT64 -> BOOL>) AS (f_expects_double(FUNCTION p));
+                                                  ^
 ==
 
 # Test return type mismatch on propagation (invalid).
@@ -1241,9 +1244,12 @@ ERROR: Lambda argument type mismatch at index 0: expected DOUBLE, found INT64 [a
 [use_database=udf_db_coercion]
 create function f_test_mismatched_return(p FUNCTION<DOUBLE -> INT64>) AS (f_expects_double(FUNCTION p));
 --
-ERROR: Lambda result type mismatch: expected BOOL, found INT64 [at 1:92]
+ERROR: No matching signature for function Lazy_resolution_function:f_expects_double
+  Argument types: LAMBDA
+  Signature: f_expects_double(FUNCTION<DOUBLE->BOOL>)
+    Argument 1: Lambda result type mismatch: expected BOOL, found INT64 [at 1:75]
 ...p FUNCTION<DOUBLE -> INT64>) AS (f_expects_double(FUNCTION p));
-                                                     ^
+                                    ^
 ==
 
 # Test chained UDF lambda parameter calls.

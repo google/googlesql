@@ -242,6 +242,7 @@ cc_library(
         "//googlesql/base:status",
         "//googlesql/common:thread_stack",
         "//googlesql/public/types:type",
+        "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/types:span",
@@ -342,11 +343,61 @@ cc_library(
         "//googlesql/base:ret_check",
         "//googlesql/base:status",
         "//googlesql/common:thread_stack",
-        "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
+    ],
+)
+
+gen_resolved_ast_files(
+    name = "run_gen_resolved_ast_descriptor",
+    srcs = [
+        "resolved_ast_descriptor.cc.template",
+        "resolved_ast_descriptor_decls.h.template",
+    ],
+    outs = [
+        "resolved_ast_descriptor.cc",
+        "resolved_ast_descriptor_decls.h",
+    ],
+)
+
+cc_library(
+    name = "resolved_ast_descriptor",
+    srcs = ["resolved_ast_descriptor.cc"],
+    hdrs = [
+        "resolved_ast_descriptor.h",
+        "resolved_ast_descriptor_decls.h",
+    ],
+    deps = [
+        ":resolved_ast",
+        ":resolved_node_kind_cc_proto",
+        "//googlesql/base:ret_check",
+        "//googlesql/base:status",
+        "@com_google_absl//absl/functional:function_ref",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+cc_test(
+    name = "resolved_ast_descriptor_test",
+    size = "small",
+    srcs = ["resolved_ast_descriptor_test.cc"],
+    deps = [
+        ":resolved_ast",
+        ":resolved_ast_builder",
+        ":resolved_ast_descriptor",
+        ":resolved_node_kind_cc_proto",
+        "//googlesql/base/testing:googlesql_gtest_main",
+        "//googlesql/base/testing:status_matchers",
+        "//googlesql/public:id_string",
+        "//googlesql/public:value",
+        "//googlesql/public/types",
+        "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/status",
     ],
 )
 
@@ -372,7 +423,6 @@ cc_library(
         "//googlesql/base:stl_util",
         "//googlesql/base:strings",
         "//googlesql/base:varsetter",
-        "//googlesql/common:constant_utils",
         "//googlesql/common:graph_element_utils",
         "//googlesql/common:measure_utils",
         "//googlesql/common:thread_stack",
@@ -666,10 +716,12 @@ cc_test(
         ":resolved_ast",
         "//googlesql/base:status",
         "//googlesql/base/testing:googlesql_gtest_main",
+        "//googlesql/base/testing:status_matchers",
         "//googlesql/public:id_string",
         "//googlesql/public:type",
         "//googlesql/public:value",
         "//googlesql/testdata:test_schema_cc_proto",
+        "@com_google_absl//absl/container:flat_hash_set",
     ],
 )
 
@@ -850,6 +902,7 @@ cc_test(
         "//googlesql/public:simple_catalog",
         "//googlesql/public:value",
         "//googlesql/public/annotation:collation",
+        "//googlesql/public/annotation:default_annotation",
         "//googlesql/public/proto:type_annotation_cc_proto",
         "//googlesql/public/types",
         "@com_google_absl//absl/container:flat_hash_map",

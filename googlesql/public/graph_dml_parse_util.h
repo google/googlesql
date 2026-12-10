@@ -18,13 +18,12 @@
 #define GOOGLESQL_PUBLIC_GRAPH_DML_PARSE_UTIL_H_
 
 #include "googlesql/parser/parse_tree.h"
-#include "absl/status/statusor.h"
 
 namespace googlesql {
 
 // Returns true if the given parsed AST contains any Graph DML operator
 // (`ASTGqlInsert`, `ASTGqlSet`, `ASTGqlRemove`, or `ASTGqlDelete`).
-absl::StatusOr<bool> HasGraphDml(const ASTNode* root);
+bool HasGraphDml(const ASTNode* root);
 
 }  // namespace googlesql
 

@@ -364,10 +364,7 @@ enum LanguageFeature {
 
   // Enables the TUMBLE and HOP TVFs.
   // Reference: (broken link)
-  // TODO: Remove this feature flag once TUMBLE and HOP TVFs are
-  // launched.
-  FEATURE_TUMBLE_HOP_TVFS = 147
-      [(language_feature_options).in_development = true];
+  FEATURE_TUMBLE_HOP_TVFS = 147;
 
   // Enables the TUMBLE and HOP TVF signatures without the `timestamp_column`
   // argument, for which the column used is an engine-defined implementation
@@ -2209,6 +2206,15 @@ enum LanguageFeature {
   FEATURE_ENABLE_JAROWINKLER_SIMILARITY = 14136
       [(language_feature_options).language_version = VERSION_1_5];
 
+  // Makes IMPORT PROTO inside a module add only the direct types that the
+  // imported file declares, ignoring any transitively imported types exposed
+  // via 'import public' (either directly or transitively).  This is the
+  // behavior before b/494087091 was fixed and should *NOT* be enabled; it
+  // exists only so that engines can restore the previous behavior while the fix
+  // rolls out.
+  FEATURE_DISABLE_TRANSITIVE_PUBLIC_PROTO_IMPORTS = 14137
+      [(language_feature_options).ideally_enabled = false];
+
   // Enables general quantified comparisons like =ANY, >ALL, etc.
   // See (broken link) for more details.
   FEATURE_GENERAL_QUANTIFIED_COMPARISONS = 14127
@@ -2291,10 +2297,8 @@ enum LanguageFeature {
       }];
 
   // Enables NULLIF(a, lambda) overload.
-  FEATURE_NULLIF_WITH_LAMBDA = 182 [
-    (language_feature_options).language_version = VERSION_1_5,
-    (language_feature_options).in_development = true
-  ];
+  FEATURE_NULLIF_WITH_LAMBDA = 182
+      [(language_feature_options).language_version = VERSION_1_5];
 
   // Enables DELETE statement with USING clause (delete with join).
   // See (broken link)
@@ -2383,7 +2387,7 @@ message ResolvedASTRewriteOptions {
 // node types to be quickly and easily available to engines without needing each
 // engine to implement support for the new node types.
 enum ResolvedASTRewrite {
-  reserved 13, 15, 21;
+  reserved 13, 15, 19, 21;
 
   // Make sure default value of 0 is not an resolved AST rewrite.
   REWRITE_INVALID_DO_NOT_USE = 0;
@@ -2639,16 +2643,10 @@ enum ResolvedASTRewrite {
       [(rewrite_options).default_enabled = true];
 
   // Rewrites the TUMBLE time window TVF.
-  REWRITE_TUMBLE_FUNCTION = 43 [
-    (rewrite_options).default_enabled = true,
-    (rewrite_options).in_development = true
-  ];
+  REWRITE_TUMBLE_FUNCTION = 43 [(rewrite_options).default_enabled = true];
 
   // Rewrites the HOP time window TVF.
-  REWRITE_HOP_FUNCTION = 44 [
-    (rewrite_options).default_enabled = true,
-    (rewrite_options).in_development = true
-  ];
+  REWRITE_HOP_FUNCTION = 44 [(rewrite_options).default_enabled = true];
 
   // Rewrites the LookupTable TVF into a ResolvedTableScan.
   REWRITE_LOOKUP_TABLE_TVF = 45 [(rewrite_options).default_enabled = true];

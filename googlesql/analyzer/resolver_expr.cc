@@ -1880,10 +1880,31 @@ absl::Status Resolver::MaybeResolvePathExpressionAsFunctionArgumentRef(
   if (arg_details == nullptr) {
     return absl::OkStatus();
   }
+
+  if (arg_details->arg_type.IsColumnListSpec()) {
+    // A COLUMN_LIST_SPEC argument is an analysis-time constant, not a runtime
+    // value, so a reference to it inside the function body is inlined as a
+    // literal holding the value passed at the call site. This lets UNPACK
+    // (`**`) and nested TVF calls in the body see the concrete column names.
+    // See `FunctionArgumentInfo::ArgumentDetails::column_list_spec_value`.
+    GOOGLESQL_RET_CHECK(arg_details->column_list_spec_value.is_valid())
+        << "COLUMN_LIST_SPEC argument " << first_name
+        << " has no value when resolving the function body";
+    std::unique_ptr<ResolvedLiteral> literal = googlesql::MakeResolvedLiteral(
+        arg_details->arg_type.type(), arg_details->column_list_spec_value,
+        /*has_explicit_type=*/arg_details->column_list_spec_value.is_null());
+    literal->set_type_annotation_map(arg_details->annotation_map);
+    literal->set_preserve_in_literal_remover(true);
+    MaybeRecordParseLocation(parse_location, literal.get());
+    *resolved_expr_out = std::move(literal);
+    (*num_parts_consumed)++;
+    return absl::OkStatus();
+  }
+
   // We do not expect to analyze a template function body until the function is
   // invoked and we have concrete argument types. If a template type is found
   // that could mean engine code is using an API incorrectly.
-  GOOGLESQL_RET_CHECK(!arg_details->arg_type.IsTemplated())
+  GOOGLESQL_RET_CHECK(!arg_details->arg_type.ContainsTemplatedTypes())
       << "Function bodies cannot be resolved with templated argument types";
 
   if (arg_details->arg_type.IsLambda()) {
@@ -2036,9 +2057,12 @@ absl::Status Resolver::ResolvePathExpressionAsExpression(
                    << "Range variable contains a ROW-typed value, cannot be "
                       "converted to a STRUCT";
           }
-          GOOGLESQL_RETURN_IF_ERROR(CreateStructFromNameList(
-              target.scan_columns().get(), correlated_columns_sets,
-              &make_struct_computed_column));
+          GOOGLESQL_RETURN_IF_ERROR(
+              CreateStructFromNameList(target.scan_columns().get(),
+                                       correlated_columns_sets,
+                                       &make_struct_computed_column))
+              .AttachPayload(
+                  path_parse_location.start().ToInternalErrorLocation());
           resolved_expr = make_struct_computed_column->release_expr();
         }
         break;
@@ -3106,15 +3130,17 @@ absl::Status Resolver::ResolveColumnListSpec(
   GOOGLESQL_RETURN_IF_ERROR(ResolveExpr(columns, expr_resolution_info, &columns_expr,
                               types::StringArrayType()));
 
-  std::vector<const ResolvedNode*> literal_nodes;
-  columns_expr->GetDescendantsWithKinds({RESOLVED_LITERAL}, &literal_nodes);
-  for (const ResolvedNode* node : literal_nodes) {
-    const_cast<ResolvedLiteral*>(node->GetAs<ResolvedLiteral>())
-        ->set_preserve_in_literal_remover(true);
-  }
-
-  *resolved_expr_out = MakeResolvedMakeColumnListSpec(
-      types::ColumnListSpecType(), std::move(columns_expr));
+  // A column list spec is always an analysis constant, so fold it into a
+  // literal here. Everything downstream (DEFAULT values, TVF arguments,
+  // function body argument references, UNPACK) then treats it like any other
+  // literal and only needs to look at the type and value.
+  GOOGLESQL_ASSIGN_OR_RETURN(Value column_list_spec_value,
+                   MakeColumnListSpecValue(*columns, *columns_expr));
+  // The column names are an analysis-time specification, not a runtime value,
+  // so they must never be turned into query parameters.
+  *resolved_expr_out = MakeResolvedLiteral(
+      column_list_spec, std::move(column_list_spec_value),
+      /*set_has_explicit_type=*/false, /*preserve_in_literal_remover=*/true);
   return absl::OkStatus();
 }
 
@@ -3137,8 +3163,7 @@ static absl::Status ValidateColumnListSpecElement(
 }
 }  // namespace
 
-absl::StatusOr<std::vector<IdString>>
-Resolver::ValidateAndExtractColumnListSpecColumnNames(
+absl::StatusOr<Value> Resolver::MakeColumnListSpecValue(
     const ASTExpression& columns_expr,
     const ResolvedExpr& columns_resolved_expr) {
   // check types
@@ -3172,15 +3197,12 @@ Resolver::ValidateAndExtractColumnListSpecColumnNames(
     return MakeSqlErrorAt(columns_expr) << "Column list spec must not be null";
   }
 
-  std::vector<IdString> column_names;
-  column_names.reserve(array_value.num_elements());
   for (int i = 0; i < array_value.num_elements(); ++i) {
-    const Value& element = array_value.element(i);
-    GOOGLESQL_RETURN_IF_ERROR(ValidateColumnListSpecElement(element, columns_expr));
-    column_names.push_back(MakeIdString(element.string_value()));
+    GOOGLESQL_RETURN_IF_ERROR(
+        ValidateColumnListSpecElement(array_value.element(i), columns_expr));
   }
 
-  return column_names;
+  return Value::MakeColumnListSpec(array_value);
 }
 
 absl::Status Resolver::ResolveFieldAccess(
@@ -4547,7 +4569,7 @@ absl::Status Resolver::ResolveSubqueryComparisonInternal(
                                 .is_expr_subquery = true}));
 
   // Order preservation is not relevant for comparison subqueries.
-  const_cast<ResolvedScan*>(resolved_scan.get())->set_is_ordered(false);
+  ClearIsOrdered(const_cast<ResolvedScan*>(resolved_scan.get()));
 
   if (name_list->num_columns() != 1) {
     return MakeSqlErrorAt(subquery_ast)
@@ -4809,8 +4831,7 @@ absl::Status Resolver::ResolveLikeExprSubquery(
   // Don't let the subquery output column get pruned.
   RecordColumnAccess(resolved_like_subquery->column_list());
   // Order preservation is not relevant for LIKE subqueries.
-  const_cast<ResolvedScan*>(resolved_like_subquery.get())
-      ->set_is_ordered(false);
+  ClearIsOrdered(const_cast<ResolvedScan*>(resolved_like_subquery.get()));
 
   const Type* like_expr_type = resolved_like_expr->type();
   const Type* like_subquery_type =
@@ -5276,7 +5297,7 @@ absl::Status Resolver::ResolveExprSubquery(
 
   if (subquery_type != ResolvedSubqueryExpr::ARRAY) {
     // Order preservation is not relevant for non-ARRAY expression subqueries.
-    const_cast<ResolvedScan*>(resolved_query.get())->set_is_ordered(false);
+    ClearIsOrdered(const_cast<ResolvedScan*>(resolved_query.get()));
   }
 
   const Type* output_type;
@@ -5317,7 +5338,8 @@ absl::Status Resolver::ResolveExprSubquery(
              << output_type->ShortTypeName(product_mode());
     }
     GOOGLESQL_ASSIGN_OR_RETURN(output_type,
-                     type_factory_->MakeArrayType(output_type, language()));
+                     type_factory_->MakeArrayType(output_type, language()),
+                     _.With(LocationOverride(expr_subquery)));
   }
 
   std::vector<std::unique_ptr<const ResolvedColumnRef>> parameters;
@@ -6696,7 +6718,7 @@ Resolver::ResolveGroupingItem(const ASTGroupingItem* group_by_modifier,
       GOOGLESQL_ASSIGN_OR_RETURN(
           ResolvedColumn column,
           LookupUnpackColumn(column_name, unpack_expr->expression(),
-                             expr_resolution_info->name_scope));
+                             expr_resolution_info));
       resolved_group_by_exprs.push_back(MakeColumnRef(column));
     }
   } else {
@@ -6878,7 +6900,8 @@ absl::Status Resolver::AddColumnToGroupingListSecondPass(
       GOOGLESQL_ASSIGN_OR_RETURN(
           expression_match,
           IsSameExpressionForGroupBy(
-              argument, group_by_column_state.pre_group_by_expr, language()));
+              argument, group_by_column_state.pre_group_by_expr.get(),
+              language()));
     }
 
     if (expression_match) {
@@ -7824,8 +7847,7 @@ absl::Status Resolver::ResolveExplicitCast(
     // Ignore errors only if they are safe-convertible.
     // If we cannot fold it, we'll just leave the cast unfolded.
     if (!folding_result.ok()) {
-      if (folding_result.code() != absl::StatusCode::kInvalidArgument &&
-          folding_result.code() != absl::StatusCode::kOutOfRange) {
+      if (!IsSafeModeConvertibleError(folding_result)) {
         // Only kInvalidArgument and kOutOfRange indicate a bad value when
         // folding. Anything else is a bigger problem that we need to bubble
         // up. This logic is not to be used elsewhere as there are exceptional
@@ -9459,7 +9481,8 @@ absl::Status Resolver::ResolveMapBracedConstructor(
     value_type = derived_types.second;
 
     GOOGLESQL_ASSIGN_OR_RETURN(const Type* temp_map_type,
-                     type_factory_->MakeMapType(key_type, value_type));
+                     type_factory_->MakeMapType(key_type, value_type),
+                     _.With(LocationOverride(ast_braced_constructor)));
     map_type = temp_map_type->AsMap();
   }
 
@@ -9892,7 +9915,8 @@ absl::Status Resolver::ResolveArrayConstructor(
       }
 
       GOOGLESQL_ASSIGN_OR_RETURN(array_type,
-                       type_factory_->MakeArrayType(super_type, language()));
+                       type_factory_->MakeArrayType(super_type, language()),
+                       _.With(LocationOverride(ast_array_constructor)));
     }
   }
 
@@ -10423,7 +10447,8 @@ absl::Status Resolver::ResolveStructConstructorImpl(
       return MakeSqlErrorAt(ast_location)
              << "STRUCT type cannot contain ROW-type values";
     }
-    GOOGLESQL_RETURN_IF_ERROR(type_factory_->MakeStructType(struct_fields, &struct_type));
+    GOOGLESQL_RETURN_IF_ERROR(type_factory_->MakeStructType(struct_fields, &struct_type))
+        .With(LocationOverride(ast_location));
   }
 
   if (!language().LanguageFeatureEnabled(FEATURE_MEASURES_IN_STRUCT)) {
@@ -13121,6 +13146,14 @@ absl::Status Resolver::ResolveMultiLevelAggregateArguments(
       ResolvedColumn column(AllocateColumnId(), MakeIdString("$group_by_list"),
                             MakeIdString("$groupbymod"),
                             copied_grouping_expr->annotated_type());
+      // The current `QueryResolutionInfo` keeps its pre-group-by expression, so
+      // the new one gets a copy of it, like the grouping expression above.
+      std::unique_ptr<const ResolvedExpr> copied_pre_group_by_expr;
+      if (group_by_column_state.pre_group_by_expr != nullptr) {
+        GOOGLESQL_ASSIGN_OR_RETURN(copied_pre_group_by_expr,
+                         ResolvedASTDeepCopyVisitor::Copy(
+                             group_by_column_state.pre_group_by_expr.get()));
+      }
       // Only copy over the grouping expression if it is 'resolvable' as a
       // post-grouping column.
       if (update_query_resolution_info_with_valid_name_paths(
@@ -13128,7 +13161,7 @@ absl::Status Resolver::ResolveMultiLevelAggregateArguments(
               multi_level_aggregate_info.get(), id_string_pool_)) {
         multi_level_aggregate_info->AddGroupByComputedColumnIfNeeded(
             column, std::move(copied_grouping_expr),
-            group_by_column_state.pre_group_by_expr,
+            std::move(copied_pre_group_by_expr),
             /*override_existing_column=*/true);
       } else {
         ValidNamePath unused;
@@ -13138,7 +13171,7 @@ absl::Status Resolver::ResolveMultiLevelAggregateArguments(
         if (argument_ref != nullptr) {
           multi_level_aggregate_info->AddGroupByComputedColumnIfNeeded(
               column, std::move(copied_grouping_expr),
-              group_by_column_state.pre_group_by_expr,
+              std::move(copied_pre_group_by_expr),
               /*override_existing_column=*/true);
         }
       }

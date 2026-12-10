@@ -629,7 +629,7 @@ TEST(FunctionSignatureTests, LambdaFunctionArgumentTypeAttributesTests) {
   ASSERT_TRUE(lambda_zero_args.IsLambda());
   ASSERT_EQ(ARG_KIND_LAMBDA, lambda_zero_args.kind());
   ASSERT_FALSE(lambda_zero_args.IsConcrete());
-  ASSERT_TRUE(lambda_zero_args.IsTemplated());
+  ASSERT_TRUE(lambda_zero_args.MakesFunctionTemplated());
   ASSERT_FALSE(lambda_zero_args.repeated());
   ASSERT_THAT(lambda_zero_args.type(), IsNull());
   ASSERT_TRUE(lambda_zero_args.lambda().argument_types().empty());
@@ -640,7 +640,7 @@ TEST(FunctionSignatureTests, LambdaFunctionArgumentTypeAttributesTests) {
   ASSERT_TRUE(lambda_any_type.IsLambda());
   ASSERT_EQ(ARG_KIND_LAMBDA, lambda_any_type.kind());
   ASSERT_FALSE(lambda_any_type.IsConcrete());
-  ASSERT_TRUE(lambda_any_type.IsTemplated());
+  ASSERT_TRUE(lambda_any_type.MakesFunctionTemplated());
   ASSERT_FALSE(lambda_any_type.repeated());
   ASSERT_THAT(lambda_any_type.type(), IsNull());
 
@@ -649,7 +649,7 @@ TEST(FunctionSignatureTests, LambdaFunctionArgumentTypeAttributesTests) {
   ASSERT_TRUE(lambda_array_any_type.IsLambda());
   ASSERT_EQ(ARG_KIND_LAMBDA, lambda_array_any_type.kind());
   ASSERT_FALSE(lambda_array_any_type.IsConcrete());
-  ASSERT_TRUE(lambda_array_any_type.IsTemplated());
+  ASSERT_TRUE(lambda_array_any_type.MakesFunctionTemplated());
   ASSERT_FALSE(lambda_array_any_type.repeated());
   ASSERT_THAT(lambda_array_any_type.type(), IsNull());
 
@@ -658,7 +658,7 @@ TEST(FunctionSignatureTests, LambdaFunctionArgumentTypeAttributesTests) {
   ASSERT_TRUE(lambda_non_templated_body_type.IsLambda());
   ASSERT_EQ(ARG_KIND_LAMBDA, lambda_non_templated_body_type.kind());
   ASSERT_FALSE(lambda_non_templated_body_type.IsConcrete());
-  ASSERT_TRUE(lambda_non_templated_body_type.IsTemplated());
+  ASSERT_TRUE(lambda_non_templated_body_type.MakesFunctionTemplated());
   ASSERT_FALSE(lambda_non_templated_body_type.repeated());
   ASSERT_THAT(lambda_non_templated_body_type.type(), IsNull());
 
@@ -667,7 +667,7 @@ TEST(FunctionSignatureTests, LambdaFunctionArgumentTypeAttributesTests) {
   ASSERT_TRUE(lambda_non_templated_arg_type.IsLambda());
   ASSERT_EQ(ARG_KIND_LAMBDA, lambda_non_templated_arg_type.kind());
   ASSERT_FALSE(lambda_non_templated_arg_type.IsConcrete());
-  ASSERT_TRUE(lambda_non_templated_arg_type.IsTemplated());
+  ASSERT_TRUE(lambda_non_templated_arg_type.MakesFunctionTemplated());
   ASSERT_FALSE(lambda_non_templated_arg_type.repeated());
   ASSERT_THAT(lambda_non_templated_arg_type.type(), IsNull());
 
@@ -676,7 +676,7 @@ TEST(FunctionSignatureTests, LambdaFunctionArgumentTypeAttributesTests) {
   ASSERT_TRUE(lambda_non_templated_arg_body_type.IsLambda());
   ASSERT_EQ(ARG_KIND_LAMBDA, lambda_non_templated_arg_body_type.kind());
   ASSERT_FALSE(lambda_non_templated_arg_body_type.IsConcrete());
-  ASSERT_FALSE(lambda_non_templated_arg_body_type.IsTemplated());
+  ASSERT_FALSE(lambda_non_templated_arg_body_type.MakesFunctionTemplated());
   ASSERT_FALSE(lambda_non_templated_arg_body_type.repeated());
   ASSERT_THAT(lambda_non_templated_arg_body_type.type(), IsNull());
 
@@ -691,7 +691,7 @@ TEST(FunctionSignatureTests, LambdaFunctionArgumentTypeAttributesTests) {
   ASSERT_TRUE(lambda_any_type_multi_args.IsLambda());
   ASSERT_EQ(ARG_KIND_LAMBDA, lambda_any_type_multi_args.kind());
   ASSERT_FALSE(lambda_any_type_multi_args.IsConcrete());
-  ASSERT_TRUE(lambda_any_type_multi_args.IsTemplated());
+  ASSERT_TRUE(lambda_any_type_multi_args.MakesFunctionTemplated());
   ASSERT_FALSE(lambda_any_type_multi_args.repeated());
   ASSERT_THAT(lambda_any_type_multi_args.type(), IsNull());
 
@@ -705,7 +705,7 @@ TEST(FunctionSignatureTests, LambdaFunctionArgumentTypeAttributesTests) {
   ASSERT_TRUE(lambda_array_any_type_multi_args.IsLambda());
   ASSERT_EQ(ARG_KIND_LAMBDA, lambda_array_any_type_multi_args.kind());
   ASSERT_FALSE(lambda_array_any_type_multi_args.IsConcrete());
-  ASSERT_TRUE(lambda_array_any_type_multi_args.IsTemplated());
+  ASSERT_TRUE(lambda_array_any_type_multi_args.MakesFunctionTemplated());
   ASSERT_FALSE(lambda_array_any_type_multi_args.repeated());
   ASSERT_THAT(lambda_array_any_type_multi_args.type(), IsNull());
 
@@ -719,7 +719,8 @@ TEST(FunctionSignatureTests, LambdaFunctionArgumentTypeAttributesTests) {
   ASSERT_TRUE(lambda_non_templated_body_type_multi_args.IsLambda());
   ASSERT_EQ(ARG_KIND_LAMBDA, lambda_non_templated_body_type_multi_args.kind());
   ASSERT_FALSE(lambda_non_templated_body_type_multi_args.IsConcrete());
-  ASSERT_TRUE(lambda_non_templated_body_type_multi_args.IsTemplated());
+  ASSERT_TRUE(
+      lambda_non_templated_body_type_multi_args.MakesFunctionTemplated());
   ASSERT_FALSE(lambda_non_templated_body_type_multi_args.repeated());
   ASSERT_THAT(lambda_non_templated_body_type_multi_args.type(), IsNull());
 
@@ -733,7 +734,8 @@ TEST(FunctionSignatureTests, LambdaFunctionArgumentTypeAttributesTests) {
   ASSERT_TRUE(lambda_non_templated_arg_type_multi_args.IsLambda());
   ASSERT_EQ(ARG_KIND_LAMBDA, lambda_non_templated_arg_type_multi_args.kind());
   ASSERT_FALSE(lambda_non_templated_arg_type_multi_args.IsConcrete());
-  ASSERT_TRUE(lambda_non_templated_arg_type_multi_args.IsTemplated());
+  ASSERT_TRUE(
+      lambda_non_templated_arg_type_multi_args.MakesFunctionTemplated());
   ASSERT_FALSE(lambda_non_templated_arg_type_multi_args.repeated());
   ASSERT_THAT(lambda_non_templated_arg_type_multi_args.type(), IsNull());
 
@@ -748,7 +750,8 @@ TEST(FunctionSignatureTests, LambdaFunctionArgumentTypeAttributesTests) {
   ASSERT_EQ(ARG_KIND_LAMBDA,
             lambda_non_templated_arg_body_type_multi_args.kind());
   ASSERT_FALSE(lambda_non_templated_arg_body_type_multi_args.IsConcrete());
-  ASSERT_FALSE(lambda_non_templated_arg_body_type_multi_args.IsTemplated());
+  ASSERT_FALSE(
+      lambda_non_templated_arg_body_type_multi_args.MakesFunctionTemplated());
   ASSERT_FALSE(lambda_non_templated_arg_body_type_multi_args.repeated());
   ASSERT_THAT(lambda_non_templated_arg_body_type_multi_args.type(), IsNull());
 }
@@ -1109,9 +1112,10 @@ TEST(FunctionSignatureTests, FunctionSignatureTestsInternalProductMode) {
   // Test a function with VOID return type, and some argument options.
   FunctionSignature void_func = GetVoidFunction(&factory);
   EXPECT_EQ("(BOOL, INT64, <T1>) -> <void>", void_func.DebugString());
-  EXPECT_EQ("func(BOOL, INT64 {is_not_aggregate: true}, "
-            "<T1> {must_be_non_null: true}) -> <void>",
-            void_func.DebugString("func", true /* verbose */));
+  EXPECT_EQ(
+      "func(BOOL, INT64 {is_not_aggregate: true}, "
+      "<T1> {must_be_non_null: true}) -> <void>",
+      void_func.DebugString("func", true /* verbose */));
   EXPECT_EQ("(BOOL, INT64 NOT AGGREGATE, <T1> /*must_be_non_null*/)",
             void_func.GetSQLDeclaration({} /* arg_names */,
                                         ProductMode::PRODUCT_INTERNAL));
@@ -1881,6 +1885,74 @@ TEST(FunctionSignatureTests, FunctionSignatureLambdaValidityTests) {
       "arguments to the right of the function-type using it");
 }
 
+// COLUMN_LIST_SPEC arguments make a function templated but have a fixed type,
+// so the validity rules about templated kinds must not apply to them.
+TEST(FunctionSignatureTests, FunctionSignatureColumnListSpecValidityTests) {
+  TypeFactory factory;
+  const Type* int64_type = factory.get_int64();
+  const Type* column_list_spec_type = factory.get_column_list_spec();
+
+  // A COLUMN_LIST_SPEC result type is fixed, so it does not need to match a
+  // templated argument kind.
+  FunctionSignature column_list_spec_result(column_list_spec_type, {},
+                                            /*context_id=*/-1);
+  GOOGLESQL_EXPECT_OK(column_list_spec_result.IsValid(ProductMode::PRODUCT_EXTERNAL));
+  GOOGLESQL_EXPECT_OK(column_list_spec_result.init_status());
+
+  FunctionSignature column_list_spec_result_with_int64_arg(
+      column_list_spec_type, {int64_type}, /*context_id=*/-1);
+  GOOGLESQL_EXPECT_OK(column_list_spec_result_with_int64_arg.IsValid(
+      ProductMode::PRODUCT_EXTERNAL));
+  GOOGLESQL_EXPECT_OK(column_list_spec_result_with_int64_arg.init_status());
+
+  // A lambda with a COLUMN_LIST_SPEC argument type has no templated argument
+  // kinds, so it neither needs a related argument to its left nor reserves
+  // ARG_KIND_EXPR_FIXED for the arguments to its right.
+  FunctionSignature column_list_spec_lambda_arg(
+      int64_type,
+      {int64_type,
+       FunctionArgumentType::Lambda({column_list_spec_type}, int64_type),
+       int64_type},
+      /*context_id=*/-1);
+  GOOGLESQL_EXPECT_OK(column_list_spec_lambda_arg.IsValid(ProductMode::PRODUCT_EXTERNAL));
+  GOOGLESQL_EXPECT_OK(column_list_spec_lambda_arg.init_status());
+
+  FunctionSignature column_list_spec_lambda_body(
+      int64_type,
+      {FunctionArgumentType::Lambda({int64_type}, column_list_spec_type),
+       column_list_spec_type},
+      /*context_id=*/-1);
+  GOOGLESQL_EXPECT_OK(
+      column_list_spec_lambda_body.IsValid(ProductMode::PRODUCT_EXTERNAL));
+  GOOGLESQL_EXPECT_OK(column_list_spec_lambda_body.init_status());
+
+  // The rules still apply to genuinely templated kinds next to a
+  // COLUMN_LIST_SPEC.
+  std::unique_ptr<FunctionSignature> signature;
+  EXPECT_DEBUG_DEATH(
+      signature.reset(new FunctionSignature(
+          ARG_KIND_EXPR_ANY_1, {column_list_spec_type}, /*context_id=*/-1)),
+      "Result type template must match an argument type template");
+  if (!GOOGLESQL_DEBUG_MODE) {
+    EXPECT_FALSE(signature->IsValid(ProductMode::PRODUCT_EXTERNAL).ok());
+    EXPECT_FALSE(signature->init_status().ok());
+  }
+  EXPECT_DEBUG_DEATH(
+      signature.reset(new FunctionSignature(
+          int64_type,
+          {ARG_KIND_EXPR_ANY_1,
+           FunctionArgumentType::Lambda(
+               {column_list_spec_type, ARG_KIND_EXPR_ANY_1}, int64_type),
+           ARG_KIND_EXPR_ANY_1},
+          /*context_id=*/-1)),
+      "Templated argument kind used by function-type argument cannot be used "
+      "by arguments to the right of the function-type using it");
+  if (!GOOGLESQL_DEBUG_MODE) {
+    EXPECT_FALSE(signature->IsValid(ProductMode::PRODUCT_EXTERNAL).ok());
+    EXPECT_FALSE(signature->init_status().ok());
+  }
+}
+
 TEST(FunctionArgumentTypeTests, TestTemplatedKindIsRelated) {
   TypeFactory type_factory;
   FunctionArgumentType arg_type_fixed(type_factory.get_int32());
@@ -1911,6 +1983,26 @@ TEST(FunctionArgumentTypeTests, TestTemplatedKindIsRelated) {
   EXPECT_FALSE(arg_type_fixed.TemplatedKindIsRelated(ARG_KIND_EXPR_STRUCT_ANY));
   EXPECT_FALSE(arg_type_fixed.TemplatedKindIsRelated(ARG_KIND_EXPR_ENUM_ANY));
   EXPECT_FALSE(arg_type_fixed.TemplatedKindIsRelated(ARG_KIND_EXPR_ARBITRARY));
+
+  // A COLUMN_LIST_SPEC argument makes a function templated but has a fixed
+  // type, so it behaves like any other fixed type here, directly or inside a
+  // lambda.
+  FunctionArgumentType arg_type_column_list_spec(
+      type_factory.get_column_list_spec());
+  FunctionArgumentType arg_type_column_list_spec_lambda =
+      FunctionArgumentType::Lambda({arg_type_column_list_spec},
+                                   arg_type_column_list_spec);
+  for (const FunctionArgumentType* arg_type :
+       {&arg_type_column_list_spec, &arg_type_column_list_spec_lambda}) {
+    EXPECT_FALSE(arg_type->TemplatedKindIsRelated(ARG_KIND_EXPR_FIXED))
+        << arg_type->DebugString();
+    EXPECT_FALSE(arg_type->TemplatedKindIsRelated(ARG_KIND_EXPR_ANY_1))
+        << arg_type->DebugString();
+    EXPECT_FALSE(arg_type->TemplatedKindIsRelated(ARG_KIND_EXPR_ARBITRARY))
+        << arg_type->DebugString();
+    EXPECT_FALSE(arg_type->TemplatedKindIsRelated(ARG_KIND_LAMBDA))
+        << arg_type->DebugString();
+  }
 
   EXPECT_FALSE(arg_type_any_1.TemplatedKindIsRelated(ARG_KIND_EXPR_FIXED));
   EXPECT_TRUE(arg_type_any_1.TemplatedKindIsRelated(ARG_KIND_EXPR_ANY_1));
@@ -2313,28 +2405,95 @@ TEST(FunctionSignatureTests, TestIsTemplatedArgument) {
   }
 
   for (const FunctionArgumentType& type :
-           GetNonTemplatedArgumentTypes(&factory)) {
+       GetNonTemplatedArgumentTypes(&factory)) {
     tests.push_back({type, false});
   }
 
   // Relation type arguments that have a relation schema defined (in options)
   // are non-templated.
   TVFRelation tvf_relation({});
-  FunctionArgumentType arg_type =
-      FunctionArgumentType::RelationWithSchema(
-          tvf_relation, /*extra_relation_input_columns_allowed=*/false);
+  FunctionArgumentType arg_type = FunctionArgumentType::RelationWithSchema(
+      tvf_relation, /*extra_relation_input_columns_allowed=*/false);
   tests.push_back({arg_type, false});
 
-  arg_type =
-      FunctionArgumentType::RelationWithSchema(
-          tvf_relation, /*extra_relation_input_columns_allowed=*/true);
+  arg_type = FunctionArgumentType::RelationWithSchema(
+      tvf_relation, /*extra_relation_input_columns_allowed=*/true);
   tests.push_back({arg_type, false});
 
   for (const auto& test : tests) {
     EXPECT_EQ(test.expected_is_templated,
-              test.arg_type.IsTemplated()) << test.arg_type.DebugString();
+              test.arg_type.MakesFunctionTemplated())
+        << test.arg_type.DebugString();
+    // For every kind other than COLUMN_LIST_SPEC, `ContainsTemplatedTypes()`
+    // agrees with `MakesFunctionTemplated()`.
+    EXPECT_EQ(test.expected_is_templated,
+              test.arg_type.ContainsTemplatedTypes())
+        << test.arg_type.DebugString();
   }
 }
+
+TEST(FunctionArgumentTypeTests, ColumnListSpecArgument) {
+  FunctionArgumentType column_list_spec_arg(types::ColumnListSpecType());
+  EXPECT_TRUE(column_list_spec_arg.IsColumnListSpec());
+  EXPECT_FALSE(column_list_spec_arg.IsConcrete());
+  EXPECT_FALSE(FunctionArgumentType(types::Int64Type()).IsColumnListSpec());
+}
+
+struct IsTemplatedTestParams {
+  const FunctionArgumentType arg_type;
+  const bool expected_makes_function_templated;
+  const bool expected_contains_templated_types;
+};
+
+class FunctionArgumentTypeIsTemplatedTest
+    : public ::testing::TestWithParam<IsTemplatedTestParams> {};
+
+TEST_P(FunctionArgumentTypeIsTemplatedTest,
+       MakesFunctionTemplatedAndContainsTemplatedTypes) {
+  const auto& [arg_type, expected_makes_function_templated,
+               expected_contains_templated_types] = GetParam();
+  EXPECT_EQ(arg_type.MakesFunctionTemplated(),
+            expected_makes_function_templated)
+      << arg_type.DebugString();
+  EXPECT_EQ(arg_type.ContainsTemplatedTypes(),
+            expected_contains_templated_types)
+      << arg_type.DebugString();
+}
+
+// A COLUMN_LIST_SPEC argument has a fixed type, but its call-site value is
+// needed to resolve a function body, so it makes the function templated
+// without containing templated types. Both predicates recurse into lambdas: a
+// lambda whose component types are all fixed is neither; with a
+// COLUMN_LIST_SPEC component it makes the function templated but still
+// contains no templated types; a templated component makes it both.
+INSTANTIATE_TEST_SUITE_P(
+    FunctionArgumentTypeTests, FunctionArgumentTypeIsTemplatedTest,
+    ::testing::ValuesIn<IsTemplatedTestParams>({
+        {.arg_type = {types::ColumnListSpecType()},
+         .expected_makes_function_templated = true,
+         .expected_contains_templated_types = false},
+        {.arg_type = FunctionArgumentType::Lambda({types::Int64Type()},
+                                                  types::BoolType()),
+         .expected_makes_function_templated = false,
+         .expected_contains_templated_types = false},
+        {.arg_type = FunctionArgumentType::Lambda({types::ColumnListSpecType()},
+                                                  types::BoolType()),
+         .expected_makes_function_templated = true,
+         .expected_contains_templated_types = false},
+        {.arg_type = FunctionArgumentType::Lambda({types::Int64Type()},
+                                                  types::ColumnListSpecType()),
+         .expected_makes_function_templated = true,
+         .expected_contains_templated_types = false},
+        {.arg_type = FunctionArgumentType::Lambda({types::ColumnListSpecType(),
+                                                   ARG_KIND_EXPR_ANY_1},
+                                                  types::BoolType()),
+         .expected_makes_function_templated = true,
+         .expected_contains_templated_types = true},
+        {.arg_type = FunctionArgumentType::Lambda({types::ColumnListSpecType()},
+                                                  ARG_KIND_EXPR_ANY_1),
+         .expected_makes_function_templated = true,
+         .expected_contains_templated_types = true},
+    }));
 
 TEST(FunctionSignatureTests, TestIsTemplatedSignature) {
   TypeFactory factory;
@@ -2345,24 +2504,23 @@ TEST(FunctionSignatureTests, TestIsTemplatedSignature) {
   std::vector<TestCase> tests;
 
   FunctionArgumentTypeList arguments;
-  tests.push_back({FunctionSignature(FunctionArgumentType(factory.get_int32()),
-                                     arguments,
-                                     /*context_ptr=*/nullptr),
-                   /*expected_is_templated=*/false});
+  tests.push_back(
+      {FunctionSignature(FunctionArgumentType(factory.get_int32()), arguments,
+                         /*context_ptr=*/nullptr),
+       /*expected_is_templated=*/false});
 
   arguments.push_back(FunctionArgumentType(factory.get_int32()));
   arguments.push_back(FunctionArgumentType(factory.get_int64()));
   arguments.push_back(FunctionArgumentType(factory.get_bytes()));
-  tests.push_back({FunctionSignature(FunctionArgumentType(factory.get_string()),
-                                     arguments,
-                                     /*context_ptr=*/nullptr),
-                   /*expected_is_templated=*/false});
+  tests.push_back(
+      {FunctionSignature(FunctionArgumentType(factory.get_string()), arguments,
+                         /*context_ptr=*/nullptr),
+       /*expected_is_templated=*/false});
 
   for (const FunctionArgumentType& type : GetTemplatedArgumentTypes(&factory)) {
     // A signature with a single argument of this templated type.
     tests.push_back(
-        {FunctionSignature(FunctionArgumentType(factory.get_int32()),
-                           {type},
+        {FunctionSignature(FunctionArgumentType(factory.get_int32()), {type},
                            /*context_ptr=*/nullptr),
          /*expected_is_templated=*/true});
     // A signature with templated function-type requires corresponding templated
@@ -2393,8 +2551,8 @@ TEST(FunctionSignatureTests, TestIsTemplatedSignature) {
   }
 
   for (const auto& test : tests) {
-    EXPECT_EQ(test.expected_is_templated,
-              test.signature.IsTemplated()) << test.signature.DebugString();
+    EXPECT_EQ(test.expected_is_templated, test.signature.IsTemplated())
+        << test.signature.DebugString();
   }
 }
 

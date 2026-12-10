@@ -618,15 +618,6 @@ bool SimpleType::SupportsGroupingImpl(const LanguageOptions& language_options,
   return supports_grouping;
 }
 
-bool SimpleType::SupportsReturningImpl(const LanguageOptions& language_options,
-                                       const Type** no_returning_type) const {
-  const bool supports_returning = !this->IsColumnListSpec();
-  if (no_returning_type != nullptr) {
-    *no_returning_type = supports_returning ? nullptr : this;
-  }
-  return supports_returning;
-}
-
 bool SimpleType::UsesExtendedInlineValueContent() const {
   switch (kind()) {
     case TYPE_TIME:
@@ -1137,18 +1128,18 @@ std::string SimpleType::FormatValueContent(
         return internal::GetCastExpressionString(
             ToStringLiteral(RoundTripFloatToString(float_value)), this,
             options.product_mode(), options.use_external_float32);
-      } else {
+      } else if (options.as_literal()) {
         std::string s = RoundTripFloatToString(float_value);
         // Make sure that doubles always print with a . or an 'e' so they
         // don't look like integers.
-        if (options.as_literal() &&
-            s.find_first_not_of("-0123456789") == std::string::npos) {
+        if (s.find_first_not_of("-0123456789") == std::string::npos) {
           s.append(".0");
         }
-        return options.as_literal() ? s
-                                    : internal::GetCastExpressionString(
-                                          s, this, options.product_mode(),
-                                          options.use_external_float32);
+        return s;
+      } else {
+        return internal::GetCastExpressionString(
+            RoundTripFloatToSQLString(float_value), this,
+            options.product_mode(), options.use_external_float32);
       }
     }
     case TYPE_DOUBLE: {
@@ -1330,6 +1321,8 @@ absl::Status SimpleType::SerializeValueContent(const ValueContent& value,
       }
       break;
     }
+    case TYPE_VARIANT:
+      return value.GetAs<internal::VariantRef*>()->Serialize(value_proto);
     default:
       return absl::Status(absl::StatusCode::kInternal,
                           absl::StrCat("Unsupported type ", DebugString()));

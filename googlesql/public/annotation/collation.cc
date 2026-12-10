@@ -267,7 +267,7 @@ CollationAnnotation::GetCollationFromFunctionArguments(
       // TODO: Add function to googlesql::Type class to output
       // collation within type like ARRAY<STRING COLLATE 'und:ci'>. Also make
       // the error message less confusing for functions that take two arguments.
-      ::googlesql_base::StatusBuilder error =
+      googlesql_base::StatusBuilder error =
           MakeSqlError() << absl::Substitute(
               "$0. Collation on argument $1 ($2) in function $3 is not "
               "compatible with other arguments",

@@ -1002,6 +1002,26 @@ class TVFInputArgumentType {
     return kind_ == TVFInputArgumentTypeKind::DESCRIPTOR;
   }
   bool is_graph() const { return kind_ == TVFInputArgumentTypeKind::GRAPH; }
+  bool is_lambda() const { return kind_ == TVFInputArgumentTypeKind::LAMBDA; }
+
+  // Creates a lambda argument, i.e. an inline lambda or a function reference
+  // (`FUNCTION p`) passed for a function-typed parameter. `lambda_type` is the
+  // concrete function-typed argument from the matched signature, and must
+  // satisfy `lambda_type.IsLambda()`.
+  static TVFInputArgumentType MakeLambda(
+      const FunctionArgumentType& lambda_type) {
+    ABSL_DCHECK(lambda_type.IsLambda());
+    TVFInputArgumentType result(TVFInputArgumentTypeKind::LAMBDA);
+    result.lambda_type_ = std::make_shared<FunctionArgumentType>(lambda_type);
+    return result;
+  }
+
+  // Returns the concrete function-typed argument for lambda arguments.
+  const FunctionArgumentType& lambda() const {
+    ABSL_DCHECK(is_lambda());
+    return *lambda_type_;
+  }
+
   absl::StatusOr<InputArgumentType> GetScalarArgType() const {
     GOOGLESQL_RET_CHECK(kind_ == TVFInputArgumentTypeKind::SCALAR);
     if (scalar_arg_value_ != nullptr) {
@@ -1064,6 +1084,13 @@ class TVFInputArgumentType {
       return descriptor_argument_.DebugString();
     } else if (kind_ == TVFInputArgumentTypeKind::GRAPH) {
       return graph_.DebugString();
+    } else if (kind_ == TVFInputArgumentTypeKind::LAMBDA) {
+      // Print just the function type, like the type of scalar arguments,
+      // without the argument name or other options.
+      return FunctionArgumentType::Lambda(
+                 lambda_type_->lambda().argument_types(),
+                 lambda_type_->lambda().body_type())
+          .DebugString();
     } else if (scalar_arg_value_ != nullptr) {
       return InputArgumentType(*scalar_arg_value_).DebugString();
     } else {
@@ -1086,7 +1113,11 @@ class TVFInputArgumentType {
     SCALAR,
     DESCRIPTOR,
     GRAPH,
+    LAMBDA,
   };
+
+  explicit TVFInputArgumentType(TVFInputArgumentTypeKind kind) : kind_(kind) {}
+
   // Defines whether this is a relation, scalar argument or a model.
   TVFInputArgumentTypeKind kind_;
 
@@ -1100,6 +1131,9 @@ class TVFInputArgumentType {
   TVFDescriptorArgument descriptor_argument_ =
       TVFDescriptorArgument(std::vector<std::string>());
   TVFGraphArgument graph_ = TVFGraphArgument(/*graph=*/nullptr);
+  // The concrete function-typed argument, if kind_ is LAMBDA. Shared so that
+  // this class stays cheaply copyable.
+  std::shared_ptr<const FunctionArgumentType> lambda_type_;
   AnnotatedType scalar_arg_annotated_type_{/*type=*/nullptr,
                                            /*annotation_map=*/nullptr};
 

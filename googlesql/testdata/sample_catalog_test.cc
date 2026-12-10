@@ -306,6 +306,8 @@ TEST(SampleCatalogTest, MeasureTablesHaveUniqueKeys) {
       "MeasureTable_DifferentNames",
       "MeasureTable_WithPseudoColumns",
       "MeasureTable_WithSubqueryMeasureExprs",
+      "MeasureTable_CorrelationBoundaries",
+      "MeasureTable_GraphCall",
       "MeasureTable_WithUdfs",
       "MeasureTable_WithTemplatedUdfs",
       "MeasureTable_WithRewritableExprs",
@@ -344,6 +346,38 @@ TEST(SampleCatalogTest, MeasureTablesHaveUniqueKeys) {
     }
     GOOGLESQL_EXPECT_OK(iter->Status());
   }
+}
+
+// Tests that the rows of a non-value measure table hold a measure value in
+// every measure column, so its measures can be evaluated without
+// REWRITE_MEASURE_TYPE.
+TEST(SampleCatalogTest, MeasureTableRowsHoldMeasureValues) {
+  LanguageOptions options;
+  options.EnableMaximumLanguageFeatures();
+  TypeFactory type_factory;
+  SampleCatalog sample(options, &type_factory);
+  const Table* table = nullptr;
+  GOOGLESQL_ASSERT_OK(sample.catalog()->GetTable("MeasureTable_SingleKey", &table));
+
+  std::vector<int> measure_columns;
+  for (int i = 0; i < table->NumColumns(); ++i) {
+    if (table->GetColumn(i)->GetType()->IsMeasureType()) {
+      measure_columns.push_back(i);
+    }
+  }
+  ASSERT_FALSE(measure_columns.empty());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<EvaluatorTableIterator> iter,
+                       table->CreateEvaluatorTableIterator(measure_columns));
+  int num_rows = 0;
+  while (iter->NextRow()) {
+    ++num_rows;
+    for (int i = 0; i < iter->NumColumns(); ++i) {
+      EXPECT_FALSE(iter->GetValue(i).is_null()) << iter->GetColumnName(i);
+    }
+  }
+  GOOGLESQL_EXPECT_OK(iter->Status());
+  EXPECT_GT(num_rows, 0);
 }
 
 }  // namespace googlesql

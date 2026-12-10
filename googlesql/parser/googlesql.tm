@@ -13124,11 +13124,13 @@ merge_source {ASTTableExpression*}:
 ;
 
 merge_statement_prefix {ASTNode*}:
-    "MERGE" "INTO"? maybe_dashed_path_expression as_alias?
-  "USING" merge_source "ON" expression
+    "MERGE"[kwd] "INTO"? maybe_dashed_path_expression[target]
+    at_version_clause? as_alias?
+    "USING" merge_source "ON" expression
     {
-      $$ = MakeNode<ASTMergeStatement>(@$, $3, $4, $6, $8);
-      $$->set_operator_keyword_location(@1);
+      $$ = MakeNode<ASTMergeStatement>(@$, $target, $at_version_clause,
+                                       $as_alias, $merge_source, $expression);
+      $$->set_operator_keyword_location(@kwd);
     }
 ;
 

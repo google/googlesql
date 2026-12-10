@@ -61,6 +61,7 @@
 #include "googlesql/scripting/stack_frame.h"
 #include "googlesql/scripting/type_aliases.h"
 #include "absl/cleanup/cleanup.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "googlesql/base/check.h"
 #include "absl/log/log.h"
@@ -1213,21 +1214,92 @@ static absl::Status CheckProcedureArgumentIsExpression(
          << argument_kind << " typed procedure argument is not supported";
 }
 
+namespace {
+
+// Returns, for each argument of <call_statement>, the index of the parameter of
+// <procedure_definition> that the argument binds to. A positional argument
+// binds to the parameter at its own position, while a named argument binds to
+// the parameter with that (case-insensitive) name, which differs from its own
+// position when named arguments are passed out of order.
+//
+// Returns an error if an argument is not an expression, a positional argument
+// follows a named argument, or a named argument does not name a parameter or
+// names a parameter that is already bound. <call_statement> must pass one
+// argument per parameter (see CheckProcedureArgumentCount()).
+absl::StatusOr<std::vector<int>> ResolveProcedureArgumentIndices(
+    const ProcedureDefinition& procedure_definition,
+    const ASTCallStatement* call_statement) {
+  const std::vector<std::string>& parameter_names =
+      procedure_definition.argument_name_list();
+  const int num_parameters =
+      procedure_definition.signature().NumRequiredArguments();
+  GOOGLESQL_RET_CHECK_EQ(parameter_names.size(), static_cast<size_t>(num_parameters));
+  GOOGLESQL_RET_CHECK_EQ(call_statement->arguments().size(),
+               static_cast<size_t>(num_parameters));
+  absl::flat_hash_map<absl::string_view, int, googlesql_base::StringViewCaseHash,
+                      googlesql_base::StringViewCaseEqual>
+      parameter_indices_by_name;
+  parameter_indices_by_name.reserve(parameter_names.size());
+  for (int i = 0; i < num_parameters; ++i) {
+    parameter_indices_by_name.try_emplace(parameter_names[i], i);
+  }
+
+  std::vector<int> parameter_indices;
+  parameter_indices.reserve(parameter_names.size());
+  std::vector<bool> is_parameter_bound(parameter_names.size(), false);
+  bool has_named_argument = false;
+  for (int i = 0; i < num_parameters; ++i) {
+    const ASTTVFArgument* argument = call_statement->arguments().at(i);
+    GOOGLESQL_RETURN_IF_ERROR(CheckProcedureArgumentIsExpression(argument));
+    const ASTExpression* argument_expr = argument->expr();
+    int parameter_index = i;
+    if (argument_expr->Is<ASTNamedArgument>()) {
+      has_named_argument = true;
+      const ASTIdentifier* name =
+          argument_expr->GetAsOrDie<ASTNamedArgument>()->name();
+      const absl::string_view name_string =
+          name->GetAsIdString().ToStringView();
+      auto it = parameter_indices_by_name.find(name_string);
+      if (it == parameter_indices_by_name.end()) {
+        return MakeScriptExceptionAt(name)
+               << "Unrecognized procedure argument: " << name_string;
+      }
+      parameter_index = it->second;
+      if (is_parameter_bound[parameter_index]) {
+        return MakeScriptExceptionAt(name)
+               << "Duplicate procedure argument: " << name_string;
+      }
+    } else if (has_named_argument) {
+      return MakeScriptExceptionAt(argument_expr)
+             << "Positional arguments must appear before named arguments";
+    }
+    is_parameter_bound[parameter_index] = true;
+    parameter_indices.push_back(parameter_index);
+  }
+  return parameter_indices;
+}
+
+}  // namespace
+
 // Given <call_statement> calling a procedure defined <procedure_definition>,
-// verifies if passed-in OUT/INOUT argument is valid. Returns a map from
+// verifies if passed-in OUT/INOUT argument is valid. <parameter_indices> maps
+// each argument of <call_statement> to the index of the parameter it binds to
+// (see ResolveProcedureArgumentIndices()). Returns a map from
 // <passed-in variable name> to <argument_name>.
 absl::StatusOr<OutputArgumentMap> VerifyOutputArgumentsAndBuildMap(
     const ProcedureDefinition& procedure_definition,
-    const ASTCallStatement* call_statement, IdStringPool* id_string_pool) {
+    const ASTCallStatement* call_statement,
+    absl::Span<const int> parameter_indices, IdStringPool* id_string_pool) {
+  GOOGLESQL_RET_CHECK_EQ(parameter_indices.size(), call_statement->arguments().size());
   OutputArgumentMap output_argument_map;
-  for (int i = 0; i < procedure_definition.signature().NumRequiredArguments();
-       i++) {
-    const ASTTVFArgument* ast_tvf_argument = call_statement->arguments().at(i);
-    GOOGLESQL_RETURN_IF_ERROR(CheckProcedureArgumentIsExpression(ast_tvf_argument));
-    const ASTExpression* argument_expr = ast_tvf_argument->expr();
+  for (size_t i = 0; i < parameter_indices.size(); i++) {
+    const int parameter_index = parameter_indices[i];
+    const ASTExpression* argument_expr =
+        call_statement->arguments().at(i)->expr();
+    GOOGLESQL_RET_CHECK_NE(argument_expr, nullptr);
     FunctionEnums::ProcedureArgumentMode argument_mode =
         procedure_definition.signature()
-            .argument(i)
+            .argument(parameter_index)
             .options()
             .procedure_argument_mode();
     if (argument_mode == FunctionEnums::INOUT ||
@@ -1246,8 +1318,8 @@ absl::StatusOr<OutputArgumentMap> VerifyOutputArgumentsAndBuildMap(
                   "OUT/INOUT arguments: "
                << path_expr->ToIdentifierPathString();
       }
-      output_argument_map[variable_name] =
-          id_string_pool->Make(procedure_definition.argument_name_list()[i]);
+      output_argument_map[variable_name] = id_string_pool->Make(
+          procedure_definition.argument_name_list()[parameter_index]);
     }
   }
 
@@ -1341,66 +1413,32 @@ absl::Status ScriptExecutorImpl::CheckAndEvaluateProcedureArguments(
   GOOGLESQL_RETURN_IF_ERROR(
       CheckProcedureArgumentCount(call_statement, number_of_defined_arguments));
 
-  GOOGLESQL_RETURN_IF_ERROR(VerifyOutputArgumentsAndBuildMap(
-                      procedure_definition, call_statement, id_string_pool)
-                      .status());
-
   // Procedures may be called with named arguments. In this case, any positional
   // arguments should appear before any named arguments. Named arguments may
   // appear out of order, but it is an error to repeat or omit one.
-  absl::flat_hash_set<absl::string_view, googlesql_base::StringViewCaseHash,
-                      googlesql_base::StringViewCaseEqual>
-      remaining_args;
-  for (int i = 0; i < number_of_defined_arguments; i++) {
-    const FunctionArgumentType& function_argument_type =
-        procedure_definition.signature().argument(i);
-    remaining_args.insert(function_argument_type.argument_name());
-  }
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::vector<int> parameter_indices,
+      ResolveProcedureArgumentIndices(procedure_definition, call_statement));
+  GOOGLESQL_RETURN_IF_ERROR(
+      VerifyOutputArgumentsAndBuildMap(procedure_definition, call_statement,
+                                       parameter_indices, id_string_pool)
+          .status());
 
-  bool allow_positional_args = true;
   for (int i = 0; i < number_of_defined_arguments; i++) {
+    // Evaluate each argument against the parameter it binds to, which is not
+    // the parameter at position <i> if named arguments are out of order.
+    const int parameter_index = parameter_indices[i];
     const FunctionArgumentType& function_argument_type =
-        procedure_definition.signature().argument(i);
+        procedure_definition.signature().argument(parameter_index);
     const ASTExpression* expr = call_statement->arguments().at(i)->expr();
-    // VerifyOutputArgumentsAndBuildMap() above rejects every non-expression
+    // ResolveProcedureArgumentIndices() above rejects every non-expression
     // argument form, so this is unreachable. Fail with a status rather than
     // dereferencing null if a new form ever slips past that guard.
     GOOGLESQL_RET_CHECK_NE(expr, nullptr);
-    if (expr->Is<ASTNamedArgument>()) {
-      allow_positional_args = false;
-      GOOGLESQL_RETURN_IF_ERROR(ValidateIsNotIsNamedLambda(expr));
-    } else if (!allow_positional_args) {
-      return MakeScriptExceptionAt(expr)
-             << "Positional arguments must appear before named arguments";
-    }
+    GOOGLESQL_RETURN_IF_ERROR(ValidateIsNotIsNamedLambda(expr));
 
-    IdString argument_name =
-        allow_positional_args
-            ? id_string_pool->Make(procedure_definition.argument_name_list()[i])
-            : expr->GetAs<ASTNamedArgument>()->name()->GetAsIdString();
-
-    if (remaining_args.erase(argument_name.ToStringView()) == 0) {
-      // We differentiate between duplicate names and unrecognized names in
-      // order to give more specific error messages.
-      absl::flat_hash_set<absl::string_view, googlesql_base::StringViewCaseHash,
-                          googlesql_base::StringViewCaseEqual>
-          all_args;
-      for (int j = 0; j < number_of_defined_arguments; j++) {
-        const FunctionArgumentType& function_argument_type =
-            procedure_definition.signature().argument(j);
-        all_args.insert(function_argument_type.argument_name());
-      }
-
-      if (all_args.find(argument_name.ToStringView()) != all_args.end()) {
-        return MakeScriptExceptionAt(expr->GetAs<ASTNamedArgument>()->name())
-               << "Duplicate procedure argument: "
-               << argument_name.ToStringView();
-      }
-      return MakeScriptExceptionAt(expr->GetAs<ASTNamedArgument>()->name())
-             << "Unrecognized procedure argument: "
-             << argument_name.ToStringView();
-    }
-
+    IdString argument_name = id_string_pool->Make(
+        procedure_definition.argument_name_list()[parameter_index]);
     GOOGLESQL_ASSIGN_OR_RETURN(Value argument_value,
                      EvaluateProcedureArgument(argument_name.ToStringView(),
                                                function_argument_type, expr));
@@ -1411,7 +1449,7 @@ absl::Status ScriptExecutorImpl::CheckAndEvaluateProcedureArguments(
     (*variables)[argument_name] = std::move(argument_value);
   }
 
-  GOOGLESQL_RET_CHECK(remaining_args.empty());
+  GOOGLESQL_RET_CHECK_EQ(variables->size(), number_of_defined_arguments);
   return absl::OkStatus();
 }
 
@@ -1476,6 +1514,29 @@ absl::Status ScriptExecutorImpl::ExecuteCallStatement() {
       call_statement, *procedure_definition, id_string_pool.get(), &variables,
       &variable_sizes));
 
+  const int num_arguments =
+      procedure_definition->signature().NumRequiredArguments();
+  GOOGLESQL_RET_CHECK_EQ(procedure_definition->argument_name_list().size(),
+               static_cast<size_t>(num_arguments));
+  for (int i = 0; i < num_arguments; ++i) {
+    const Type* declared_type =
+        procedure_definition->signature().argument(i).type();
+    if (declared_type != nullptr) {
+      const IdString argument_name =
+          id_string_pool->Make(procedure_definition->argument_name_list()[i]);
+      auto it = variables.find(argument_name);
+      GOOGLESQL_RET_CHECK(it != variables.end())
+          << "Procedure argument " << argument_name.ToStringView()
+          << " is missing";
+      GOOGLESQL_RET_CHECK(it->second.is_valid());
+      GOOGLESQL_RET_CHECK(it->second.type()->Equivalent(declared_type))
+          << "Procedure argument " << argument_name.ToStringView() << " type ["
+          << it->second.type()->DebugString()
+          << "] does not match declared type [" << declared_type->DebugString()
+          << "]";
+    }
+  }
+
   // If procedure is native, pass arguments prepared above to StatementEvaluator
   // to execute.
   if (procedure_definition->native_function()) {
@@ -1508,9 +1569,13 @@ absl::Status ScriptExecutorImpl::ExecuteCallStatement() {
   }
   // TODO: Report correct error when procedure body failed to
   // parse.
+  // Use the declared parameter types, as SetStateInternal() does, rather than
+  // the types of the evaluated argument values.
   ParsedScript::ArgumentTypeMap arguments_map;
-  for (const auto& variable : variables) {
-    arguments_map[variable.first] = variable.second.type();
+  for (int i = 0; i < num_arguments; ++i) {
+    arguments_map[id_string_pool->Make(
+        procedure_definition->argument_name_list()[i])] =
+        procedure_definition->signature().argument(i).type();
   }
   GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ParsedScript> parsed_script,
                    ParsedScript::CreateForRoutine(
@@ -2544,13 +2609,16 @@ absl::Status ScriptExecutorImpl::AssignOutArguments(
     return absl::OkStatus();
   }
   IdStringPool id_string_pool;
+  const ASTCallStatement* call_statement = frame_return_to->current_node()
+                                               ->ast_node()
+                                               ->GetAsOrDie<ASTCallStatement>();
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::vector<int> parameter_indices,
+      ResolveProcedureArgumentIndices(procedure_definition, call_statement));
   GOOGLESQL_ASSIGN_OR_RETURN(
       OutputArgumentMap output_argument_map,
-      VerifyOutputArgumentsAndBuildMap(procedure_definition,
-                                       frame_return_to->current_node()
-                                           ->ast_node()
-                                           ->GetAsOrDie<ASTCallStatement>(),
-                                       &id_string_pool));
+      VerifyOutputArgumentsAndBuildMap(procedure_definition, call_statement,
+                                       parameter_indices, &id_string_pool));
   // Assign OUT/INOUT argument to <frame_return_to>.
   for (const auto& pair : output_argument_map) {
     IdString passed_in_variable = pair.first;

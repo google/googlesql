@@ -1,0 +1,25 @@
+-- A module for use in test case:
+--
+--    googlesql/common/testdata/import_public_proto.module_test
+--
+-- The imported file declares googlesql_test.TESTREFERENCEDPB and publicly
+-- imports a file that declares googlesql_test.TestReferencedPB.  Type names
+-- are matched case-insensitively (b/563608762), so the type that the imported
+-- file declares itself wins, and the publicly imported type is skipped without
+-- an error.
+
+MODULE import_public_proto_case_collision;
+
+IMPORT PROTO 'googlesql/testdata/public_import_case_collision_schema.proto';
+
+CREATE PUBLIC FUNCTION TestCaseCollision(a string)
+AS (
+  NEW googlesql_test.TESTREFERENCEDPB(a AS name)
+);
+
+-- Resolves to the type declared in the imported file, exactly as it did before
+-- IMPORT PROTO followed 'import public'.
+CREATE PUBLIC FUNCTION TestCaseCollisionLookup(a string)
+AS (
+  NEW googlesql_test.TestReferencedPB(a AS name)
+);

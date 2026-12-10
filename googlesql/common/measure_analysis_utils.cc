@@ -16,6 +16,7 @@
 
 #include "googlesql/common/measure_analysis_utils.h"
 
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <string>
@@ -452,6 +453,63 @@ absl::StatusOr<MeasureCaptureInfo> BuildMeasureCaptureInfo(
       .key_indices = std::move(key_indices),
   };
 }
+
+// Validates the trailing measure columns of `simple_table` and builds the
+// `MeasureCaptureInfo` for each column in `measure_column_defs`.
+//
+// Input:
+// - `simple_table`: Table whose trailing `measure_column_defs.size()` columns
+//   must be measure columns.
+// - `num_non_measure_columns`: Number of leading non-measure columns in
+//   `simple_table` (`simple_table.NumColumns() - measure_column_defs.size()`).
+// - `measure_column_defs`: Definitions corresponding positionally to the
+//   trailing measure columns of `simple_table`.
+// - `table_level_row_identity_columns`: Fallback row identity column indices
+//   (w.r.t. `simple_table`) used for measures without measure-level overrides.
+//
+// Returns:
+// - One `MeasureCaptureInfo` per measure column, in column order.
+absl::StatusOr<std::vector<MeasureCaptureInfo>> BuildMeasureCaptureInfos(
+    const SimpleTable& simple_table, int num_non_measure_columns,
+    absl::Span<const MeasureColumnDef> measure_column_defs,
+    absl::Span<const int> table_level_row_identity_columns,
+    TypeFactory& type_factory) {
+  GOOGLESQL_RET_CHECK_GE(num_non_measure_columns, 0);
+  GOOGLESQL_RET_CHECK_EQ(simple_table.NumColumns() - num_non_measure_columns,
+               static_cast<int>(measure_column_defs.size()));
+  std::vector<MeasureCaptureInfo> measure_capture_infos;
+  measure_capture_infos.reserve(measure_column_defs.size());
+  for (int i = num_non_measure_columns; i < simple_table.NumColumns(); ++i) {
+    const Column* column = simple_table.GetColumn(i);
+    GOOGLESQL_RET_CHECK(column != nullptr);
+    GOOGLESQL_RET_CHECK(column->GetType()->IsMeasureType());
+
+    const int measure_idx = i - num_non_measure_columns;
+    const MeasureColumnDef& measure_def = measure_column_defs[measure_idx];
+    absl::Span<const int> row_identity_columns =
+        measure_def.row_identity_column_indices.has_value()
+            ? absl::MakeConstSpan(*measure_def.row_identity_column_indices)
+            : table_level_row_identity_columns;
+    GOOGLESQL_RET_CHECK(!row_identity_columns.empty())
+        << "row identity columns cannot be empty";
+
+    for (int id_col_idx : row_identity_columns) {
+      GOOGLESQL_RET_CHECK_GE(id_col_idx, 0)
+          << "Row identity column index " << id_col_idx << " must be >= 0";
+      GOOGLESQL_RET_CHECK_LT(id_col_idx, num_non_measure_columns)
+          << "Row identity column index " << id_col_idx
+          << " must be a non-measure column (index < "
+          << num_non_measure_columns << ")";
+    }
+
+    GOOGLESQL_ASSIGN_OR_RETURN(MeasureCaptureInfo info,
+                     BuildMeasureCaptureInfo(
+                         simple_table, i, row_identity_columns, type_factory));
+    measure_capture_infos.push_back(std::move(info));
+  }
+  return measure_capture_infos;
+}
+
 }  // namespace
 
 absl::StatusOr<const ResolvedExpr*> AnalyzeMeasureExpressionInternal(
@@ -548,22 +606,42 @@ absl::StatusOr<Value> UpdateTableRowsWithMeasureValues(
     absl::Span<const MeasureColumnDef> measure_column_defs,
     std::vector<int> table_level_row_identity_columns,
     TypeFactory* type_factory, const LanguageOptions& language_options) {
+  GOOGLESQL_RET_CHECK(simple_table != nullptr);
+  GOOGLESQL_RET_CHECK(type_factory != nullptr);
+  GOOGLESQL_RET_CHECK(array_value.is_valid());
+  GOOGLESQL_RET_CHECK(!array_value.is_null());
   GOOGLESQL_RET_CHECK(array_value.type()->IsArray());
   GOOGLESQL_RET_CHECK(array_value.type()->AsArray()->element_type()->IsStruct());
   const StructType* row_as_struct_type =
       array_value.type()->AsArray()->element_type()->AsStruct();
 
-  std::vector<StructField> new_row_fields = row_as_struct_type->fields();
   const int num_existing_fields = row_as_struct_type->num_fields();
   const int num_new_columns = simple_table->NumColumns();
   // The number of provided measure definitions must match the number of new
   // measure columns in the table.
+  GOOGLESQL_RET_CHECK_GE(num_new_columns, num_existing_fields);
   GOOGLESQL_RET_CHECK_EQ(measure_column_defs.size(),
-               num_new_columns - num_existing_fields);
+               static_cast<size_t>(num_new_columns - num_existing_fields));
 
+  std::vector<std::vector<Value>> input_rows;
+  input_rows.reserve(array_value.elements().size());
+  for (const Value& row : array_value.elements()) {
+    GOOGLESQL_RET_CHECK(!row.is_null());
+    input_rows.push_back(row.fields());
+  }
+
+  GOOGLESQL_ASSIGN_OR_RETURN(std::vector<std::vector<Value>> updated_rows,
+                   UpdateTableRowsWithMeasureValues(
+                       input_rows, simple_table, measure_column_defs,
+                       std::move(table_level_row_identity_columns),
+                       type_factory, language_options));
+
+  // Preserve the input struct's field names for non-measure columns and append
+  // the measure columns from `simple_table`.
+  std::vector<StructField> new_row_fields = row_as_struct_type->fields();
+  new_row_fields.reserve(num_new_columns);
   for (int i = num_existing_fields; i < num_new_columns; ++i) {
     const Column* column = simple_table->GetColumn(i);
-    GOOGLESQL_RET_CHECK(column->GetType()->IsMeasureType());
     new_row_fields.push_back({column->Name(), column->GetType()});
   }
 
@@ -571,82 +649,91 @@ absl::StatusOr<Value> UpdateTableRowsWithMeasureValues(
   GOOGLESQL_RET_CHECK_OK(
       type_factory->MakeStructType(new_row_fields, &new_row_as_struct_type));
 
-  // Get the required dependencies to capture for each measure column.
-  std::vector<MeasureCaptureInfo> measure_capture_infos;
-  measure_capture_infos.reserve(num_new_columns - num_existing_fields);
-  for (int i = num_existing_fields; i < num_new_columns; ++i) {
-    const int measure_idx = i - num_existing_fields;
-    GOOGLESQL_RET_CHECK_LT(measure_idx, measure_column_defs.size());
-    const auto& measure_def = measure_column_defs[measure_idx];
-    const std::vector<int>& row_identity_columns =
-        measure_def.row_identity_column_indices.has_value()
-            ? *measure_def.row_identity_column_indices
-            : table_level_row_identity_columns;
-    GOOGLESQL_RET_CHECK(!row_identity_columns.empty())
-        << "row identity columns cannot be empty";
-
-    for (int id_col_idx : row_identity_columns) {
-      GOOGLESQL_RET_CHECK_LT(id_col_idx, num_existing_fields)
-          << "Row identity column index " << id_col_idx
-          << " must be a non-measure column (index < " << num_existing_fields
-          << ")";
-    }
-
-    GOOGLESQL_ASSIGN_OR_RETURN(
-        MeasureCaptureInfo info,
-        BuildMeasureCaptureInfo(*simple_table, i, row_identity_columns,
-                                *type_factory));
-    measure_capture_infos.push_back(std::move(info));
-  }
-
   std::vector<Value> new_rows_as_struct_values;
-  new_rows_as_struct_values.reserve(array_value.elements().size());
-
-  for (const Value& row : array_value.elements()) {
-    std::vector<Value> new_row_values;
-    new_row_values.reserve(new_row_fields.size());
-
-    for (const Value& column_in_row : row.fields()) {
-      new_row_values.push_back(column_in_row);
-    }
-
-    // Add measure values.
-    for (int i = num_existing_fields; i < new_row_fields.size(); ++i) {
-      GOOGLESQL_RET_CHECK(new_row_fields[i].type->IsMeasureType());
-      const int measure_idx = i - num_existing_fields;
-      const auto& capture_info = measure_capture_infos[measure_idx];
-
-      // Construct captured struct value.
-      std::vector<Value> captured_values;
-      captured_values.reserve(capture_info.captured_indices.size());
-      for (int idx : capture_info.captured_indices) {
-        GOOGLESQL_RET_CHECK_LT(idx, new_row_values.size());
-        captured_values.push_back(new_row_values[idx]);
-      }
-
-      GOOGLESQL_ASSIGN_OR_RETURN(Value captured_struct_val,
-                       Value::MakeStruct(capture_info.captured_struct_type,
-                                         std::move(captured_values)));
-
-      GOOGLESQL_ASSIGN_OR_RETURN(Value measure_value,
-                       InternalValue::MakeMeasure(
-                           new_row_fields[i].type->AsMeasure(),
-                           std::move(captured_struct_val),
-                           capture_info.key_indices, language_options));
-      new_row_values.push_back(measure_value);
-    }
-
-    auto new_row_as_struct_value =
-        Value::MakeStruct(new_row_as_struct_type, new_row_values);
-    GOOGLESQL_RET_CHECK_OK(new_row_as_struct_value.status());
-    new_rows_as_struct_values.push_back(std::move(*new_row_as_struct_value));
+  new_rows_as_struct_values.reserve(updated_rows.size());
+  for (std::vector<Value>& row : updated_rows) {
+    GOOGLESQL_ASSIGN_OR_RETURN(Value new_row_as_struct_value,
+                     Value::MakeStruct(new_row_as_struct_type, std::move(row)));
+    new_rows_as_struct_values.push_back(std::move(new_row_as_struct_value));
   }
 
   const ArrayType* new_array_type = nullptr;
   GOOGLESQL_ASSIGN_OR_RETURN(
       new_array_type,
       type_factory->MakeArrayType(new_row_as_struct_type, language_options));
-  return Value::MakeArray(new_array_type, new_rows_as_struct_values);
+  return Value::MakeArray(new_array_type, std::move(new_rows_as_struct_values));
+}
+
+absl::StatusOr<std::vector<std::vector<Value>>>
+UpdateTableRowsWithMeasureValues(
+    absl::Span<const std::vector<Value>> rows, const SimpleTable* simple_table,
+    absl::Span<const MeasureColumnDef> measure_column_defs,
+    std::vector<int> table_level_row_identity_columns,
+    TypeFactory* type_factory, const LanguageOptions& language_options) {
+  GOOGLESQL_RET_CHECK(simple_table != nullptr);
+  GOOGLESQL_RET_CHECK(type_factory != nullptr);
+  const int num_columns = simple_table->NumColumns();
+  const int num_non_measure_columns =
+      num_columns - static_cast<int>(measure_column_defs.size());
+  GOOGLESQL_RET_CHECK_GE(num_non_measure_columns, 0);
+
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::vector<MeasureCaptureInfo> measure_capture_infos,
+      BuildMeasureCaptureInfos(
+          *simple_table, num_non_measure_columns, measure_column_defs,
+          table_level_row_identity_columns, *type_factory));
+
+  std::vector<std::vector<Value>> updated_rows;
+  updated_rows.reserve(rows.size());
+  for (const std::vector<Value>& row : rows) {
+    GOOGLESQL_RET_CHECK_EQ(row.size(), static_cast<size_t>(num_non_measure_columns));
+    for (int j = 0; j < num_non_measure_columns; ++j) {
+      const Column* column = simple_table->GetColumn(j);
+      GOOGLESQL_RET_CHECK(column != nullptr);
+      GOOGLESQL_RET_CHECK(row[j].is_valid()) << "Column " << j << " (" << column->Name()
+                                   << ") value must be valid";
+      const Type* expected_type = column->GetType();
+      GOOGLESQL_RET_CHECK(expected_type->Equals(row[j].type()))
+          << "Column " << j << " (" << column->Name()
+          << ") type mismatch: expected " << expected_type->DebugString()
+          << ", got " << row[j].type()->DebugString();
+    }
+
+    std::vector<Value> new_row_values;
+    new_row_values.reserve(num_columns);
+    new_row_values.insert(new_row_values.end(), row.begin(), row.end());
+
+    // Compute and append measure values in column order so derived measures can
+    // capture earlier measure values from `new_row_values`.
+    for (int i = num_non_measure_columns; i < num_columns; ++i) {
+      const Column* column = simple_table->GetColumn(i);
+      const int measure_idx = i - num_non_measure_columns;
+      const MeasureCaptureInfo& capture_info =
+          measure_capture_infos[measure_idx];
+
+      std::vector<Value> captured_values;
+      captured_values.reserve(capture_info.captured_indices.size());
+      for (int idx : capture_info.captured_indices) {
+        GOOGLESQL_RET_CHECK_GE(idx, 0);
+        GOOGLESQL_RET_CHECK_LT(idx, static_cast<int>(new_row_values.size()));
+        captured_values.push_back(new_row_values[idx]);
+      }
+
+      GOOGLESQL_ASSIGN_OR_RETURN(Value captured_struct_val,
+                       Value::MakeStruct(capture_info.captured_struct_type,
+                                         std::move(captured_values)));
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          Value measure_value,
+          InternalValue::MakeMeasure(
+              column->GetType()->AsMeasure(), std::move(captured_struct_val),
+              capture_info.key_indices, language_options));
+      new_row_values.push_back(std::move(measure_value));
+    }
+
+    updated_rows.push_back(std::move(new_row_values));
+  }
+
+  return updated_rows;
 }
 
 }  // namespace googlesql

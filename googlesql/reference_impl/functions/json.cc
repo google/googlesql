@@ -140,7 +140,7 @@ void MaybeSetNonDeterministicContext(const Value& arg,
   if (!context->IsDeterministicOutput()) {
     return;
   }
-  if (HasFloatingPoint(arg.type()) ||
+  if (HasFloatingPoint(arg) ||
       InternalValue::ContainsArrayWithUncertainOrder(arg)) {
     context->SetNonDeterministicOutput();
   }
@@ -883,14 +883,8 @@ absl::StatusOr<Value> ToJsonStringFunction::Eval(
   std::string output;
   GOOGLESQL_RETURN_IF_ERROR(ValidateMicrosPrecision(args[0], context));
   GOOGLESQL_RETURN_IF_ERROR(functions::JsonFromValue(
-      args[0], &pretty_printer, &output,
-      JSONParsingOptions{
-          .wide_number_mode =
-              (context->GetLanguageOptions().LanguageFeatureEnabled(
-                   FEATURE_JSON_STRICT_NUMBER_PARSING)
-                   ? JSONParsingOptions::WideNumberMode::kExact
-                   : JSONParsingOptions::WideNumberMode::kRound),
-          .canonicalize_zero = true}));
+      args[0], context->GetLanguageOptions(), &pretty_printer, &output,
+      /*canonicalize_zero=*/true));
   MaybeSetNonDeterministicContext(args[0], context);
   return Value::String(output);
 }

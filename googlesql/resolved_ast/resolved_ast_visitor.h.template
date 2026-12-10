@@ -28,9 +28,32 @@
 
 namespace googlesql {
 
+class ResolvedASTVisitor;
+
+namespace resolved_ast_internal {
+absl::Status AcceptCorrelationChild(
+    bool enters_scope, const ResolvedNode* child,
+    absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list,
+    ResolvedASTVisitor* visitor);
+}  // namespace resolved_ast_internal
+
 class ResolvedASTVisitor {
  public:
-  ResolvedASTVisitor() {}
+  struct Options {
+    // Controls whether ChildrenAccept() descends into correlation-scope
+    // children (e.g., ResolvedSubqueryExpr::subquery,
+    // ResolvedInlineLambda::body, lateral ResolvedJoinScan::right_scan, or
+    // ResolvedGraphCallScan::subquery).
+    //
+    // Set to false for a scope-bounded (shallow) traversal that stops at inner
+    // correlation boundaries while still visiting their `parameter_list` and
+    // non-correlated sibling fields. When false, neither the inner child nor
+    // EnterCorrelationScope() / ExitCorrelationScope() is called.
+    bool visit_correlation_children = true;
+  };
+
+  ResolvedASTVisitor() = default;
+  explicit ResolvedASTVisitor(Options options) : options_(options) {}
   ResolvedASTVisitor(const ResolvedASTVisitor&) = delete;
   ResolvedASTVisitor& operator=(const ResolvedASTVisitor&) = delete;
   virtual ~ResolvedASTVisitor() {}
@@ -68,6 +91,12 @@ class ResolvedASTVisitor {
   }
 # endfor
 
+  // Returns the current nesting depth of active correlation scopes (0 outside
+  // any correlation boundary, 1 inside the outermost boundary, etc.).
+  // Incremented before EnterCorrelationScope() and decremented after
+  // ExitCorrelationScope() (including on error).
+  int correlation_scope_depth() const { return correlation_scope_depth_; }
+
   // Called by ChildrenAccept() when entering and exiting a correlation-scope
   // boundary (e.g., ResolvedSubqueryExpr::subquery, ResolvedInlineLambda::body,
   // lateral ResolvedJoinScan::right_scan, or ResolvedGraphCallScan::subquery).
@@ -93,6 +122,28 @@ class ResolvedASTVisitor {
           parameter_list) {
     return absl::OkStatus();
   }
+
+ private:
+  // Friended internal helper rather than a private or public instance method:
+  // it is called by multiple generated `Resolved*::ChildrenAccept()` methods
+  // across correlation-boundary node classes (so a private method could not be
+  // called without friending every boundary node class), while keeping this
+  // internal traversal helper out of ResolvedASTVisitor's public API and
+  // keeping `correlation_scope_depth_` private from subclasses.
+  friend absl::Status resolved_ast_internal::AcceptCorrelationChild(
+      bool enters_scope, const ResolvedNode* child,
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list,
+      ResolvedASTVisitor* visitor);
+
+  // Configuration fixed at construction time (kept private so subclasses cannot
+  // mutate traversal options mid-walk).
+  const Options options_;
+
+  // Current nesting depth of active correlation scopes (0 outside any
+  // correlation boundary, 1 inside the outermost boundary, etc.). Managed
+  // solely by AcceptCorrelationChild() via RAII so subclasses can read it via
+  // correlation_scope_depth() without mutating it.
+  int correlation_scope_depth_ = 0;
 };
 
 }  // namespace googlesql

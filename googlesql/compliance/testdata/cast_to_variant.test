@@ -1,0 +1,1570 @@
+# Compliance tests for casting and coercing scalar and other types to VARIANT.
+#
+# Casts basic scalar columns (including boundaries and empty/non-UTF8 values).
+[load_proto_files=googlesql/testdata/test_schema.proto]
+[load_enum_names=googlesql_test.TestEnum]
+[default required_features=VARIANT_TYPE]
+[name=cast_basic_scalars_to_variant]
+WITH
+  raw AS (
+    SELECT
+      TRUE AS b_t,
+      FALSE AS b_f,
+      42 AS i64,
+      -9223372036854775808 AS i64_min,
+      9223372036854775807 AS i64_max,
+      CAST(3.25 AS FLOAT64) AS f64,
+      'hello' AS str,
+      '' AS str_empty,
+      b'abc' AS b_val,
+      b'' AS b_empty,
+      b'\x00\xff' AS b_non_utf8,
+      DATE '2025-01-15' AS dt,
+      TIMESTAMP '2025-01-15 10:20:30.123456+00' AS ts
+  ),
+  data AS (
+    SELECT
+      CAST(b_t AS VARIANT) AS v_bool_t,
+      CAST(b_f AS VARIANT) AS v_bool_f,
+      CAST(i64 AS VARIANT) AS v_int64,
+      CAST(i64_min AS VARIANT) AS v_int64_min,
+      CAST(i64_max AS VARIANT) AS v_int64_max,
+      CAST(f64 AS VARIANT) AS v_flt64,
+      CAST(str AS VARIANT) AS v_str,
+      CAST(str_empty AS VARIANT) AS v_str_empty,
+      CAST(b_val AS VARIANT) AS v_bytes,
+      CAST(b_empty AS VARIANT) AS v_bytes_empty,
+      CAST(b_non_utf8 AS VARIANT) AS v_bytes_non_utf8,
+      CAST(dt AS VARIANT) AS v_date,
+      CAST(ts AS VARIANT) AS v_ts
+    FROM raw
+  )
+SELECT
+  v_bool_t,
+  VARIANT_TYPE(v_bool_t) AS t_bool,
+  v_bool_f,
+  v_int64,
+  VARIANT_TYPE(v_int64) AS t_int64,
+  v_int64_min,
+  v_int64_max,
+  v_flt64,
+  VARIANT_TYPE(v_flt64) AS t_flt64,
+  v_str,
+  VARIANT_TYPE(v_str) AS t_str,
+  v_str_empty,
+  v_bytes,
+  VARIANT_TYPE(v_bytes) AS t_bytes,
+  v_bytes_empty,
+  v_bytes_non_utf8,
+  v_date,
+  VARIANT_TYPE(v_date) AS t_date,
+  v_ts,
+  VARIANT_TYPE(v_ts) AS t_ts
+FROM data;
+--
+ARRAY<STRUCT<
+        v_bool_t VARIANT,
+        t_bool STRING,
+        v_bool_f VARIANT,
+        v_int64 VARIANT,
+        t_int64 STRING,
+        v_int64_min VARIANT,
+        v_int64_max VARIANT,
+        v_flt64 VARIANT,
+        t_flt64 STRING,
+        v_str VARIANT,
+        t_str STRING,
+        v_str_empty VARIANT,
+        v_bytes VARIANT,
+        t_bytes STRING,
+        v_bytes_empty VARIANT,
+        v_bytes_non_utf8 VARIANT,
+        v_date VARIANT,
+        t_date STRING,
+        v_ts VARIANT,
+        t_ts STRING
+      >>
+[{
+   true,
+   "BOOL",
+   false,
+   42,
+   "INT64",
+   -9223372036854775808,
+   9223372036854775807,
+   3.25,
+   "DOUBLE",
+   "hello",
+   "STRING",
+   "",
+   b"abc",
+   "BYTES",
+   b"",
+   b"\x00\xff",
+   2025-01-15,
+   "DATE",
+   2025-01-15 10:20:30.123456+00,
+   "TIMESTAMP"
+ }]
+==
+
+# Casts UTF-8/NUL strings and pre-epoch/extreme DATE and TIMESTAMP values.
+[name=cast_scalar_encoding_and_date_boundaries_to_variant]
+WITH
+  raw AS (
+    SELECT
+      'café' AS s_utf8,
+      'a\x00b' AS s_nul,
+      DATE '1969-12-31' AS dt_pre_epoch,
+      DATE '0001-01-01' AS dt_min,
+      DATE '9999-12-31' AS dt_max,
+      TIMESTAMP '1969-12-31 23:59:59.999999+00' AS ts_pre_epoch
+  )
+SELECT
+  CAST(s_utf8 AS VARIANT) AS v_utf8,
+  CAST(s_nul AS VARIANT) AS v_nul,
+  CAST(dt_pre_epoch AS VARIANT) AS v_dt_pre_epoch,
+  CAST(dt_min AS VARIANT) AS v_dt_min,
+  CAST(dt_max AS VARIANT) AS v_dt_max,
+  CAST(ts_pre_epoch AS VARIANT) AS v_ts_pre_epoch
+FROM raw;
+--
+ARRAY<STRUCT<
+        v_utf8 VARIANT,
+        v_nul VARIANT,
+        v_dt_pre_epoch VARIANT,
+        v_dt_min VARIANT,
+        v_dt_max VARIANT,
+        v_ts_pre_epoch VARIANT
+      >>
+[{
+   "café",
+   "a\x00\x62",
+   1969-12-31,
+   0001-01-01,
+   9999-12-31,
+   1969-12-31 23:59:59.999999+00
+ }]
+==
+
+# Casts special FLOAT64 values (NaN, Infinity, -Infinity, -0.0) to VARIANT.
+[name=cast_float64_special_values_to_variant]
+WITH
+  raw AS (
+    SELECT
+      CAST('NaN' AS FLOAT64) AS f_nan,
+      CAST('Infinity' AS FLOAT64) AS f_inf,
+      CAST('-Infinity' AS FLOAT64) AS f_ninf,
+      CAST(-0.0 AS FLOAT64) AS f_nzero
+  ),
+  data AS (
+    SELECT
+      CAST(f_nan AS VARIANT) AS v_nan,
+      CAST(f_inf AS VARIANT) AS v_inf,
+      CAST(f_ninf AS VARIANT) AS v_ninf,
+      CAST(f_nzero AS VARIANT) AS v_nzero
+    FROM raw
+  )
+SELECT
+  v_nan,
+  VARIANT_TYPE(v_nan) AS t_nan,
+  v_inf,
+  VARIANT_TYPE(v_inf) AS t_inf,
+  v_ninf,
+  VARIANT_TYPE(v_ninf) AS t_ninf,
+  v_nzero,
+  VARIANT_TYPE(v_nzero) AS t_nzero
+FROM data;
+--
+ARRAY<STRUCT<v_nan VARIANT,
+             t_nan STRING,
+             v_inf VARIANT,
+             t_inf STRING,
+             v_ninf VARIANT,
+             t_ninf STRING,
+             v_nzero VARIANT,
+             t_nzero STRING>>[
+  {nan, "DOUBLE", inf, "DOUBLE", -inf, "DOUBLE", -0, "DOUBLE"}
+]
+==
+
+# Casts FLOAT32 values (including specials) for PRODUCT_EXTERNAL coverage.
+[name=cast_float32_to_variant]
+[forbidden_features=DISABLE_FLOAT32]
+WITH
+  raw AS (
+    SELECT
+      CAST(1.5 AS FLOAT32) AS f_val,
+      CAST('NaN' AS FLOAT32) AS f_nan,
+      CAST('Infinity' AS FLOAT32) AS f_inf,
+      CAST('-Infinity' AS FLOAT32) AS f_ninf,
+      CAST(-0.0 AS FLOAT32) AS f_nzero
+  ),
+  data AS (
+    SELECT
+      CAST(f_val AS VARIANT) AS v_val,
+      CAST(f_nan AS VARIANT) AS v_nan,
+      CAST(f_inf AS VARIANT) AS v_inf,
+      CAST(f_ninf AS VARIANT) AS v_ninf,
+      CAST(f_nzero AS VARIANT) AS v_nzero
+    FROM raw
+  )
+SELECT
+  v_val,
+  VARIANT_TYPE(v_val) AS t_val,
+  v_nan,
+  VARIANT_TYPE(v_nan) AS t_nan,
+  v_inf,
+  v_ninf,
+  v_nzero
+FROM data;
+--
+ARRAY<STRUCT<v_val VARIANT,
+             t_val STRING,
+             v_nan VARIANT,
+             t_nan STRING,
+             v_inf VARIANT,
+             v_ninf VARIANT,
+             v_nzero VARIANT>>[{1.5, "FLOAT", nan, "FLOAT", inf, -inf, -0}]
+==
+
+# Casts internal numeric scalars (INT32, UINT32, UINT64, FLOAT) and boundaries.
+[name=cast_internal_numeric_scalars_to_variant]
+[forbidden_features=DISABLE_FLOAT32]
+WITH
+  raw AS (
+    SELECT
+      CAST(-123 AS INT32) AS i32,
+      CAST(-2147483648 AS INT32) AS i32_min,
+      CAST(2147483647 AS INT32) AS i32_max,
+      CAST(456 AS UINT32) AS u32,
+      CAST(4294967295 AS UINT32) AS u32_max,
+      CAST(18446744073709551615 AS UINT64) AS u64,
+      CAST(1.5 AS FLOAT) AS flt,
+      CAST('NaN' AS FLOAT) AS flt_nan,
+      CAST('Infinity' AS FLOAT) AS flt_inf,
+      CAST('-Infinity' AS FLOAT) AS flt_ninf,
+      CAST(-0.0 AS FLOAT) AS flt_nzero
+  ),
+  data AS (
+    SELECT
+      CAST(i32 AS VARIANT) AS v_i32,
+      CAST(i32_min AS VARIANT) AS v_i32_min,
+      CAST(i32_max AS VARIANT) AS v_i32_max,
+      CAST(u32 AS VARIANT) AS v_u32,
+      CAST(u32_max AS VARIANT) AS v_u32_max,
+      CAST(u64 AS VARIANT) AS v_u64,
+      CAST(flt AS VARIANT) AS v_flt,
+      CAST(flt_nan AS VARIANT) AS v_flt_nan,
+      CAST(flt_inf AS VARIANT) AS v_flt_inf,
+      CAST(flt_ninf AS VARIANT) AS v_flt_ninf,
+      CAST(flt_nzero AS VARIANT) AS v_flt_nzero
+    FROM raw
+  )
+SELECT
+  v_i32,
+  VARIANT_TYPE(v_i32) AS t_i32,
+  v_i32_min,
+  v_i32_max,
+  v_u32,
+  VARIANT_TYPE(v_u32) AS t_u32,
+  v_u32_max,
+  v_u64,
+  VARIANT_TYPE(v_u64) AS t_u64,
+  v_flt,
+  VARIANT_TYPE(v_flt) AS t_flt,
+  v_flt_nan,
+  v_flt_inf,
+  v_flt_ninf,
+  v_flt_nzero
+FROM data;
+--
+ARRAY<STRUCT<v_i32 VARIANT,
+             t_i32 STRING,
+             v_i32_min VARIANT,
+             v_i32_max VARIANT,
+             v_u32 VARIANT,
+             t_u32 STRING,
+             v_u32_max VARIANT,
+             v_u64 VARIANT,
+             t_u64 STRING,
+             v_flt VARIANT,
+             t_flt STRING,
+             v_flt_nan VARIANT,
+             v_flt_inf VARIANT,
+             v_flt_ninf VARIANT,
+             v_flt_nzero VARIANT>>
+[{-123,
+  "INT32",
+  -2147483648,
+  2147483647,
+  456,
+  "UINT32",
+  4294967295,
+  18446744073709551615,
+  "UINT64",
+  1.5,
+  "FLOAT",
+  nan,
+  inf,
+  -inf,
+  -0}]
+==
+
+# Casts TIME and DATETIME (including typed NULLs) to VARIANT.
+[name=cast_civil_time_to_variant]
+[required_features=VARIANT_TYPE,CIVIL_TIME]
+WITH
+  raw AS (
+    SELECT
+      TIME '12:34:56.123456' AS t_val,
+      DATETIME '2025-01-15 12:34:56.123456' AS dt_val,
+      CAST(NULL AS TIME) AS t_null,
+      CAST(NULL AS DATETIME) AS dt_null
+  ),
+  data AS (
+    SELECT
+      CAST(t_val AS VARIANT) AS v_time,
+      CAST(dt_val AS VARIANT) AS v_dt,
+      CAST(t_null AS VARIANT) AS v_time_null,
+      CAST(dt_null AS VARIANT) AS v_dt_null
+    FROM raw
+  )
+SELECT
+  v_time,
+  VARIANT_TYPE(v_time) AS t_time,
+  v_dt,
+  VARIANT_TYPE(v_dt) AS t_dt,
+  v_time_null,
+  v_time_null IS NULL AS time_null_sn,
+  v_dt_null,
+  v_dt_null IS NULL AS dt_null_sn
+FROM data;
+--
+ARRAY<STRUCT<v_time VARIANT,
+             t_time STRING,
+             v_dt VARIANT,
+             t_dt STRING,
+             v_time_null VARIANT,
+             time_null_sn BOOL,
+             v_dt_null VARIANT,
+             dt_null_sn BOOL>>
+[{
+   12:34:56.123456,
+   "TIME",
+   2025-01-15 12:34:56.123456,
+   "DATETIME",
+   NULL,
+   true,
+   NULL,
+   true
+ }]
+==
+
+# Casts nanosecond-precision TIMESTAMP to VARIANT.
+[name=cast_timestamp_nanos_to_variant]
+[required_features=VARIANT_TYPE,TIMESTAMP_NANOS]
+WITH
+  raw AS (
+    SELECT TIMESTAMP '2025-01-15 10:20:30.123456789+00' AS ts
+  ),
+  data AS (
+    SELECT CAST(ts AS VARIANT) AS v_ts
+    FROM raw
+  )
+SELECT v_ts, VARIANT_TYPE(v_ts) AS t_ts FROM data;
+--
+ARRAY<STRUCT<v_ts VARIANT, t_ts STRING>>[
+  {
+    2025-01-15 10:20:30.123456789+00,
+    "TIMESTAMP"
+  }
+]
+==
+
+# Casts picosecond-precision TIMESTAMP to VARIANT.
+[name=cast_timestamp_picos_to_variant]
+[required_features=VARIANT_TYPE,TIMESTAMP_PICOS]
+WITH
+  raw AS (
+    SELECT TIMESTAMP '2025-01-15 10:20:30.123456789123+00' AS ts
+  ),
+  data AS (
+    SELECT CAST(ts AS VARIANT) AS v_ts
+    FROM raw
+  )
+SELECT v_ts, VARIANT_TYPE(v_ts) AS t_ts FROM data;
+--
+ARRAY<STRUCT<v_ts VARIANT, t_ts STRING>>[
+  {
+    2025-01-15 10:20:30.123456789123+00,
+    "TIMESTAMP"
+  }
+]
+==
+
+# Casts NUMERIC (including typed NULL) via CAST and SAFE_CAST to VARIANT.
+[name=cast_numeric_to_variant]
+[required_features=VARIANT_TYPE,NUMERIC_TYPE]
+WITH
+  raw AS (
+    SELECT
+      NUMERIC '12345.6789' AS n1,
+      NUMERIC '-0.001' AS n2,
+      CAST(NULL AS NUMERIC) AS n_null
+  ),
+  data AS (
+    SELECT
+      CAST(n1 AS VARIANT) AS v_num,
+      SAFE_CAST(n2 AS VARIANT) AS sv_num,
+      CAST(n_null AS VARIANT) AS v_null
+    FROM raw
+  )
+SELECT
+  v_num,
+  VARIANT_TYPE(v_num) AS t_num,
+  sv_num,
+  VARIANT_TYPE(sv_num) AS t_sv_num,
+  v_null,
+  v_null IS NULL AS null_sn
+FROM data;
+--
+ARRAY<STRUCT<v_num VARIANT,
+             t_num STRING,
+             sv_num VARIANT,
+             t_sv_num STRING,
+             v_null VARIANT,
+             null_sn BOOL>>[
+  {12345.6789, "NUMERIC", -0.001, "NUMERIC", NULL, true}
+]
+==
+
+# Casts BIGNUMERIC (including typed NULL) via CAST and SAFE_CAST to VARIANT.
+[name=cast_bignumeric_to_variant]
+[required_features=VARIANT_TYPE,BIGNUMERIC_TYPE]
+WITH
+  raw AS (
+    SELECT
+      BIGNUMERIC '12345678901234567890.123456789' AS bn1,
+      BIGNUMERIC '-42.5' AS bn2,
+      CAST(NULL AS BIGNUMERIC) AS bn_null
+  ),
+  data AS (
+    SELECT
+      CAST(bn1 AS VARIANT) AS v_bn,
+      SAFE_CAST(bn2 AS VARIANT) AS sv_bn,
+      CAST(bn_null AS VARIANT) AS v_null
+    FROM raw
+  )
+SELECT
+  v_bn,
+  VARIANT_TYPE(v_bn) AS t_bn,
+  sv_bn,
+  VARIANT_TYPE(sv_bn) AS t_sv_bn,
+  v_null,
+  v_null IS NULL AS null_sn
+FROM data;
+--
+ARRAY<STRUCT<v_bn VARIANT,
+             t_bn STRING,
+             sv_bn VARIANT,
+             t_sv_bn STRING,
+             v_null VARIANT,
+             null_sn BOOL>>
+[{
+   12345678901234567890.123456789,
+   "BIGNUMERIC",
+   -42.5,
+   "BIGNUMERIC",
+   NULL,
+   true
+ }]
+==
+
+# Casts INTERVAL (positive, negative, fractional, and typed NULL) to VARIANT.
+[name=cast_interval_to_variant]
+[required_features=VARIANT_TYPE,INTERVAL_TYPE]
+WITH
+  raw AS (
+    SELECT
+      INTERVAL 1 YEAR AS iv_y,
+      MAKE_INTERVAL(1, 2, 3, 4, 5, 6) AS iv_full,
+      INTERVAL 5 DAY AS iv_d,
+      MAKE_INTERVAL(-1, -2, -3, -4, -5, -6) AS iv_neg,
+      INTERVAL '0 0:0:1.123456' DAY TO SECOND AS iv_frac,
+      CAST(NULL AS INTERVAL) AS iv_null
+  ),
+  data AS (
+    SELECT
+      CAST(iv_y AS VARIANT) AS v_y,
+      CAST(iv_full AS VARIANT) AS v_full,
+      SAFE_CAST(iv_d AS VARIANT) AS sv_d,
+      CAST(iv_neg AS VARIANT) AS v_neg,
+      CAST(iv_frac AS VARIANT) AS v_frac,
+      CAST(iv_null AS VARIANT) AS v_null
+    FROM raw
+  )
+SELECT
+  v_y,
+  VARIANT_TYPE(v_y) AS t_y,
+  v_full,
+  VARIANT_TYPE(v_full) AS t_full,
+  sv_d,
+  v_neg,
+  v_frac,
+  v_null,
+  v_null IS NULL AS null_sn
+FROM data;
+--
+ARRAY<STRUCT<v_y VARIANT,
+             t_y STRING,
+             v_full VARIANT,
+             t_full STRING,
+             sv_d VARIANT,
+             v_neg VARIANT,
+             v_frac VARIANT,
+             v_null VARIANT,
+             null_sn BOOL>>
+[{1-0 0 0:0:0,
+  "INTERVAL",
+  1-2 3 4:5:6,
+  "INTERVAL",
+  0-0 5 0:0:0,
+  -1-2 -3 -4:5:6,
+  0-0 0 0:0:1.123456,
+  NULL,
+  true}]
+==
+
+# Casts GEOGRAPHY (isolated in its own test for engines without GEOGRAPHY).
+[name=cast_geography_to_variant]
+[required_features=VARIANT_TYPE,GEOGRAPHY]
+WITH
+  raw AS (
+    SELECT
+      ST_GEOGPOINT(1, 2) AS g1,
+      ST_GEOGPOINT(-10.5, 20.25) AS g2,
+      CAST(NULL AS GEOGRAPHY) AS g_null
+  ),
+  data AS (
+    SELECT
+      CAST(g1 AS VARIANT) AS v_pt,
+      SAFE_CAST(g2 AS VARIANT) AS sv_pt,
+      CAST(g_null AS VARIANT) AS v_null
+    FROM raw
+  )
+SELECT
+  v_pt,
+  VARIANT_TYPE(v_pt) AS t_pt,
+  sv_pt,
+  VARIANT_TYPE(sv_pt) AS t_sv_pt,
+  v_null,
+  v_null IS NULL AS null_is_null
+FROM data;
+--
+ARRAY<STRUCT<v_pt VARIANT,
+             t_pt STRING,
+             sv_pt VARIANT,
+             t_sv_pt STRING,
+             v_null VARIANT,
+             null_is_null BOOL>>[
+  {POINT(1 2), "GEOGRAPHY", POINT(-10.5 20.25), "GEOGRAPHY", NULL, true}
+]
+==
+
+# Casts UUID (including typed NULL) to VARIANT.
+[name=cast_uuid_to_variant]
+[required_features=VARIANT_TYPE,UUID_TYPE]
+WITH
+  raw AS (
+    SELECT
+      CAST('00010203-0405-0607-0809-0a0b0c0d0e0f' AS UUID) AS u1,
+      CAST('ffffffff-ffff-ffff-ffff-ffffffffffff' AS UUID) AS u2,
+      CAST(NULL AS UUID) AS u_null
+  ),
+  data AS (
+    SELECT
+      CAST(u1 AS VARIANT) AS v_uuid,
+      SAFE_CAST(u2 AS VARIANT) AS sv_uuid,
+      CAST(u_null AS VARIANT) AS v_null
+    FROM raw
+  )
+SELECT
+  v_uuid,
+  VARIANT_TYPE(v_uuid) AS t_uuid,
+  sv_uuid,
+  VARIANT_TYPE(sv_uuid) AS t_sv_uuid,
+  v_null,
+  v_null IS NULL AS null_sn
+FROM data;
+--
+ARRAY<STRUCT<v_uuid VARIANT,
+             t_uuid STRING,
+             sv_uuid VARIANT,
+             t_sv_uuid STRING,
+             v_null VARIANT,
+             null_sn BOOL>>
+[{
+   00010203-0405-0607-0809-0a0b0c0d0e0f,
+   "UUID",
+   ffffffff-ffff-ffff-ffff-ffffffffffff,
+   "UUID",
+   NULL,
+   true
+ }]
+==
+
+# Casts RANGE<DATE> (including typed NULL) and RANGE<TIMESTAMP> to VARIANT.
+[name=cast_range_date_and_timestamp_to_variant]
+[required_features=VARIANT_TYPE,RANGE_TYPE]
+WITH
+  raw AS (
+    SELECT
+      RANGE<DATE> '[2025-01-01, 2025-01-10)' AS rd,
+      RANGE<DATE> '[UNBOUNDED, 2025-01-10)' AS rd_unb_l,
+      RANGE<DATE> '[2025-01-01, UNBOUNDED)' AS rd_unb_r,
+      RANGE<DATE> '[UNBOUNDED, UNBOUNDED)' AS rd_unb,
+      CAST(NULL AS RANGE<DATE>) AS rd_null,
+      RANGE<TIMESTAMP>
+        '[2025-01-01 00:00:00+00, 2025-01-02 00:00:00+00)' AS rts
+  ),
+  data AS (
+    SELECT
+      CAST(rd AS VARIANT) AS r_date,
+      CAST(rd_unb_l AS VARIANT) AS r_date_unb_l,
+      CAST(rd_unb_r AS VARIANT) AS r_date_unb_r,
+      CAST(rd_unb AS VARIANT) AS r_date_unb,
+      CAST(rd_null AS VARIANT) AS r_date_null,
+      CAST(rts AS VARIANT) AS r_ts
+    FROM raw
+  )
+SELECT
+  r_date,
+  VARIANT_TYPE(r_date) AS t_date,
+  r_date_unb_l,
+  r_date_unb_r,
+  r_date_unb,
+  r_date_null,
+  r_date_null IS NULL AS r_date_null_sn,
+  r_ts,
+  VARIANT_TYPE(r_ts) AS t_ts
+FROM data;
+--
+ARRAY<STRUCT<r_date VARIANT,
+             t_date STRING,
+             r_date_unb_l VARIANT,
+             r_date_unb_r VARIANT,
+             r_date_unb VARIANT,
+             r_date_null VARIANT,
+             r_date_null_sn BOOL,
+             r_ts VARIANT,
+             t_ts STRING>>
+[{
+   [2025-01-01, 2025-01-10),
+   "RANGE<DATE>",
+   [NULL, 2025-01-10),
+   [2025-01-01, NULL),
+   [NULL, NULL),
+   NULL,
+   true,
+   [2025-01-01 00:00:00+00, 2025-01-02 00:00:00+00),
+   "RANGE<TIMESTAMP>"
+ }]
+==
+
+# Casts RANGE<DATETIME> to VARIANT.
+[name=cast_range_datetime_to_variant]
+[required_features=VARIANT_TYPE,RANGE_TYPE,CIVIL_TIME]
+WITH
+  raw AS (
+    SELECT
+      RANGE<DATETIME>
+        '[2025-01-01 01:02:03, 2025-01-02 04:05:06)' AS rdt1,
+      RANGE<DATETIME> '[UNBOUNDED, 2025-01-02 04:05:06)' AS rdt2
+  ),
+  data AS (
+    SELECT
+      CAST(rdt1 AS VARIANT) AS r_dt,
+      SAFE_CAST(rdt2 AS VARIANT) AS r_dt_unb
+    FROM raw
+  )
+SELECT
+  r_dt,
+  VARIANT_TYPE(r_dt) AS t_dt,
+  r_dt_unb
+FROM data;
+--
+ARRAY<STRUCT<r_dt VARIANT, t_dt STRING, r_dt_unb VARIANT>>[
+  {
+    [2025-01-01 01:02:03, 2025-01-02 04:05:06),
+    "RANGE<DATETIME>",
+    [NULL, 2025-01-02 04:05:06)
+  }
+]
+==
+
+# Casts ENUM values (including typed NULL) to VARIANT.
+[name=cast_enum_to_variant]
+WITH
+  raw AS (
+    SELECT
+      CAST('TESTENUM0' AS `googlesql_test.TestEnum`) AS e0,
+      CAST('TESTENUM1' AS `googlesql_test.TestEnum`) AS e1,
+      CAST(NULL AS `googlesql_test.TestEnum`) AS e_null
+  ),
+  data AS (
+    SELECT
+      CAST(e0 AS VARIANT) AS v_e0,
+      CAST(e1 AS VARIANT) AS v_e1,
+      CAST(e_null AS VARIANT) AS v_enull
+    FROM raw
+  )
+SELECT
+  v_e0,
+  VARIANT_TYPE(v_e0) AS t_e0,
+  v_e1,
+  VARIANT_TYPE(v_e1) AS t_e1,
+  v_enull,
+  v_enull IS NULL AS enull_sn
+FROM data;
+--
+ARRAY<STRUCT<v_e0 VARIANT,
+             t_e0 STRING,
+             v_e1 VARIANT,
+             t_e1 STRING,
+             v_enull VARIANT,
+             enull_sn BOOL>>
+[{
+   TESTENUM0,
+   "`googlesql_test.TestEnum`",
+   TESTENUM1,
+   "`googlesql_test.TestEnum`",
+   NULL,
+   true
+ }]
+==
+
+# Casts parameterized STRING(10) and NUMERIC(5, 2) columns to VARIANT.
+[name=cast_parameterized_types_to_variant]
+[required_features=VARIANT_TYPE,PARAMETERIZED_TYPES,NUMERIC_TYPE]
+WITH
+  raw AS (
+    SELECT
+      CAST('hello' AS STRING(10)) AS s_param,
+      CAST(NUMERIC '12.34' AS NUMERIC(5, 2)) AS n_param,
+      CAST(NULL AS STRING(10)) AS s_null
+  ),
+  data AS (
+    SELECT
+      CAST(s_param AS VARIANT) AS v_s,
+      CAST(n_param AS VARIANT) AS v_n,
+      CAST(s_null AS VARIANT) AS v_null
+    FROM raw
+  )
+SELECT
+  v_s,
+  VARIANT_TYPE(v_s) AS t_s,
+  v_n,
+  VARIANT_TYPE(v_n) AS t_n,
+  v_null,
+  v_null IS NULL AS null_sn
+FROM data;
+--
+ARRAY<STRUCT<v_s VARIANT,
+             t_s STRING,
+             v_n VARIANT,
+             t_n STRING,
+             v_null VARIANT,
+             null_sn BOOL>>[{"hello", "STRING", 12.34, "NUMERIC", NULL, true}]
+==
+
+# Casts collated STRING columns (scalar and inside ARRAY) to VARIANT and
+# verifies collation is stripped.
+[name=cast_collated_string_to_variant]
+[required_features=VARIANT_TYPE,ANNOTATION_FRAMEWORK,COLLATION_SUPPORT]
+WITH
+  raw AS (
+    SELECT
+      COLLATE('abc', 'und:ci') AS s_ci,
+      COLLATE(CAST(NULL AS STRING), 'und:ci') AS s_null_ci,
+      [COLLATE('abc', 'und:ci')] AS arr_ci
+  ),
+  data AS (
+    SELECT
+      s_ci,
+      CAST(s_ci AS VARIANT) AS v_ci,
+      CAST(s_null_ci AS VARIANT) AS v_null_ci,
+      CAST(arr_ci AS VARIANT) AS v_arr_ci
+    FROM raw
+  )
+SELECT
+  s_ci = 'ABC' AS raw_ci_eq,
+  v_ci,
+  VARIANT_TYPE(v_ci) AS t_ci,
+  CAST(v_ci AS STRING) = 'ABC' AS roundtrip_ci_eq,
+  CAST(v_ci AS STRING) = 'abc' AS roundtrip_exact_eq,
+  CAST(v_arr_ci[0] AS STRING) = 'ABC' AS arr_elem_ci_eq,
+  CAST(v_arr_ci[0] AS STRING) = 'abc' AS arr_elem_exact_eq,
+  v_null_ci,
+  v_null_ci IS NULL AS null_ci_sn
+FROM data;
+--
+ARRAY<STRUCT<
+        raw_ci_eq BOOL,
+        v_ci VARIANT,
+        t_ci STRING,
+        roundtrip_ci_eq BOOL,
+        roundtrip_exact_eq BOOL,
+        arr_elem_ci_eq BOOL,
+        arr_elem_exact_eq BOOL,
+        v_null_ci VARIANT,
+        null_ci_sn BOOL
+      >>[{true, "abc", "STRING", false, true, false, true, NULL, true}]
+==
+
+# Casts arrays (typed, untyped empty, SQL NULL and Variant null elements).
+[name=cast_array_to_variant]
+WITH
+  raw AS (
+    SELECT
+      [1, 2, 3] AS r_int,
+      ['a', 'b'] AS r_str,
+      [1, NULL, 3] AS r_with_null,
+      ARRAY<INT64>[] AS r_empty_typed,
+      ARRAY<VARIANT>[
+        CAST(1 AS VARIANT),
+        CAST('x' AS VARIANT),
+        CAST(NULL AS VARIANT),
+        CAST(STRUCT(CAST(NULL AS INT64) AS a) AS VARIANT).a
+      ] AS r_variant
+  ),
+  data AS (
+    SELECT
+      CAST(r_int AS VARIANT) AS a_int,
+      CAST(r_str AS VARIANT) AS a_str,
+      CAST(r_with_null AS VARIANT) AS a_with_null,
+      CAST(r_empty_typed AS VARIANT) AS a_empty_typed,
+      CAST([] AS VARIANT) AS a_empty_untyped,
+      SAFE_CAST([] AS VARIANT) AS sa_empty_untyped,
+      CAST(r_variant AS VARIANT) AS a_variant
+    FROM raw
+  )
+SELECT
+  a_int,
+  VARIANT_TYPE(a_int) AS t_int,
+  a_str,
+  a_with_null,
+  a_with_null[1] IS NULL AS elem1_sn,
+  IS_VARIANT_NULL(a_with_null[1]) AS elem1_vn,
+  a_empty_typed,
+  VARIANT_TYPE(a_empty_typed) AS t_empty_typed,
+  a_empty_untyped,
+  VARIANT_TYPE(a_empty_untyped) AS t_empty_untyped,
+  sa_empty_untyped,
+  a_variant,
+  a_variant[2] IS NULL AS var_elem2_sn,
+  IS_VARIANT_NULL(a_variant[2]) AS var_elem2_vn,
+  a_variant[3] IS NULL AS var_elem3_sn,
+  IS_VARIANT_NULL(a_variant[3]) AS var_elem3_vn
+FROM data;
+--
+ARRAY<STRUCT<
+        a_int VARIANT,
+        t_int STRING,
+        a_str VARIANT,
+        a_with_null VARIANT,
+        elem1_sn BOOL,
+        elem1_vn BOOL,
+        a_empty_typed VARIANT,
+        t_empty_typed STRING,
+        a_empty_untyped VARIANT,
+        t_empty_untyped STRING,
+        sa_empty_untyped VARIANT,
+        a_variant VARIANT,
+        var_elem2_sn BOOL,
+        var_elem2_vn BOOL,
+        var_elem3_sn BOOL,
+        var_elem3_vn BOOL
+      >>
+[{[1, 2, 3],
+  "ARRAY",
+  ["a", "b"],
+  [1, null, 3],
+  false,
+  true,
+  [],
+  "ARRAY",
+  [],
+  "ARRAY",
+  [],
+  [1, "x", null, null],
+  false,
+  true,
+  false,
+  true}]
+==
+
+# Casts arrays of non-JSON-native and special scalar types to VARIANT.
+[name=cast_special_scalar_arrays_to_variant]
+WITH
+  raw AS (
+    SELECT
+      [CAST('NaN' AS FLOAT64), CAST('Infinity' AS FLOAT64), CAST(-0.0 AS FLOAT64)]
+        AS r_flt,
+      [b'abc', b'\x00\xff'] AS r_bytes,
+      [DATE '2025-01-15', DATE '1969-12-31'] AS r_date
+  ),
+  data AS (
+    SELECT
+      CAST(r_flt AS VARIANT) AS a_flt,
+      CAST(r_bytes AS VARIANT) AS a_bytes,
+      CAST(r_date AS VARIANT) AS a_date
+    FROM raw
+  )
+SELECT
+  a_flt,
+  VARIANT_TYPE(a_flt[0]) AS t_flt0,
+  IS_NAN(CAST(a_flt[0] AS FLOAT64)) AS flt0_is_nan,
+  IS_INF(CAST(a_flt[1] AS FLOAT64)) AS flt1_is_inf,
+  a_bytes,
+  VARIANT_TYPE(a_bytes[0]) AS t_bytes0,
+  a_date,
+  VARIANT_TYPE(a_date[0]) AS t_date0
+FROM data;
+--
+ARRAY<STRUCT<a_flt VARIANT,
+             t_flt0 STRING,
+             flt0_is_nan BOOL,
+             flt1_is_inf BOOL,
+             a_bytes VARIANT,
+             t_bytes0 STRING,
+             a_date VARIANT,
+             t_date0 STRING>>
+[{
+   [nan, inf, -0],
+   "DOUBLE",
+   true,
+   true,
+   [b"abc", b"\x00\xff"],
+   "BYTES",
+   [2025-01-15, 1969-12-31],
+   "DATE"
+ }]
+==
+
+# Contrasts CAST(arr AS ARRAY<VARIANT>) with CAST(arr AS VARIANT).
+[name=cast_array_to_array_of_variant]
+[required_features=VARIANT_TYPE,CAST_DIFFERENT_ARRAY_TYPES]
+WITH
+  raw AS (
+    SELECT [1, NULL, 3] AS arr
+  ),
+  data AS (
+    SELECT
+      CAST(arr AS ARRAY<VARIANT>) AS arr_v,
+      CAST(arr AS VARIANT) AS v
+    FROM raw
+  )
+SELECT
+  arr_v,
+  arr_v[OFFSET(1)] IS NULL AS arr_elem1_sn,
+  IS_VARIANT_NULL(arr_v[OFFSET(1)]) AS arr_elem1_vn,
+  v,
+  v[1] IS NULL AS v_elem1_sn,
+  IS_VARIANT_NULL(v[1]) AS v_elem1_vn
+FROM data;
+--
+ARRAY<STRUCT<arr_v ARRAY<>,
+             arr_elem1_sn BOOL,
+             arr_elem1_vn BOOL,
+             v VARIANT,
+             v_elem1_sn BOOL,
+             v_elem1_vn BOOL>>
+[{
+   ARRAY<VARIANT>[known order:1, NULL, 3],
+   true,
+   false,
+   [1, null, 3],
+   false,
+   true
+ }]
+==
+
+# Casts an unordered SQL ARRAY (kIgnoresOrder with identical elements).
+[name=cast_unordered_array_to_variant]
+WITH
+  raw AS (
+    SELECT ARRAY_AGG(x) AS arr
+    FROM UNNEST([1, 1]) AS x
+  ),
+  data AS (
+    SELECT CAST(arr AS VARIANT) AS v
+    FROM raw
+  )
+SELECT v, VARIANT_TYPE(v) AS t FROM data;
+--
+ARRAY<STRUCT<v VARIANT, t STRING>>[{[1, 1], "ARRAY"}]
+==
+
+# ARRAY<VARIANT> with nested array literals must work without ARRAY_OF_ARRAY.
+[name=cast_array_of_variant_with_nested_arrays_no_array_of_array]
+WITH
+  raw AS (
+    SELECT ARRAY<VARIANT>[[1, 2], [3]] AS arr_v
+  ),
+  data AS (
+    SELECT
+      arr_v,
+      CAST(arr_v AS VARIANT) AS v_nested
+    FROM raw
+  )
+SELECT
+  arr_v,
+  v_nested,
+  VARIANT_TYPE(v_nested) AS t_nested
+FROM data;
+--
+ARRAY<STRUCT<arr_v ARRAY<>, v_nested VARIANT, t_nested STRING>>[
+  {
+    ARRAY<VARIANT>[known order:[1, 2], [3]],
+    [[1, 2], [3]],
+    "ARRAY"
+  }
+]
+==
+
+# Casts a nested ARRAY<ARRAY<INT64>> column to VARIANT.
+[name=cast_nested_array_to_variant]
+[required_features=VARIANT_TYPE,ARRAY_OF_ARRAY]
+WITH
+  raw AS (
+    SELECT [[1, 2], [3]] AS arr
+  ),
+  data AS (
+    SELECT CAST(arr AS VARIANT) AS v
+    FROM raw
+  )
+SELECT v, VARIANT_TYPE(v) AS t FROM data;
+--
+ARRAY<STRUCT<v VARIANT, t STRING>>[{[[1, 2], [3]], "ARRAY"}]
+==
+
+# Verifies identity CAST and SAFE_CAST from VARIANT to VARIANT.
+[name=cast_variant_identity]
+WITH
+  raw AS (
+    SELECT
+      42 AS i,
+      [1, 2] AS a,
+      CAST(NULL AS INT64) AS n
+  ),
+  data AS (
+    SELECT
+      CAST(i AS VARIANT) AS v_int,
+      CAST(a AS VARIANT) AS v_arr,
+      CAST(n AS VARIANT) AS v_sn,
+      CAST(STRUCT(n AS a) AS VARIANT).a AS v_vn
+    FROM raw
+  )
+SELECT
+  CAST(v_int AS VARIANT) AS c_int,
+  SAFE_CAST(v_int AS VARIANT) AS sc_int,
+  CAST(v_arr AS VARIANT) AS c_arr,
+  CAST(v_sn AS VARIANT) AS c_sn,
+  CAST(v_sn AS VARIANT) IS NULL AS c_sn_is_null,
+  CAST(v_vn AS VARIANT) AS c_vn,
+  IS_VARIANT_NULL(CAST(v_vn AS VARIANT)) AS c_vn_is_vn,
+  SAFE_CAST(v_vn AS VARIANT) AS sc_vn
+FROM data;
+--
+ARRAY<STRUCT<c_int VARIANT,
+             sc_int VARIANT,
+             c_arr VARIANT,
+             c_sn VARIANT,
+             c_sn_is_null BOOL,
+             c_vn VARIANT,
+             c_vn_is_vn BOOL,
+             sc_vn VARIANT>>[{42, 42, [1, 2], NULL, true, null, true, null}]
+==
+
+# Casts untyped and typed SQL NULL columns to SQL NULL VARIANT.
+[name=cast_null_to_variant]
+WITH
+  raw AS (
+    SELECT
+      CAST(NULL AS INT64) AS n_int,
+      CAST(NULL AS STRING) AS n_str,
+      CAST(NULL AS ARRAY<INT64>) AS n_arr
+  ),
+  data AS (
+    SELECT
+      CAST(NULL AS VARIANT) AS v_untyped,
+      SAFE_CAST(NULL AS VARIANT) AS sv_untyped,
+      CAST(n_int AS VARIANT) AS v_int,
+      CAST(n_str AS VARIANT) AS v_str,
+      CAST(n_arr AS VARIANT) AS v_arr
+    FROM raw
+  )
+SELECT
+  v_untyped,
+  v_untyped IS NULL AS u_sn,
+  IS_VARIANT_NULL(v_untyped) AS u_vn,
+  VARIANT_TYPE(v_untyped) AS u_t,
+  sv_untyped,
+  sv_untyped IS NULL AS su_sn,
+  v_int,
+  v_int IS NULL AS i_sn,
+  IS_VARIANT_NULL(v_int) AS i_vn,
+  v_str,
+  v_str IS NULL AS s_sn,
+  v_arr,
+  v_arr IS NULL AS a_sn
+FROM data;
+--
+ARRAY<STRUCT<v_untyped VARIANT,
+             u_sn BOOL,
+             u_vn BOOL,
+             u_t STRING,
+             sv_untyped VARIANT,
+             su_sn BOOL,
+             v_int VARIANT,
+             i_sn BOOL,
+             i_vn BOOL,
+             v_str VARIANT,
+             s_sn BOOL,
+             v_arr VARIANT,
+             a_sn BOOL>>
+[{NULL,
+  true,
+  false,
+  NULL,
+  NULL,
+  true,
+  NULL,
+  true,
+  false,
+  NULL,
+  true,
+  NULL,
+  true}]
+==
+
+# Verifies SAFE_CAST from runtime scalar and array columns to VARIANT.
+[name=safe_cast_scalars_to_variant]
+WITH
+  raw AS (
+    SELECT
+      TRUE AS b,
+      42 AS i,
+      CAST(1.25 AS FLOAT64) AS f,
+      'hi' AS s,
+      b'xy' AS bs,
+      DATE '2025-05-01' AS d,
+      [1, 2] AS a
+  )
+SELECT
+  SAFE_CAST(b AS VARIANT) AS s_bool,
+  SAFE_CAST(i AS VARIANT) AS s_int,
+  SAFE_CAST(f AS VARIANT) AS s_flt,
+  SAFE_CAST(s AS VARIANT) AS s_str,
+  SAFE_CAST(bs AS VARIANT) AS s_bytes,
+  SAFE_CAST(d AS VARIANT) AS s_date,
+  SAFE_CAST(a AS VARIANT) AS s_arr
+FROM raw;
+--
+ARRAY<STRUCT<s_bool VARIANT,
+             s_int VARIANT,
+             s_flt VARIANT,
+             s_str VARIANT,
+             s_bytes VARIANT,
+             s_date VARIANT,
+             s_arr VARIANT>>[
+  {true, 42, 1.25, "hi", b"xy", 2025-05-01, [1, 2]}
+]
+==
+
+# Verifies :: and ?:: cast operators on runtime columns and NULL to VARIANT.
+[name=cast_operators_to_variant]
+[required_features=VARIANT_TYPE,CAST_OPERATORS]
+WITH
+  raw AS (
+    SELECT
+      1 AS i,
+      'abc' AS s,
+      [1, 2] AS a,
+      CAST(NULL AS INT64) AS n_int
+  )
+SELECT
+  i :: VARIANT AS c_int,
+  s :: VARIANT AS c_str,
+  a :: VARIANT AS c_arr,
+  n_int :: VARIANT AS c_null_col,
+  NULL :: VARIANT AS c_null,
+  i ?:: VARIANT AS sc_int,
+  s ?:: VARIANT AS sc_str,
+  n_int ?:: VARIANT AS sc_null_col,
+  NULL ?:: VARIANT AS sc_null
+FROM raw;
+--
+ARRAY<STRUCT<c_int VARIANT,
+             c_str VARIANT,
+             c_arr VARIANT,
+             c_null_col VARIANT,
+             c_null VARIANT,
+             sc_int VARIANT,
+             sc_str VARIANT,
+             sc_null_col VARIANT,
+             sc_null VARIANT>>[
+  {1, "abc", [1, 2], NULL, NULL, 1, "abc", NULL, NULL}
+]
+==
+
+# Verifies implicit coercion of literals and runtime columns to VARIANT.
+[name=cast_implicit_coercion_to_variant]
+WITH
+  raw AS (
+    SELECT
+      42 AS col_i,
+      'col_s' AS col_s,
+      [10, 20] AS col_a,
+      CAST(1 AS VARIANT) AS v_one,
+      CAST(NULL AS VARIANT) AS v_null
+  ),
+  evaluated AS (
+    SELECT
+      ARRAY<VARIANT>[1, 'abc', TRUE, NULL, [], [1, 2]] AS arr_lit,
+      ARRAY<VARIANT>[col_i, col_s, col_a] AS arr_col,
+      [v_one, 'abc', TRUE, NULL, []] AS arr_supertype,
+      STRUCT<v VARIANT>(col_i) AS struct_col,
+      VARIANT_TYPE(col_i) AS fn_col_i,
+      VARIANT_TYPE(col_s) AS fn_col_s,
+      VARIANT_TYPE(col_a) AS fn_col_a,
+      IS_VARIANT_NULL(col_i) AS fn_vn_col,
+      IS_VARIANT_NULL(NULL) AS fn_vn_null,
+      IF(TRUE, v_one, 2) AS if_lit_taken,
+      IF(FALSE, v_one, 2) AS if_lit_coerced,
+      CASE WHEN FALSE THEN v_one ELSE 'fallback' END AS case_supertype,
+      COALESCE(v_null, 'fallback') AS coal_lit,
+      COALESCE(v_null, []) AS coal_empty_arr
+    FROM raw
+  )
+SELECT
+  arr_lit,
+  arr_col,
+  arr_supertype,
+  struct_col,
+  fn_col_i,
+  fn_col_s,
+  fn_col_a,
+  fn_vn_col,
+  fn_vn_null,
+  if_lit_taken,
+  if_lit_coerced,
+  VARIANT_TYPE(if_lit_coerced) AS t_if_lit_coerced,
+  case_supertype,
+  VARIANT_TYPE(case_supertype) AS t_case_supertype,
+  coal_lit,
+  coal_empty_arr
+FROM evaluated;
+--
+ARRAY<STRUCT<
+        arr_lit ARRAY<>,
+        arr_col ARRAY<>,
+        arr_supertype ARRAY<>,
+        struct_col STRUCT<v VARIANT>,
+        fn_col_i STRING,
+        fn_col_s STRING,
+        fn_col_a STRING,
+        fn_vn_col BOOL,
+        fn_vn_null BOOL,
+        if_lit_taken VARIANT,
+        if_lit_coerced VARIANT,
+        t_if_lit_coerced STRING,
+        case_supertype VARIANT,
+        t_case_supertype STRING,
+        coal_lit VARIANT,
+        coal_empty_arr VARIANT
+      >>
+[{
+   ARRAY<VARIANT>[known order:1, "abc", true, NULL, [], [1, 2]],
+   ARRAY<VARIANT>[known order:42, "col_s", [10, 20]],
+   ARRAY<VARIANT>[known order:1, "abc", true, NULL, []],
+   {42},
+   "INT64",
+   "STRING",
+   "ARRAY",
+   false,
+   false,
+   1,
+   2,
+   "INT64",
+   "fallback",
+   "STRING",
+   "fallback",
+   []
+ }]
+==
+
+# Verifies explicit casts and implicit coercion of query parameters to VARIANT.
+[name=cast_parameter_coercion_to_variant]
+[parameters=1 AS p_int, CAST(NULL AS INT64) AS p_null, 'hello' AS p_str, [1, 2] AS p_arr]
+SELECT
+  CAST(@p_int AS VARIANT) AS c_param,
+  SAFE_CAST(@p_int AS VARIANT) AS sc_param,
+  ARRAY<VARIANT>[@p_int, @p_str, @p_arr, @p_null] AS arr_param,
+  STRUCT<v VARIANT>(@p_int) AS struct_param,
+  VARIANT_TYPE(@p_int) AS t_param,
+  VARIANT_TYPE(@p_str) AS t_str_param,
+  VARIANT_TYPE(@p_arr) AS t_arr_param,
+  CAST(@p_null AS VARIANT) IS NULL AS null_param_is_null,
+  VARIANT_TYPE(@p_null) AS t_null_param,
+  IF(FALSE, CAST(2 AS VARIANT), @p_int) AS if_param,
+  COALESCE(CAST(NULL AS VARIANT), @p_str) AS coal_param;
+--
+ARRAY<STRUCT<
+        c_param VARIANT,
+        sc_param VARIANT,
+        arr_param ARRAY<>,
+        struct_param STRUCT<v VARIANT>,
+        t_param STRING,
+        t_str_param STRING,
+        t_arr_param STRING,
+        null_param_is_null BOOL,
+        t_null_param STRING,
+        if_param VARIANT,
+        coal_param VARIANT
+      >>
+[{
+   1,
+   1,
+   ARRAY<VARIANT>[known order:1, "hello", [1, 2], NULL],
+   {1},
+   "INT64",
+   "STRING",
+   "ARRAY",
+   true,
+   NULL,
+   1,
+   "hello"
+ }]
+==
+
+# Verifies UNION ALL coercion across VARIANT, scalar, NULL, and [] branches.
+[name=variant_union_all]
+WITH
+  raw AS (
+    SELECT
+      10 AS i,
+      CAST(2.5 AS FLOAT64) AS f,
+      CAST(NULL AS INT64) AS n
+  )
+SELECT id, v FROM (
+  SELECT 1 AS id, CAST(i AS VARIANT) AS v FROM raw
+  UNION ALL
+  SELECT 2 AS id, CAST(f AS VARIANT) AS v FROM raw
+  UNION ALL
+  SELECT 3 AS id, 'text' AS v
+  UNION ALL
+  SELECT 4 AS id, NULL AS v
+  UNION ALL
+  SELECT 5 AS id, [] AS v
+  UNION ALL
+  SELECT 6 AS id, CAST(STRUCT(n AS a) AS VARIANT).a AS v FROM raw
+)
+ORDER BY id;
+--
+ARRAY<STRUCT<id INT64, v VARIANT>>[known order:
+  {1, 10},
+  {2, 2.5},
+  {3, "text"},
+  {4, NULL},
+  {5, []},
+  {6, null}
+]
+==
+
+# Casts nanosecond-precision TIME and DATETIME to VARIANT.
+[name=cast_civil_time_nanos_to_variant]
+[required_features=VARIANT_TYPE,CIVIL_TIME,TIMESTAMP_NANOS]
+WITH
+  raw AS (
+    SELECT
+      TIME '12:34:56.123456789' AS t_ns,
+      DATETIME '2025-01-15 12:34:56.123456789' AS dt_ns
+  ),
+  data AS (
+    SELECT
+      CAST(t_ns AS VARIANT) AS v_time,
+      CAST(dt_ns AS VARIANT) AS v_dt
+    FROM raw
+  )
+SELECT
+  v_time,
+  VARIANT_TYPE(v_time) AS t_time,
+  v_dt,
+  VARIANT_TYPE(v_dt) AS t_dt
+FROM data;
+--
+ARRAY<STRUCT<v_time VARIANT, t_time STRING, v_dt VARIANT, t_dt STRING>>[
+  {
+    12:34:56.123456789,
+    "TIME",
+    2025-01-15 12:34:56.123456789,
+    "DATETIME"
+  }
+]
+==
+
+# Casts NUMERIC extremes (min, max, zero, smallest scale) to VARIANT.
+[name=cast_numeric_extremes_to_variant]
+[required_features=VARIANT_TYPE,NUMERIC_TYPE]
+WITH
+  raw AS (
+    SELECT
+      NUMERIC '99999999999999999999999999999.999999999' AS n_max,
+      NUMERIC '-99999999999999999999999999999.999999999' AS n_min,
+      NUMERIC '0' AS n_zero,
+      NUMERIC '0.000000001' AS n_tiny
+  ),
+  data AS (
+    SELECT
+      CAST(n_max AS VARIANT) AS v_max,
+      CAST(n_min AS VARIANT) AS v_min,
+      CAST(n_zero AS VARIANT) AS v_zero,
+      CAST(n_tiny AS VARIANT) AS v_tiny
+    FROM raw
+  )
+SELECT
+  v_max,
+  VARIANT_TYPE(v_max) AS t_max,
+  v_min,
+  VARIANT_TYPE(v_min) AS t_min,
+  v_zero,
+  v_tiny
+FROM data;
+--
+ARRAY<STRUCT<v_max VARIANT,
+             t_max STRING,
+             v_min VARIANT,
+             t_min STRING,
+             v_zero VARIANT,
+             v_tiny VARIANT>>
+[{
+   99999999999999999999999999999.999999999,
+   "NUMERIC",
+   -99999999999999999999999999999.999999999,
+   "NUMERIC",
+   0,
+   0.000000001
+ }]
+==
+
+# Casts BIGNUMERIC extremes (min, max, zero, 38-digit scale) to VARIANT.
+[name=cast_bignumeric_extremes_to_variant]
+[required_features=VARIANT_TYPE,BIGNUMERIC_TYPE]
+WITH
+  raw AS (
+    SELECT
+      CAST(
+        CONCAT(
+          '578960446186580977117854925043439539266.',
+          '34992332820282019728792003956564819967'
+        ) AS BIGNUMERIC
+      ) AS bn_max,
+      CAST(
+        CONCAT(
+          '-578960446186580977117854925043439539266.',
+          '34992332820282019728792003956564819968'
+        ) AS BIGNUMERIC
+      ) AS bn_min,
+      BIGNUMERIC '0' AS bn_zero,
+      BIGNUMERIC '0.00000000000000000000000000000000000001' AS bn_tiny
+  ),
+  data AS (
+    SELECT
+      CAST(bn_max AS VARIANT) AS v_max,
+      CAST(bn_min AS VARIANT) AS v_min,
+      CAST(bn_zero AS VARIANT) AS v_zero,
+      CAST(bn_tiny AS VARIANT) AS v_tiny
+    FROM raw
+  )
+SELECT
+  v_max,
+  VARIANT_TYPE(v_max) AS t_max,
+  v_min,
+  VARIANT_TYPE(v_min) AS t_min,
+  v_zero,
+  v_tiny
+FROM data;
+--
+ARRAY<STRUCT<v_max VARIANT,
+             t_max STRING,
+             v_min VARIANT,
+             t_min STRING,
+             v_zero VARIANT,
+             v_tiny VARIANT>>
+[
+  {
+    578960446186580977117854925043439539266.34992332820282019728792003956564819967,
+    "BIGNUMERIC",
+    -578960446186580977117854925043439539266.34992332820282019728792003956564819968,
+    "BIGNUMERIC",
+    0,
+    0.00000000000000000000000000000000000001
+  }
+]
+==
+
+# Casts ARRAY<ARRAY<INT64>> with empty inner array, NULL inner array, and NULLs.
+[name=cast_nested_array_nulls_and_empty_to_variant]
+[required_features=VARIANT_TYPE,ARRAY_OF_ARRAY]
+WITH
+  raw AS (
+    SELECT
+      ARRAY<ARRAY<INT64>>[[1, NULL], [], NULL] AS arr_nested,
+      CAST(NULL AS ARRAY<ARRAY<INT64>>) AS arr_null
+  ),
+  data AS (
+    SELECT
+      CAST(arr_nested AS VARIANT) AS v_nested,
+      CAST(arr_null AS VARIANT) AS v_null
+    FROM raw
+  )
+SELECT
+  v_nested,
+  VARIANT_TYPE(v_nested) AS t_nested,
+  VARIANT_TYPE(v_nested[0]) AS t_elem0,
+  IS_VARIANT_NULL(v_nested[0][1]) AS leaf_null_vn,
+  v_nested[0][1] IS NULL AS leaf_null_sn,
+  VARIANT_TYPE(v_nested[1]) AS t_empty_inner,
+  IS_VARIANT_NULL(v_nested[2]) AS inner_null_vn,
+  v_nested[2] IS NULL AS inner_null_sn,
+  v_null,
+  v_null IS NULL AS outer_null_sn,
+  IS_VARIANT_NULL(v_null) AS outer_null_vn
+FROM data;
+--
+ARRAY<STRUCT<v_nested VARIANT,
+             t_nested STRING,
+             t_elem0 STRING,
+             leaf_null_vn BOOL,
+             leaf_null_sn BOOL,
+             t_empty_inner STRING,
+             inner_null_vn BOOL,
+             inner_null_sn BOOL,
+             v_null VARIANT,
+             outer_null_sn BOOL,
+             outer_null_vn BOOL>>
+[{
+   [[1, null], [], null],
+   "ARRAY",
+   "ARRAY",
+   true,
+   false,
+   "ARRAY",
+   true,
+   false,
+   NULL,
+   true,
+   false
+ }]

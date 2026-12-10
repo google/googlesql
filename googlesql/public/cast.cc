@@ -1959,22 +1959,11 @@ bool ContainsExtendedType(const Type* type) {
 // Validates runtime coercibility for non-simple types and converts
 // kInvalidArgument errors from CastContext::CastValue into kOutOfRange
 // evaluation errors for SAFE_CAST.
+// REQUIRES: `inner_val` is not an unparsed JSON value.
 absl::StatusOr<Value> CastInnerValueFromVariant(
     const CastContext& context, const Value& inner_val, const Type* to_type,
     bool* out_found_non_deterministic) {
-  // Valid JSON values are always handled by the VariantNull, Primitive,
-  // Object, or Array branches in CastFromVariant. A JSON value only reaches
-  // this fallback when it holds a malformed unparsed JSON string that failed to
-  // parse during VariantValueAdapter construction. Since VariantValueAdapter
-  // does not store the error status in rep_ (to keep the adapter lightweight),
-  // we re-run ParseJSONString here on the error path to retrieve the detailed
-  // syntax error message, matching the pattern in variant_value.cc.
-  if (inner_val.type()->IsJson() && inner_val.is_unparsed_json()) {
-    absl::Status status =
-        JSONValue::ParseJSONString(inner_val.json_value_unparsed()).status();
-    GOOGLESQL_RET_CHECK(!status.ok());
-    return MakeEvalError() << status.message();
-  }
+  GOOGLESQL_RET_CHECK(!inner_val.type()->IsJson() || !inner_val.is_unparsed_json());
 
   // Validate coercibility for non-simple inner types at runtime since the
   // analyzer only sees TYPE_VARIANT at compile time.
@@ -2176,17 +2165,14 @@ absl::StatusOr<JSONValue> CastInnerValueToJson(
                                   context.language_options().product_mode())
                            << " to JSON";
   }
-  absl::StatusOr<JSONValue> json_val = googlesql::functions::ToJson(
-      inner_val, /*stringify_wide_numbers=*/false, context.language_options(),
-      context.canonicalize_zero(),
-      /*unsupported_fields=*/googlesql::functions::UnsupportedFieldsEnum::FAIL,
-      /*path_as_object=*/false, /*reject_nan_infinity_floats=*/true);
-  if (!json_val.ok()) {
-    if (absl::IsInvalidArgument(json_val.status())) {
-      return MakeEvalError() << json_val.status().message();
-    }
-    return json_val.status();
-  }
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      JSONValue json_val,
+      googlesql::functions::ToJson(
+          inner_val, /*stringify_wide_numbers=*/false,
+          context.language_options(), context.canonicalize_zero(),
+          /*unsupported_fields=*/
+          googlesql::functions::UnsupportedFieldsEnum::FAIL,
+          /*path_as_object=*/false, /*reject_nan_infinity_floats=*/true));
   if (out_found_non_deterministic != nullptr && !*out_found_non_deterministic &&
       (HasFloatingPoint(inner_val.type()) ||
        HasNonDeterministicArrayCastToJson(inner_val, types::JsonType()))) {
@@ -2439,8 +2425,9 @@ absl::StatusOr<Value> CastFromVariant(const CastContext& context,
                             current_nesting_level);
   }
   // Pass-through for inner values that are not exposed as Primitives, Objects,
-  // or Arrays (for example, non-string-keyed MAP<K, V>, GRAPH_ELEMENT, or
-  // malformed unparsed JSON).
+  // or Arrays (for example, non-string-keyed MAP<K, V> or GRAPH_ELEMENT).
+  // Malformed unparsed JSON also reaches this branch and fails with a
+  // kOutOfRange parse error in GetUnprojectedValue().
   GOOGLESQL_ASSIGN_OR_RETURN(Value inner_val, view.GetUnprojectedValue());
   return CastInnerValueFromVariant(context, inner_val, to_type,
                                    out_found_non_deterministic);

@@ -443,3 +443,351 @@ QueryStmt
     | +-result#3 := Literal(type=INT64, value=1)
     +-input_scan=
       +-RelationArgumentScan(name="t")
+==
+
+[default language_features=MAXIMUM,+TABLE_VALUED_FUNCTIONS,+WITH_EXPRESSION,+COLUMN_LIST_SPEC]
+[default use_constant_evaluator]
+
+[prepare_database=db1]
+[no_show_resolved_ast]
+CREATE TABLE FUNCTION tvf_with_column_list_spec(
+    t ANY TABLE, cols COLUMN_LIST_SPEC) AS
+  SELECT **cols FROM t;
+--
+==
+
+# Tests for TVFs with COLUMN_LIST_SPEC parameters. The argument is consumed when
+# the body is resolved (here, `**cols` expands to the named columns), so the
+# inlined body receives only the remaining arguments.
+
+# Table argument and a COLUMN_LIST_SPEC argument: only the table becomes a CTE.
+[default use_database=db1]
+SELECT * FROM tvf_with_column_list_spec(
+    TABLE KeyValue, COLUMNS(['Value', 'Key']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_with_column_list_spec.Value#3 AS Value [STRING]
+| +-tvf_with_column_list_spec.Key#4 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_with_column_list_spec.[Value#3, Key#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_with_column_list_spec.[Value#3, Key#4]
+        +-tvf=tvf_with_column_list_spec
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING, Key INT64>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Value", "Key"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE t, COLUMN_LIST_SPEC cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_with_column_list_spec(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING, Key INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Value#2 AS Value [STRING]
+| +-t.Key#1 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=t.[Value#2, Key#1]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=t.[Key#1, Value#2], name="t")
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-tvf_with_column_list_spec.Value#3 AS Value [STRING]
+| +-tvf_with_column_list_spec.Key#4 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_with_column_list_spec.[Value#3, Key#4]
+    +-input_scan=
+      +-WithScan
+        +-column_list=tvf_with_column_list_spec.[Value#3, Key#4]
+        +-with_entry_list=
+        | +-WithEntry
+        |   +-with_query_name="t"
+        |   +-with_subquery=
+        |     +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        +-query=
+          +-ProjectScan
+            +-column_list=tvf_with_column_list_spec.[Value#3, Key#4]
+            +-input_scan=
+              +-WithRefScan(column_list=tvf_with_column_list_spec.[Key#4, Value#3], with_query_name="t")
+==
+
+[prepare_database=db1]
+[no_show_resolved_ast]
+CREATE TABLE FUNCTION tvf_with_scalar_and_column_list_spec(
+    t ANY TABLE, min_key INT64, cols COLUMN_LIST_SPEC) AS
+  SELECT **cols FROM t WHERE Key >= min_key;
+--
+==
+
+# A scalar argument next to the COLUMN_LIST_SPEC one still gets its scalar CTE.
+SELECT * FROM tvf_with_scalar_and_column_list_spec(
+    TABLE KeyValue, 10, COLUMNS(['Key', 'Value']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_with_scalar_and_column_list_spec.Key#3 AS Key [INT64]
+| +-tvf_with_scalar_and_column_list_spec.Value#4 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_with_scalar_and_column_list_spec.[Key#3, Value#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_with_scalar_and_column_list_spec.[Key#3, Value#4]
+        +-tvf=tvf_with_scalar_and_column_list_spec
+        +-signature=(TABLE<Key INT64, Value STRING>, literal INT64, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64, Value STRING>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        | | +-expr=
+        | |   +-Literal(type=INT64, value=10)
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key", "Value"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE t, INT64 min_key, COLUMN_LIST_SPEC cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_with_scalar_and_column_list_spec(TABLE<Key INT64, Value STRING>, literal INT64, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64, Value STRING>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Key#1 AS Key [INT64]
+| +-t.Value#2 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=t.[Key#1, Value#2]
+    +-input_scan=
+      +-FilterScan
+        +-column_list=t.[Key#1, Value#2]
+        +-input_scan=
+        | +-RelationArgumentScan(column_list=t.[Key#1, Value#2], name="t")
+        +-filter_expr=
+          +-FunctionCall(GoogleSQL:$greater_or_equal(INT64, INT64) -> BOOL)
+            +-ColumnRef(type=INT64, column=t.Key#1)
+            +-ArgumentRef(type=INT64, name="min_key")
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-tvf_with_scalar_and_column_list_spec.Key#3 AS Key [INT64]
+| +-tvf_with_scalar_and_column_list_spec.Value#4 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_with_scalar_and_column_list_spec.[Key#3, Value#4]
+    +-input_scan=
+      +-WithScan
+        +-column_list=tvf_with_scalar_and_column_list_spec.[Key#3, Value#4]
+        +-with_entry_list=
+        | +-WithEntry
+        | | +-with_query_name="t"
+        | | +-with_subquery=
+        | |   +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | +-WithEntry
+        |   +-with_query_name="$inlined_tvf_with_scalar_and_column_list_spec_scalar_args"
+        |   +-with_subquery=
+        |     +-ProjectScan
+        |       +-column_list=[$inlined_tvf_with_scalar_and_column_list_spec.min_key#5]
+        |       +-expr_list=
+        |       | +-min_key#5 := Literal(type=INT64, value=10)
+        |       +-input_scan=
+        |         +-SingleRowScan
+        +-query=
+          +-ProjectScan
+            +-column_list=tvf_with_scalar_and_column_list_spec.[Key#3, Value#4]
+            +-input_scan=
+              +-FilterScan
+                +-column_list=tvf_with_scalar_and_column_list_spec.[Key#3, Value#4]
+                +-input_scan=
+                | +-WithRefScan(column_list=tvf_with_scalar_and_column_list_spec.[Key#3, Value#4], with_query_name="t")
+                +-filter_expr=
+                  +-FunctionCall(GoogleSQL:$greater_or_equal(INT64, INT64) -> BOOL)
+                    +-ColumnRef(type=INT64, column=tvf_with_scalar_and_column_list_spec.Key#3)
+                    +-SubqueryExpr
+                      +-type=INT64
+                      +-subquery_type=SCALAR
+                      +-subquery=
+                        +-ProjectScan
+                          +-column_list=[$inlined_tvf_with_scalar_and_column_list_spec.min_key#6]
+                          +-input_scan=
+                            +-WithRefScan(column_list=[$inlined_tvf_with_scalar_and_column_list_spec.min_key#6], with_query_name="$inlined_tvf_with_scalar_and_column_list_spec_scalar_args")
+==
+
+[prepare_database=db1]
+[no_show_resolved_ast]
+CREATE TABLE FUNCTION tvf_only_column_list_spec(
+    cols COLUMN_LIST_SPEC) AS
+  SELECT **cols FROM KeyValue;
+--
+==
+
+# Only a COLUMN_LIST_SPEC argument: the body is inlined as is, like a nullary
+# TVF.
+SELECT * FROM tvf_only_column_list_spec(COLUMNS(['Key']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_only_column_list_spec.Key#1 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_only_column_list_spec.Key#1]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_only_column_list_spec.Key#1]
+        +-tvf=tvf_only_column_list_spec
+        +-signature=(literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+        +-argument_list=
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0]
+        +-function_call_signature=(COLUMN_LIST_SPEC cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_only_column_list_spec(literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[KeyValue.Key#1]
+    +-input_scan=
+      +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-tvf_only_column_list_spec.Key#1 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_only_column_list_spec.Key#1]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[tvf_only_column_list_spec.Key#1]
+        +-input_scan=
+          +-TableScan(column_list=[tvf_only_column_list_spec.Key#1], table=KeyValue, column_index_list=[0])
+==
+
+[prepare_database=db1]
+[no_show_resolved_ast]
+CREATE TABLE FUNCTION tvf_nested_column_list_spec(
+    t_outer ANY TABLE, cols COLUMN_LIST_SPEC) AS
+  SELECT * FROM tvf_with_column_list_spec(TABLE t_outer, cols);
+--
+==
+
+# A COLUMN_LIST_SPEC argument forwarded to a nested TVF call: both calls are
+# inlined.
+SELECT * FROM tvf_nested_column_list_spec(
+    TABLE KeyValue, COLUMNS(['Value', 'Key']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_nested_column_list_spec.Value#3 AS Value [STRING]
+| +-tvf_nested_column_list_spec.Key#4 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_nested_column_list_spec.[Value#3, Key#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_nested_column_list_spec.[Value#3, Key#4]
+        +-tvf=tvf_nested_column_list_spec
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING, Key INT64>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Value", "Key"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE t_outer, COLUMN_LIST_SPEC cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_nested_column_list_spec(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING, Key INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-tvf_with_column_list_spec.Value#3 AS Value [STRING]
+| +-tvf_with_column_list_spec.Key#4 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_with_column_list_spec.[Value#3, Key#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_with_column_list_spec.[Value#3, Key#4]
+        +-tvf=tvf_with_column_list_spec
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING, Key INT64>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-RelationArgumentScan(column_list=t_outer.[Key#1, Value#2], node_source="table_clause", name="t_outer")
+        | | +-argument_column_list=t_outer.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Value", "Key"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE t, COLUMN_LIST_SPEC cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_with_column_list_spec(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING, Key INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Value#2 AS Value [STRING]
+| +-t.Key#1 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=t.[Value#2, Key#1]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=t.[Key#1, Value#2], name="t")
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-tvf_nested_column_list_spec.Value#3 AS Value [STRING]
+| +-tvf_nested_column_list_spec.Key#4 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_nested_column_list_spec.[Value#3, Key#4]
+    +-input_scan=
+      +-WithScan
+        +-column_list=tvf_nested_column_list_spec.[Value#3, Key#4]
+        +-with_entry_list=
+        | +-WithEntry
+        |   +-with_query_name="t_outer"
+        |   +-with_subquery=
+        |     +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        +-query=
+          +-ProjectScan
+            +-column_list=tvf_nested_column_list_spec.[Value#3, Key#4]
+            +-input_scan=
+              +-WithScan
+                +-column_list=tvf_nested_column_list_spec.[Value#3, Key#4]
+                +-with_entry_list=
+                | +-WithEntry
+                |   +-with_query_name="t"
+                |   +-with_subquery=
+                |     +-WithRefScan(column_list=t_outer.[Key#5, Value#6], with_query_name="t_outer")
+                +-query=
+                  +-ProjectScan
+                    +-column_list=tvf_nested_column_list_spec.[Value#3, Key#4]
+                    +-input_scan=
+                      +-WithRefScan(column_list=tvf_nested_column_list_spec.[Key#4, Value#3], with_query_name="t")

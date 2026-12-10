@@ -1,0 +1,284 @@
+################################################################################
+#
+# COLUMN_LIST_SPEC is an analysis-only type (Type::IsAnalysisOnlyType): its
+# values are consumed by the analyzer and never computed at execution time. Such
+# a type can only be used in the type of a function parameter. Every other place
+# a type name can appear in SQL is rejected.
+#
+# In addition, COLUMN_LIST_SPEC specifically cannot be nested in another type
+# for now, which also rules it out as a component of a parameter
+# type.
+#
+################################################################################
+[default language_features=MAXIMUM,+COLUMN_LIST_SPEC]
+[mode=expression]
+CAST(NULL AS COLUMN_LIST_SPEC)
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:14]
+CAST(NULL AS COLUMN_LIST_SPEC)
+             ^
+==
+
+# Without the feature the type name does not exist.
+[language_features=MAXIMUM,-COLUMN_LIST_SPEC]
+[mode=expression]
+CAST(NULL AS COLUMN_LIST_SPEC)
+--
+ERROR: Type not found: COLUMN_LIST_SPEC [at 1:14]
+CAST(NULL AS COLUMN_LIST_SPEC)
+             ^
+==
+
+# A component type of any other type, at any depth. The error points at the
+# component.
+[mode=expression]
+CAST(NULL AS {{ARRAY<COLUMN_LIST_SPEC>|STRUCT<a INT64, b COLUMN_LIST_SPEC>|STRUCT<a ARRAY<COLUMN_LIST_SPEC>>|MAP<STRING, COLUMN_LIST_SPEC>|MAP<COLUMN_LIST_SPEC, STRING>|RANGE<COLUMN_LIST_SPEC>}})
+--
+ALTERNATION GROUP: ARRAY<COLUMN_LIST_SPEC>
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:20]
+CAST(NULL AS ARRAY<COLUMN_LIST_SPEC>)
+                   ^
+--
+ALTERNATION GROUP: STRUCT<a INT64, b COLUMN_LIST_SPEC>
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:32]
+CAST(NULL AS STRUCT<a INT64, b COLUMN_LIST_SPEC>)
+                               ^
+--
+ALTERNATION GROUP: STRUCT<a ARRAY<COLUMN_LIST_SPEC>>
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:29]
+CAST(NULL AS STRUCT<a ARRAY<COLUMN_LIST_SPEC>>)
+                            ^
+--
+ALTERNATION GROUP: MAP<STRING, COLUMN_LIST_SPEC>
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:26]
+CAST(NULL AS MAP<STRING, COLUMN_LIST_SPEC>)
+                         ^
+--
+ALTERNATION GROUP: MAP<COLUMN_LIST_SPEC, STRING>
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:18]
+CAST(NULL AS MAP<COLUMN_LIST_SPEC, STRING>)
+                 ^
+--
+ALTERNATION GROUP: RANGE<COLUMN_LIST_SPEC>
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:20]
+CAST(NULL AS RANGE<COLUMN_LIST_SPEC>)
+                   ^
+==
+
+# Column schemas.
+CREATE TABLE t (c {{COLUMN_LIST_SPEC|ARRAY<COLUMN_LIST_SPEC>|STRUCT<a COLUMN_LIST_SPEC>|MAP<STRING, COLUMN_LIST_SPEC>}})
+--
+ALTERNATION GROUP: COLUMN_LIST_SPEC
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:19]
+CREATE TABLE t (c COLUMN_LIST_SPEC)
+                  ^
+--
+ALTERNATION GROUP: ARRAY<COLUMN_LIST_SPEC>
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:25]
+CREATE TABLE t (c ARRAY<COLUMN_LIST_SPEC>)
+                        ^
+--
+ALTERNATION GROUP: STRUCT<a COLUMN_LIST_SPEC>
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:28]
+CREATE TABLE t (c STRUCT<a COLUMN_LIST_SPEC>)
+                           ^
+--
+ALTERNATION GROUP: MAP<STRING, COLUMN_LIST_SPEC>
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:31]
+CREATE TABLE t (c MAP<STRING, COLUMN_LIST_SPEC>)
+                              ^
+==
+
+CREATE EXTERNAL TABLE t (c COLUMN_LIST_SPEC) OPTIONS (format = 'csv')
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:28]
+CREATE EXTERNAL TABLE t (c COLUMN_LIST_SPEC) OPTIONS (format = 'csv')
+                           ^
+==
+
+ALTER TABLE KeyValue ADD COLUMN c COLUMN_LIST_SPEC
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:35]
+ALTER TABLE KeyValue ADD COLUMN c COLUMN_LIST_SPEC
+                                  ^
+==
+
+# Function parameters: allowed as the direct type of a table-valued function
+# parameter; rejected as a component type and inside a TABLE<...> schema.
+CREATE TEMP TABLE FUNCTION f(t ANY TABLE, c COLUMN_LIST_SPEC) AS (SELECT 1 AS x)
+--
+CreateTableFunctionStmt(name_path=f, create_scope=CREATE_TEMP, argument_name_list=[t, c], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} c) -> ANY TABLE, language="SQL", code="SELECT 1 AS x")
+==
+
+CREATE TEMP TABLE FUNCTION f(
+  t ANY TABLE,
+  c {{ARRAY<COLUMN_LIST_SPEC>|STRUCT<a COLUMN_LIST_SPEC>|MAP<STRING, COLUMN_LIST_SPEC>|MAP<COLUMN_LIST_SPEC, STRING>|RANGE<COLUMN_LIST_SPEC>|TABLE<a COLUMN_LIST_SPEC>}})
+AS (SELECT 1 AS x)
+--
+ALTERNATION GROUP: ARRAY<COLUMN_LIST_SPEC>
+--
+ERROR: COLUMN_LIST_SPEC cannot be nested in another type [at 3:5]
+  c ARRAY<COLUMN_LIST_SPEC>)
+    ^
+--
+ALTERNATION GROUP: STRUCT<a COLUMN_LIST_SPEC>
+--
+ERROR: COLUMN_LIST_SPEC cannot be nested in another type [at 3:5]
+  c STRUCT<a COLUMN_LIST_SPEC>)
+    ^
+--
+ALTERNATION GROUP: MAP<STRING, COLUMN_LIST_SPEC>
+--
+ERROR: COLUMN_LIST_SPEC cannot be nested in another type [at 3:5]
+  c MAP<STRING, COLUMN_LIST_SPEC>)
+    ^
+--
+ALTERNATION GROUP: MAP<COLUMN_LIST_SPEC, STRING>
+--
+ERROR: MAP key type COLUMN_LIST_SPEC is not groupable [at 3:5]
+  c MAP<COLUMN_LIST_SPEC, STRING>)
+    ^
+--
+ALTERNATION GROUP: RANGE<COLUMN_LIST_SPEC>
+--
+ERROR: Unsupported type: RANGE<COLUMN_LIST_SPEC> is not supported [at 3:11]
+  c RANGE<COLUMN_LIST_SPEC>)
+          ^
+--
+ALTERNATION GROUP: TABLE<a COLUMN_LIST_SPEC>
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 3:13]
+  c TABLE<a COLUMN_LIST_SPEC>)
+            ^
+==
+
+CREATE TEMP TABLE FUNCTION f() RETURNS TABLE<a COLUMN_LIST_SPEC> AS (SELECT 1 AS a)
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:48]
+CREATE TEMP TABLE FUNCTION f() RETURNS TABLE<a COLUMN_LIST_SPEC> AS (SELECT 1...
+                                               ^
+==
+
+CREATE TEMP FUNCTION f(c {{ARRAY<COLUMN_LIST_SPEC>|STRUCT<a COLUMN_LIST_SPEC>|MAP<STRING, COLUMN_LIST_SPEC>|MAP<COLUMN_LIST_SPEC, STRING>|RANGE<COLUMN_LIST_SPEC>}})
+RETURNS INT64 AS (1)
+--
+ALTERNATION GROUP: ARRAY<COLUMN_LIST_SPEC>
+--
+ERROR: COLUMN_LIST_SPEC cannot be nested in another type [at 1:26]
+CREATE TEMP FUNCTION f(c ARRAY<COLUMN_LIST_SPEC>)
+                         ^
+--
+ALTERNATION GROUP: STRUCT<a COLUMN_LIST_SPEC>
+--
+ERROR: COLUMN_LIST_SPEC cannot be nested in another type [at 1:26]
+CREATE TEMP FUNCTION f(c STRUCT<a COLUMN_LIST_SPEC>)
+                         ^
+--
+ALTERNATION GROUP: MAP<STRING, COLUMN_LIST_SPEC>
+--
+ERROR: COLUMN_LIST_SPEC cannot be nested in another type [at 1:26]
+CREATE TEMP FUNCTION f(c MAP<STRING, COLUMN_LIST_SPEC>)
+                         ^
+--
+ALTERNATION GROUP: MAP<COLUMN_LIST_SPEC, STRING>
+--
+ERROR: MAP key type COLUMN_LIST_SPEC is not groupable [at 1:26]
+CREATE TEMP FUNCTION f(c MAP<COLUMN_LIST_SPEC, STRING>)
+                         ^
+--
+ALTERNATION GROUP: RANGE<COLUMN_LIST_SPEC>
+--
+ERROR: Unsupported type: RANGE<COLUMN_LIST_SPEC> is not supported [at 1:32]
+CREATE TEMP FUNCTION f(c RANGE<COLUMN_LIST_SPEC>)
+                               ^
+==
+
+CREATE TEMP FUNCTION f() RETURNS COLUMN_LIST_SPEC AS (NULL)
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:34]
+CREATE TEMP FUNCTION f() RETURNS COLUMN_LIST_SPEC AS (NULL)
+                                 ^
+==
+
+# The parameter and return types of a function-typed parameter are not direct
+# parameter types.
+[language_features=MAXIMUM,+COLUMN_LIST_SPEC,+UDF_LAMBDA_ARGUMENTS]
+CREATE TEMP FUNCTION f(fn {{FUNCTION<COLUMN_LIST_SPEC -> INT64>|FUNCTION<INT64 -> COLUMN_LIST_SPEC>}})
+RETURNS INT64 AS (1)
+--
+ALTERNATION GROUP: FUNCTION<COLUMN_LIST_SPEC -> INT64>
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:36]
+CREATE TEMP FUNCTION f(fn FUNCTION<COLUMN_LIST_SPEC -> INT64>)
+                                   ^
+--
+ALTERNATION GROUP: FUNCTION<INT64 -> COLUMN_LIST_SPEC>
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:45]
+CREATE TEMP FUNCTION f(fn FUNCTION<INT64 -> COLUMN_LIST_SPEC>)
+                                            ^
+==
+
+# DROP FUNCTION signatures may name any type a parameter can be declared with.
+DROP FUNCTION f({{COLUMN_LIST_SPEC|ANY TABLE, COLUMN_LIST_SPEC|ARRAY<COLUMN_LIST_SPEC>}})
+--
+ALTERNATION GROUP: COLUMN_LIST_SPEC
+--
+DropFunctionStmt
++-is_if_exists=FALSE
++-name_path=f
++-arguments=
+| +-ArgumentList
+|   +-arg_list=
+|     +-ArgumentDef(type=COLUMN_LIST_SPEC)
++-signature=
+  +-FunctionSignatureHolder(signature=(COLUMN_LIST_SPEC) -> <void>)
+--
+ALTERNATION GROUP: ANY TABLE, COLUMN_LIST_SPEC
+--
+DropFunctionStmt
++-is_if_exists=FALSE
++-name_path=f
++-arguments=
+| +-ArgumentList
++-signature=
+  +-FunctionSignatureHolder(signature=(ANY TABLE, COLUMN_LIST_SPEC) -> <void>)
+--
+ALTERNATION GROUP: ARRAY<COLUMN_LIST_SPEC>
+--
+ERROR: COLUMN_LIST_SPEC cannot be nested in another type [at 1:17]
+DROP FUNCTION f(ARRAY<COLUMN_LIST_SPEC>)
+                ^
+==
+
+SELECT AS COLUMN_LIST_SPEC 1
+--
+ERROR: SELECT AS TypeName can only be used for STRUCT or PROTO types, but COLUMN_LIST_SPEC has type COLUMN_LIST_SPEC [at 1:11]
+SELECT AS COLUMN_LIST_SPEC 1
+          ^
+==
+
+[mode=type]
+COLUMN_LIST_SPEC
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:1]
+COLUMN_LIST_SPEC
+^
+==
+
+[mode=type]
+ARRAY<COLUMN_LIST_SPEC>
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 1:7]
+ARRAY<COLUMN_LIST_SPEC>
+      ^

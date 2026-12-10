@@ -181,7 +181,7 @@ literals and parameters can also be coerced. See
       <td><code>STRING</code></td>
       <td>
 
-<span><code>BOOL</code></span><br /><span><code>INT32</code></span><br /><span><code>INT64</code></span><br /><span><code>UINT32</code></span><br /><span><code>UINT64</code></span><br /><span><code>NUMERIC</code></span><br /><span><code>BIGNUMERIC</code></span><br /><span><code>FLOAT</code></span><br /><span><code>DOUBLE</code></span><br /><span><code>STRING</code></span><br /><span><code>BYTES</code></span><br /><span><code>DATE</code></span><br /><span><code>DATETIME</code></span><br /><span><code>TIME</code></span><br /><span><code>TIMESTAMP</code></span><br /><span><code>ENUM</code></span><br /><span><code>PROTO</code></span><br /><span><code>RANGE</code></span><br />
+<span><code>BOOL</code></span><br /><span><code>INT32</code></span><br /><span><code>INT64</code></span><br /><span><code>UINT32</code></span><br /><span><code>UINT64</code></span><br /><span><code>NUMERIC</code></span><br /><span><code>BIGNUMERIC</code></span><br /><span><code>FLOAT</code></span><br /><span><code>DOUBLE</code></span><br /><span><code>STRING</code></span><br /><span><code>BYTES</code></span><br /><span><code>DATE</code></span><br /><span><code>DATETIME</code></span><br /><span><code>TIME</code></span><br /><span><code>TIMESTAMP</code></span><br /><span><code>ENUM</code></span><br /><span><code>PROTO</code></span><br /><span><code>RANGE</code></span><br /><span><code>UUID</code></span><br />
 
         
 
@@ -195,7 +195,7 @@ literals and parameters can also be coerced. See
       <td><code>BYTES</code></td>
       <td>
 
-<span><code>STRING</code></span><br /><span><code>BYTES</code></span><br /><span><code>PROTO</code></span><br />
+<span><code>STRING</code></span><br /><span><code>BYTES</code></span><br /><span><code>PROTO</code></span><br /><span><code>UUID</code></span><br />
 
         
 
@@ -303,6 +303,10 @@ literals and parameters can also be coerced. See
     <tr>
       <td><code>UUID</code></td>
       <td>
+
+<span><code>STRING</code></span><br /><span><code>BYTES</code></span><br /><span><code>UUID</code></span><br />
+
+        
 
 <span><code>JSON</code></span><br />
 </td>
@@ -445,13 +449,16 @@ GoogleSQL supports the following literal coercions:
     <td><code>STRING</code> literal</td>
     <td>
 
-<span><code>DATE</code></span><br /><span><code>DATETIME</code></span><br /><span><code>TIME</code></span><br /><span><code>TIMESTAMP</code></span><br /><span><code>ENUM</code></span><br /><span><code>PROTO</code></span><br />
+<span><code>DATE</code></span><br /><span><code>DATETIME</code></span><br /><span><code>TIME</code></span><br /><span><code>TIMESTAMP</code></span><br /><span><code>ENUM</code></span><br /><span><code>PROTO</code></span><br /><span><code>UUID</code></span><br />
 </td>
     <td>
       
-      String literals will implicitly coerce to <code>PROTO</code> or
-      <code>ENUM</code> type when necessary, or can be explicitly cast to a specific
-      <code>PROTO</code> or <code>ENUM</code> type name.
+      String literals implicitly coerce to <code>PROTO</code> or
+      <code>ENUM</code> type when necessary, or you can explicitly cast them
+      to a specific <code>PROTO</code> or <code>ENUM</code> type name.
+      
+      String literals implicitly coerce to <code>UUID</code> when necessary,
+      or you can explicitly cast them to <code>UUID</code>.
       
     </td>
   </tr>
@@ -529,7 +536,7 @@ GoogleSQL supports the following query parameter coercions:
       <td><code>STRING parameter</code></td>
       <td>
 
-<span><code>DATE</code></span><br /><span><code>DATETIME</code></span><br /><span><code>TIME</code></span><br /><span><code>TIMESTAMP</code></span><br /><span><code>ENUM</code></span><br /><span><code>PROTO</code></span><br />
+<span><code>DATE</code></span><br /><span><code>DATETIME</code></span><br /><span><code>TIME</code></span><br /><span><code>TIMESTAMP</code></span><br /><span><code>ENUM</code></span><br /><span><code>PROTO</code></span><br /><span><code>UUID</code></span><br />
 </td>
     </tr>
 
@@ -771,8 +778,12 @@ or more supertypes, including itself, which defines its set of supertypes.
       <td><code>GRAPH_ELEMENT</code></td>
       <td>
         <code>GRAPH_ELEMENT</code>. Graph element <code>a</code> is a supertype
-        of graph element <code>b</code>if the following are true:
+        of graph element <code>b</code> if the following are true:
         <ul>
+          <li>
+            Graph elements <code>a</code> and <code>b</code> belong to the same
+            property graph.
+          </li>
           <li>
             Graph element <code>a</code> and <code>b</code> are the same
             element kind.
@@ -783,6 +794,7 @@ or more supertypes, including itself, which defines its set of supertypes.
             property type list. This means that properties with the same name
             must also have the same type.
           </li>
+
         </ul>
       </td>
     </tr>
@@ -790,6 +802,14 @@ or more supertypes, including itself, which defines its set of supertypes.
     <tr>
       <td><code>RANGE</code></td>
       <td><code>RANGE</code> with the same subtype.</td>
+    </tr>
+
+    <tr>
+      <td><code>UUID</code></td>
+      <td>
+
+<span><code>UUID</code></span><br />
+</td>
     </tr>
 
   </tbody>

@@ -49,6 +49,7 @@
 #include "googlesql/public/property_graph.h"
 #include "googlesql/public/simple_catalog.h"
 #include "googlesql/public/simple_catalog_util.h"
+#include "googlesql/public/simple_property_graph.h"
 #include "googlesql/public/simple_table.pb.h"
 #include "googlesql/public/sql_formatter.h"
 #include "googlesql/public/table_from_proto.h"
@@ -60,6 +61,7 @@
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "googlesql/resolved_ast/sql_builder.h"
+#include "absl/base/thread_annotations.h"
 #include "absl/cleanup/cleanup.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
@@ -71,6 +73,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/synchronization/mutex.h"
 #include "absl/types/optional.h"
 #include "googlesql/base/map_util.h"
 #include "googlesql/base/ret_check.h"
@@ -330,27 +333,9 @@ class InternalPreparedQueryState : public GenericState {
   CreateAndPrepareQuery(
       absl::string_view sql, const AnalyzerOptionsProto& options_proto,
       const std::vector<const google::protobuf::DescriptorPool*>& pools,
-      SimpleCatalog* catalog,
+      std::shared_ptr<RegisteredCatalogState> catalog_state,
       absl::flat_hash_set<int64_t> owned_descriptor_pool_ids = {},
-      std::optional<int64_t> owned_catalog_id = std::nullopt) {
-    auto type_factory = std::make_unique<TypeFactory>();
-    auto options = std::make_unique<AnalyzerOptions>();
-
-    GOOGLESQL_RETURN_IF_ERROR(AnalyzerOptions::Deserialize(
-        options_proto, pools, type_factory.get(), options.get()));
-    EvaluatorOptions evaluator_options;
-    evaluator_options.type_factory = type_factory.get();
-    evaluator_options.default_time_zone = options->default_time_zone();
-    std::unique_ptr<const ConstantEvaluator> constant_evaluator =
-        MaybeSetConstantEvaluator(options_proto, options.get(),
-                                  evaluator_options);
-    auto query = std::make_unique<PreparedQuery>(sql, evaluator_options);
-    GOOGLESQL_RETURN_IF_ERROR(query->Prepare(*options, catalog));
-    return absl::WrapUnique(new InternalPreparedQueryState(
-        std::move(type_factory), std::move(options), std::move(query),
-        std::move(constant_evaluator), std::move(owned_descriptor_pool_ids),
-        owned_catalog_id));
-  }
+      std::optional<int64_t> owned_catalog_id = std::nullopt);
 
   const PreparedQuery* GetQuery() const { return query_.get(); }
 
@@ -366,12 +351,14 @@ class InternalPreparedQueryState : public GenericState {
   InternalPreparedQueryState(
       std::unique_ptr<const TypeFactory> factory,
       std::unique_ptr<const AnalyzerOptions> options,
+      std::shared_ptr<RegisteredCatalogState> catalog_state,
       std::unique_ptr<const PreparedQuery> query,
       std::unique_ptr<const ConstantEvaluator> constant_evaluator,
       absl::flat_hash_set<int64_t> owned_descriptor_pool_ids,
       std::optional<int64_t> owned_catalog_id)
       : factory_(std::move(factory)),
         options_(std::move(options)),
+        catalog_state_(std::move(catalog_state)),
         query_(std::move(query)),
         constant_evaluator_(std::move(constant_evaluator)),
         owned_descriptor_pool_ids_(std::move(owned_descriptor_pool_ids)),
@@ -379,6 +366,9 @@ class InternalPreparedQueryState : public GenericState {
 
   const std::unique_ptr<const TypeFactory> factory_;
   const std::unique_ptr<const AnalyzerOptions> options_;
+  // Declared before `query_` so the catalog and its resolved property graph
+  // artifacts outlive the prepared query.
+  const std::shared_ptr<RegisteredCatalogState> catalog_state_;
   const std::unique_ptr<const PreparedQuery> query_;
   const std::unique_ptr<const ConstantEvaluator> constant_evaluator_;
   // Descriptor pools that are owned by this PreparedQuery, and should
@@ -483,8 +473,9 @@ class RegisteredCatalogState : public GenericState {
       // mutable and will allow us to manipulate the tables' contents
       SimpleCatalogProto proto_copy = proto;
       proto_copy.clear_table();
+      proto_copy.clear_property_graph();
 
-      // Deserialize the Catalog proto with the tables
+      // Deserialize the Catalog proto without tables and property graphs
       GOOGLESQL_RETURN_IF_ERROR(SimpleCatalog::Deserialize(proto_copy, pools, &catalog));
 
       // Deserialize each individual Table proto, set its content if provided
@@ -504,6 +495,22 @@ class RegisteredCatalogState : public GenericState {
                  << "Duplicate table '" << name << "' in serialized catalog";
         }
       }
+
+      // Deserialize property graphs after tables are added to the catalog.
+      for (const SimplePropertyGraphProto& property_graph_proto :
+           proto.property_graph()) {
+        GOOGLESQL_ASSIGN_OR_RETURN(
+            std::unique_ptr<SimplePropertyGraph> property_graph,
+            SimplePropertyGraph::Deserialize(property_graph_proto,
+                                             type_deserializer, catalog.get()));
+        const std::string name = property_graph->Name();
+        if (!catalog->AddOwnedPropertyGraphIfNotPresent(
+                name, std::move(property_graph))) {
+          return ::googlesql_base::InvalidArgumentErrorBuilder()
+                 << "Duplicate property graph '" << name
+                 << "' in serialized catalog";
+        }
+      }
     }
 
     return absl::WrapUnique(new RegisteredCatalogState(
@@ -513,6 +520,20 @@ class RegisteredCatalogState : public GenericState {
   // Ideally, this would be const, however, the googlesql analyzer API
   // requires this be mutable (even though it does ever mutate anything).
   SimpleCatalog* GetCatalog() { return catalog_.get(); }
+
+  // Resolves property graph property definitions on `catalog_` at most once
+  // and retains the backing `AnalyzerOutput`s for the lifetime of this state.
+  absl::Status ResolvePropertyDefinitionsIfNeeded(
+      const AnalyzerOptions& options) {
+    absl::MutexLock lock(property_graph_mutex_);
+    if (property_definitions_resolved_) {
+      return absl::OkStatus();
+    }
+    GOOGLESQL_RETURN_IF_ERROR(ResolvePropertyDefinitionsForSimpleCatalog(
+        options, *catalog_, property_graph_artifacts_));
+    property_definitions_resolved_ = true;
+    return absl::OkStatus();
+  }
 
   const absl::flat_hash_set<int64_t>& owned_descriptor_pool_ids() const {
     return owned_descriptor_pool_ids_;
@@ -560,9 +581,48 @@ class RegisteredCatalogState : public GenericState {
     return table;
   }
 
+  absl::Mutex property_graph_mutex_;
+  bool property_definitions_resolved_ ABSL_GUARDED_BY(property_graph_mutex_) =
+      false;
+  // Declared before `catalog_` so property graphs are destroyed before the
+  // analyzer outputs their resolved property definitions reference.
+  std::vector<std::unique_ptr<const AnalyzerOutput>> property_graph_artifacts_
+      ABSL_GUARDED_BY(property_graph_mutex_);
   const std::unique_ptr<SimpleCatalog> catalog_;
   const absl::flat_hash_set<int64_t> owned_descriptor_pool_ids_;
 };
+
+absl::StatusOr<std::unique_ptr<InternalPreparedQueryState>>
+InternalPreparedQueryState::CreateAndPrepareQuery(
+    absl::string_view sql, const AnalyzerOptionsProto& options_proto,
+    const std::vector<const google::protobuf::DescriptorPool*>& pools,
+    std::shared_ptr<RegisteredCatalogState> catalog_state,
+    absl::flat_hash_set<int64_t> owned_descriptor_pool_ids,
+    std::optional<int64_t> owned_catalog_id) {
+  auto type_factory = std::make_unique<TypeFactory>();
+  auto options = std::make_unique<AnalyzerOptions>();
+
+  GOOGLESQL_RETURN_IF_ERROR(AnalyzerOptions::Deserialize(
+      options_proto, pools, type_factory.get(), options.get()));
+  SimpleCatalog* catalog = nullptr;
+  if (catalog_state != nullptr) {
+    GOOGLESQL_RETURN_IF_ERROR(
+        catalog_state->ResolvePropertyDefinitionsIfNeeded(*options));
+    catalog = catalog_state->GetCatalog();
+  }
+  EvaluatorOptions evaluator_options;
+  evaluator_options.type_factory = type_factory.get();
+  evaluator_options.default_time_zone = options->default_time_zone();
+  std::unique_ptr<const ConstantEvaluator> constant_evaluator =
+      MaybeSetConstantEvaluator(options_proto, options.get(),
+                                evaluator_options);
+  auto query = std::make_unique<PreparedQuery>(sql, evaluator_options);
+  GOOGLESQL_RETURN_IF_ERROR(query->Prepare(*options, catalog));
+  return absl::WrapUnique(new InternalPreparedQueryState(
+      std::move(type_factory), std::move(options), std::move(catalog_state),
+      std::move(query), std::move(constant_evaluator),
+      std::move(owned_descriptor_pool_ids), owned_catalog_id));
+}
 
 class RegisteredCatalogPool : public SharedStatePool<RegisteredCatalogState> {};
 
@@ -685,12 +745,10 @@ absl::Status GoogleSqlLocalServiceImpl::CreateAndPrepare(
     absl::flat_hash_set<int64_t> owned_descriptor_pool_ids,
     std::optional<int64_t> owned_catalog_id,
     std::shared_ptr<InternalPreparedQueryState>& internal_state) {
-  GOOGLESQL_ASSIGN_OR_RETURN(
-      internal_state,
-      InternalPreparedQueryState::CreateAndPrepareQuery(
-          sql, options, pools,
-          catalog_state != nullptr ? catalog_state->GetCatalog() : nullptr,
-          owned_descriptor_pool_ids, owned_catalog_id));
+  GOOGLESQL_ASSIGN_OR_RETURN(internal_state,
+                   InternalPreparedQueryState::CreateAndPrepareQuery(
+                       sql, options, pools, std::move(catalog_state),
+                       owned_descriptor_pool_ids, owned_catalog_id));
   return absl::OkStatus();
 }
 

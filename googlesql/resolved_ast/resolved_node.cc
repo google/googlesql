@@ -948,6 +948,17 @@ const ResolvedScan* ResolvedPipeIfScan::GetSelectedCaseScan() const {
   }
 }
 
+const ResolvedScan* ResolvedPipeIfScan::GetOrderPropagatingInputScanImpl(
+    bool mark_accessed) const {
+  const int selected = selected_case_untracked(mark_accessed);
+  if (selected == -1) {
+    return input_scan_untracked(mark_accessed);
+  }
+  return if_case_list_untracked(mark_accessed)[selected]
+      ->subpipeline_untracked(mark_accessed)
+      ->scan_untracked(mark_accessed);
+}
+
 std::vector<ResolvedColumn> ResolvedGraphPathScan::GetColumnsCreatedImpl(
     bool mark_accessed) const {
   std::vector<ResolvedColumn> columns =

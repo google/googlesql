@@ -1,0 +1,1235 @@
+[default language_features=NONE]
+INSERT OR UPDATE INTO KeyValue (Key, Value USING FUNCTION fn)
+VALUES (1, "one")
+--
+ERROR: USING clause in INSERT column list is not supported [at 1:44]
+INSERT OR UPDATE INTO KeyValue (Key, Value USING FUNCTION fn)
+                                           ^
+==
+
+# USING in nested INSERT is allowed by the parser, but should be rejected by the
+# resolver.
+UPDATE TestTable SET
+  (INSERT KitchenSink.repeated_int64_val (elem USING FUNCTION fn) VALUES (1))
+WHERE true
+--
+ERROR: USING clause in INSERT column list is not supported [at 2:48]
+  (INSERT KitchenSink.repeated_int64_val (elem USING FUNCTION fn) VALUES (1))
+                                               ^
+==
+
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO KeyValue (
+  Key,
+  Value USING FUNCTION CONCAT DEFAULT "init"
+)
+VALUES (1, "one"), (2, "two")
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
++-insert_mode=OR UPDATE
++-insert_column_list=KeyValue.[Key#1, Value#2]
++-row_list=
+| +-InsertRow
+| | +-value_list=
+| |   +-DMLValue
+| |   | +-value=
+| |   |   +-Literal(type=INT64, value=1)
+| |   +-DMLValue
+| |     +-value=
+| |       +-Literal(type=STRING, value="one")
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|     | +-value=
+|     |   +-Literal(type=INT64, value=2)
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=STRING, value="two")
++-column_access_list=WRITE,READ_WRITE
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+| +-InsertColumnUsingItem
+|   +-using_expr=
+|   | +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
+|   |   +-ColumnRef(type=STRING, column=KeyValue.Value#2)
+|   |   +-ColumnRef(type=STRING, column=$insert_row.Value#4)
+|   +-default_expr=
+|     +-Literal(type=STRING, value="init")
++-insert_row_column_list=$insert_row.[Key#3, Value#4]
+==
+
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a,
+  int_b USING FUNCTION GREATEST DEFAULT 0,
+  string_a USING FUNCTION CONCAT
+)
+VALUES (1, 10, "a"), (2, DEFAULT, "b")
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=MultipleColumns.[int_a#1, string_a#2, int_b#3], table=MultipleColumns, column_index_list=[0, 1, 2])
++-insert_mode=OR UPDATE
++-insert_column_list=MultipleColumns.[int_a#1, int_b#3, string_a#2]
++-row_list=
+| +-InsertRow
+| | +-value_list=
+| |   +-DMLValue
+| |   | +-value=
+| |   |   +-Literal(type=INT64, value=1)
+| |   +-DMLValue
+| |   | +-value=
+| |   |   +-Literal(type=INT64, value=10)
+| |   +-DMLValue
+| |     +-value=
+| |       +-Literal(type=STRING, value="a")
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|     | +-value=
+|     |   +-Literal(type=INT64, value=2)
+|     +-DMLValue
+|     | +-value=
+|     |   +-DMLDefault(type=INT64)
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=STRING, value="b")
++-column_access_list=WRITE,READ_WRITE,READ_WRITE
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+| +-InsertColumnUsingItem
+| | +-using_expr=
+| | | +-FunctionCall(GoogleSQL:greatest(repeated(2) INT64) -> INT64)
+| | |   +-ColumnRef(type=INT64, column=MultipleColumns.int_b#3)
+| | |   +-ColumnRef(type=INT64, column=$insert_row.int_b#8)
+| | +-default_expr=
+| |   +-Literal(type=INT64, value=0)
+| +-InsertColumnUsingItem
+|   +-using_expr=
+|     +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
+|       +-ColumnRef(type=STRING, column=MultipleColumns.string_a#2)
+|       +-ColumnRef(type=STRING, column=$insert_row.string_a#9)
++-insert_row_column_list=$insert_row.[int_a#7, int_b#8, string_a#9]
+==
+
+# Non-target-column input types in VALUES with USING (REPEAT takes
+# STRING and INT64 -> STRING).
+# TODO: Support input source type differing from column type.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO KeyValue (
+  Key,
+  Value USING FUNCTION REPEAT DEFAULT "init"
+)
+VALUES (1, 3), (2, 4)
+--
+ERROR: Value has type INT64 which cannot be inserted into column Value, which has type STRING [at 5:12]
+VALUES (1, 3), (2, 4)
+           ^
+==
+
+# Non-target-column input types in VALUES with common supertype coercion across
+# rows (INT32 and INT64 coerce to INT64).
+# TODO: Support input source type differing from column type.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO KeyValue (
+  Key,
+  Value USING FUNCTION REPEAT
+)
+VALUES (1, CAST(1 AS INT32)), (2, CAST(2 AS INT64))
+--
+ERROR: Value has type INT32 which cannot be inserted into column Value, which has type STRING [at 5:12]
+VALUES (1, CAST(1 AS INT32)), (2, CAST(2 AS INT64))
+           ^
+==
+
+# DEFAULT in VALUES when another row is not assignment-coercible to the target
+# column type.
+# TODO: Support input source type differing from column type.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO KeyValue (
+  Key,
+  Value USING FUNCTION REPEAT
+)
+VALUES (1, 1), (2, DEFAULT)
+--
+ERROR: Value has type INT64 which cannot be inserted into column Value, which has type STRING [at 5:12]
+VALUES (1, 1), (2, DEFAULT)
+           ^
+==
+
+# Query column with USING FUNCTION that IS assignment-coercible to target column
+# type (INT32 -> INT64 cast added by CreateWrapperScanWithCasts).
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a,
+  int_b USING FUNCTION GREATEST DEFAULT 1 + 2
+)
+SELECT Key, CAST(Key AS INT32) FROM KeyValue
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=MultipleColumns.[int_a#1, int_b#3], table=MultipleColumns, column_index_list=[0, 2])
++-insert_mode=OR UPDATE
++-insert_column_list=MultipleColumns.[int_a#1, int_b#3]
++-query=
+| +-ProjectScan
+|   +-column_list=[KeyValue.Key#7, $insert_cast.$col2#10]
+|   +-expr_list=
+|   | +-$col2#10 :=
+|   |   +-Cast(INT32 -> INT64)
+|   |     +-ColumnRef(type=INT32, column=$insert.$col2#9)
+|   +-input_scan=
+|     +-ProjectScan
+|       +-column_list=[KeyValue.Key#7, $insert.$col2#9]
+|       +-expr_list=
+|       | +-$col2#9 :=
+|       |   +-Cast(INT64 -> INT32)
+|       |     +-ColumnRef(type=INT64, column=KeyValue.Key#7)
+|       +-input_scan=
+|         +-TableScan(column_list=[KeyValue.Key#7], table=KeyValue, column_index_list=[0])
++-query_output_column_list=[KeyValue.Key#7, $insert_cast.$col2#10]
++-column_access_list=WRITE,READ_WRITE
++-insert_column_using_list=
+  +-InsertColumnUsingItem
+  +-InsertColumnUsingItem
+    +-using_expr=
+    | +-FunctionCall(GoogleSQL:greatest(repeated(2) INT64) -> INT64)
+    |   +-ColumnRef(type=INT64, column=MultipleColumns.int_b#3)
+    |   +-ColumnRef(type=INT64, column=$insert_cast.$col2#10)
+    +-default_expr=
+      +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        +-Literal(type=INT64, value=1)
+        +-Literal(type=INT64, value=2)
+==
+
+# Query parameter in DEFAULT expression in USING clause.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO KeyValue (
+  Key,
+  Value USING FUNCTION CONCAT DEFAULT @test_param_string
+)
+VALUES (1, "a")
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
++-insert_mode=OR UPDATE
++-insert_column_list=KeyValue.[Key#1, Value#2]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|     | +-value=
+|     |   +-Literal(type=INT64, value=1)
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=STRING, value="a")
++-column_access_list=WRITE,READ_WRITE
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+| +-InsertColumnUsingItem
+|   +-using_expr=
+|   | +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
+|   |   +-ColumnRef(type=STRING, column=KeyValue.Value#2)
+|   |   +-ColumnRef(type=STRING, column=$insert_row.Value#4)
+|   +-default_expr=
+|     +-Parameter(type=STRING, name="test_param_string")
++-insert_row_column_list=$insert_row.[Key#3, Value#4]
+==
+
+# Multipart catalog function in USING FUNCTION.
+# Java does not support recursive catalog.
+[no_java]
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a,
+  int_b USING FUNCTION recursive_catalog.fn_repeated_t1_ret_t1
+)
+VALUES (1, 2)
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=MultipleColumns.[int_a#1, int_b#3], table=MultipleColumns, column_index_list=[0, 2])
++-insert_mode=OR UPDATE
++-insert_column_list=MultipleColumns.[int_a#1, int_b#3]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|     | +-value=
+|     |   +-Literal(type=INT64, value=1)
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=INT64, value=2)
++-column_access_list=WRITE,READ_WRITE
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+| +-InsertColumnUsingItem
+|   +-using_expr=
+|     +-FunctionCall(sample_functions:fn_repeated_t1_ret_t1(repeated(2) INT64) -> INT64)
+|       +-ColumnRef(type=INT64, column=MultipleColumns.int_b#3)
+|       +-ColumnRef(type=INT64, column=$insert_row.int_b#8)
++-insert_row_column_list=$insert_row.[int_a#7, int_b#8]
+==
+
+# SAFE. function call and backtick-quoted function name in USING FUNCTION.
+[language_features=NONE,+INSERT_OR_UPDATE_USING,+SAFE_FUNCTION_CALL]
+[show_sqlbuilder_output]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a,
+  int_b USING FUNCTION `IFNULL` DEFAULT 0,
+  string_a USING FUNCTION SAFE.CONCAT DEFAULT "init"
+)
+VALUES (1, 2, "a")
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=MultipleColumns.[int_a#1, string_a#2, int_b#3], table=MultipleColumns, column_index_list=[0, 1, 2])
++-insert_mode=OR UPDATE
++-insert_column_list=MultipleColumns.[int_a#1, int_b#3, string_a#2]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|     | +-value=
+|     |   +-Literal(type=INT64, value=1)
+|     +-DMLValue
+|     | +-value=
+|     |   +-Literal(type=INT64, value=2)
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=STRING, value="a")
++-column_access_list=WRITE,READ_WRITE,READ_WRITE
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+| +-InsertColumnUsingItem
+| | +-using_expr=
+| | | +-FunctionCall(GoogleSQL:ifnull(INT64, INT64) -> INT64)
+| | |   +-ColumnRef(type=INT64, column=MultipleColumns.int_b#3)
+| | |   +-ColumnRef(type=INT64, column=$insert_row.int_b#8)
+| | +-default_expr=
+| |   +-Literal(type=INT64, value=0)
+| +-InsertColumnUsingItem
+|   +-using_expr=
+|   | +-FunctionCall({SAFE_ERROR_MODE} GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
+|   |   +-ColumnRef(type=STRING, column=MultipleColumns.string_a#2)
+|   |   +-ColumnRef(type=STRING, column=$insert_row.string_a#9)
+|   +-default_expr=
+|     +-Literal(type=STRING, value="init")
++-insert_row_column_list=$insert_row.[int_a#7, int_b#8, string_a#9]
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+INSERT OR UPDATE INTO MultipleColumns(int_a, int_b USING FUNCTION ifnull DEFAULT 0, string_a USING FUNCTION SAFE.concat DEFAULT "init")
+VALUES
+  (1, 2, "a");
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+INSERT OR UPDATE INTO MultipleColumns(int_a, int_b USING FUNCTION ifnull DEFAULT 0, string_a USING FUNCTION SAFE.concat DEFAULT "init")
+VALUES
+  (1, 2, "a");
+==
+
+# USING FUNCTION whose arguments implicitly widen and whose return value
+# assignment-coerces (narrows) back to the target column type.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+[show_sqlbuilder_output]
+INSERT OR UPDATE INTO SimpleTypes (
+  int32 USING FUNCTION DIV DEFAULT 100,
+  uint32 USING FUNCTION MOD DEFAULT 10
+)
+VALUES (2, 3)
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=SimpleTypes.[int32#1, uint32#3], table=SimpleTypes, column_index_list=[0, 2])
++-insert_mode=OR UPDATE
++-insert_column_list=SimpleTypes.[int32#1, uint32#3]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|     | +-value=
+|     |   +-Literal(type=INT32, value=2)
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=UINT32, value=3)
++-column_access_list=READ_WRITE,READ_WRITE
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+| | +-using_expr=
+| | | +-Cast(INT64 -> INT32)
+| | |   +-FunctionCall(GoogleSQL:div(INT64, INT64) -> INT64)
+| | |     +-Cast(INT32 -> INT64)
+| | |     | +-ColumnRef(type=INT32, column=SimpleTypes.int32#1)
+| | |     +-Cast(INT32 -> INT64)
+| | |       +-ColumnRef(type=INT32, column=$insert_row.int32#20)
+| | +-default_expr=
+| |   +-Literal(type=INT32, value=100)
+| +-InsertColumnUsingItem
+|   +-using_expr=
+|   | +-Cast(UINT64 -> UINT32)
+|   |   +-FunctionCall(GoogleSQL:mod(UINT64, UINT64) -> UINT64)
+|   |     +-Cast(UINT32 -> UINT64)
+|   |     | +-ColumnRef(type=UINT32, column=SimpleTypes.uint32#3)
+|   |     +-Cast(UINT32 -> UINT64)
+|   |       +-ColumnRef(type=UINT32, column=$insert_row.uint32#21)
+|   +-default_expr=
+|     +-Literal(type=UINT32, value=10)
++-insert_row_column_list=$insert_row.[int32#20, uint32#21]
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+INSERT OR UPDATE INTO SimpleTypes(int32 USING FUNCTION div DEFAULT CAST(100 AS INT32), uint32 USING FUNCTION mod DEFAULT CAST(10 AS UINT32))
+VALUES
+  (CAST(2 AS INT32), CAST(3 AS UINT32));
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+INSERT OR UPDATE INTO SimpleTypes(int32 USING FUNCTION div DEFAULT CAST(100 AS INT32), uint32 USING FUNCTION mod DEFAULT CAST(10 AS UINT32))
+VALUES
+  (CAST(2 AS INT32), CAST(3 AS UINT32));
+==
+
+# Collated columns with USING FUNCTION, inline DEFAULT, and VALUES DEFAULT.
+# TODO: Enable Java test once AnnotationMap is supported in Java.
+[no_java]
+[language_features=NONE,+INSERT_OR_UPDATE_USING,+ANNOTATION_FRAMEWORK,+COLLATION_SUPPORT]
+INSERT OR UPDATE INTO CollatedTable (
+  string_ci USING FUNCTION CONCAT DEFAULT "init",
+  string_binary
+)
+VALUES ("a", DEFAULT), (DEFAULT, "b")
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=CollatedTable.[string_ci#1, string_binary#2], table=CollatedTable, column_index_list=[0, 1])
++-insert_mode=OR UPDATE
++-insert_column_list=CollatedTable.[string_ci#1, string_binary#2]
++-row_list=
+| +-InsertRow
+| | +-value_list=
+| |   +-DMLValue
+| |   | +-value=
+| |   |   +-Cast(STRING -> STRING)
+| |   |     +-type_annotation_map={Collation:"und:ci"}
+| |   |     +-Literal(type=STRING, value="a")
+| |   |     +-type_modifiers=collation:und:ci
+| |   +-DMLValue
+| |     +-value=
+| |       +-DMLDefault(type=STRING)
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|     | +-value=
+|     |   +-DMLDefault(type=STRING)
+|     +-DMLValue
+|       +-value=
+|         +-Cast(STRING -> STRING)
+|           +-type_annotation_map={Collation:"binary"}
+|           +-Literal(type=STRING, value="b")
+|           +-type_modifiers=collation:binary
++-column_access_list=READ_WRITE,WRITE
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+| | +-using_expr=
+| | | +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
+| | |   +-type_annotation_map={Collation:"und:ci"}
+| | |   +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=CollatedTable.string_ci#1{Collation:"und:ci"})
+| | |   +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$insert_row.string_ci#5{Collation:"und:ci"})
+| | +-default_expr=
+| |   +-Cast(STRING -> STRING)
+| |     +-type_annotation_map={Collation:"und:ci"}
+| |     +-Literal(type=STRING, value="init")
+| |     +-type_modifiers=collation:und:ci
+| +-InsertColumnUsingItem
++-insert_row_column_list=$insert_row.[string_ci#5, string_binary#6]
+==
+
+# Versioned column and WITH TIMESTAMP alongside USING FUNCTION.
+[language_features=NONE,+INSERT_OR_UPDATE_USING,+ANNOTATION_FRAMEWORK,+VERSION_AWARE_DML]
+INSERT OR UPDATE INTO VersionedTable WITH TIMESTAMP AS ts (
+  key,
+  val USING FUNCTION CONCAT DEFAULT "init",
+  ts
+)
+VALUES (1, "a", TIMESTAMP "2025-01-01 00:00:00+00")
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=VersionedTable.[key#1, val#2], table=VersionedTable, column_index_list=[0, 1])
++-insert_mode=OR UPDATE
++-insert_column_list=[VersionedTable.key#1, VersionedTable.val#2{IsVersioned:1}, $timestamp.ts#3]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|     | +-value=
+|     |   +-Literal(type=INT64, value=1)
+|     +-DMLValue
+|     | +-value=
+|     |   +-Literal(type=STRING, value="a")
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=TIMESTAMP, value=2025-01-01 00:00:00+00, has_explicit_type=TRUE)
++-column_access_list=WRITE,READ_WRITE
++-timestamp_version_column=
+| +-ColumnHolder(column=$timestamp.ts#3)
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+| +-InsertColumnUsingItem
+| | +-using_expr=
+| | | +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
+| | |   +-ColumnRef(type=STRING, type_annotation_map={IsVersioned:1}, column=VersionedTable.val#2{IsVersioned:1})
+| | |   +-ColumnRef(type=STRING, type_annotation_map={IsVersioned:1}, column=$insert_row.val#5{IsVersioned:1})
+| | +-default_expr=
+| |   +-Literal(type=STRING, value="init")
+| +-InsertColumnUsingItem
++-insert_row_column_list=$insert_row.[key#4, val#5, ts#6]
+==
+
+# SQL UDF and templated SQL UDF in USING FUNCTION.
+# Templated SQL functions are not supported in Java serialization.
+[no_java]
+[language_features=NONE,+INSERT_OR_UPDATE_USING,+TEMPLATE_FUNCTIONS]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a USING FUNCTION FloorDiv DEFAULT 100,
+  string_a USING FUNCTION udf_templated_arg_concat_two_strings DEFAULT "init"
+)
+VALUES (2, "a")
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=MultipleColumns.[int_a#1, string_a#2], table=MultipleColumns, column_index_list=[0, 1])
++-insert_mode=OR UPDATE
++-insert_column_list=MultipleColumns.[int_a#1, string_a#2]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|     | +-value=
+|     |   +-Literal(type=INT64, value=2)
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=STRING, value="a")
++-column_access_list=READ_WRITE,READ_WRITE
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+| | +-using_expr=
+| | | +-FunctionCall(Lazy_resolution_function:FloorDiv(INT64 n, INT64 d) -> INT64)
+| | |   +-ColumnRef(type=INT64, column=MultipleColumns.int_a#1)
+| | |   +-ColumnRef(type=INT64, column=$insert_row.int_a#7)
+| | +-default_expr=
+| |   +-Literal(type=INT64, value=100)
+| +-InsertColumnUsingItem
+|   +-using_expr=
+|   | +-FunctionCall(Templated_SQL_Function:udf_templated_arg_concat_two_strings(STRING, STRING) -> STRING)
+|   |   +-ColumnRef(type=STRING, column=MultipleColumns.string_a#2)
+|   |   +-ColumnRef(type=STRING, column=$insert_row.string_a#8)
+|   +-default_expr=
+|     +-Literal(type=STRING, value="init")
++-insert_row_column_list=$insert_row.[int_a#7, string_a#8]
+
+With Templated SQL function call:
+  Templated_SQL_Function:udf_templated_arg_concat_two_strings(STRING, STRING) -> STRING
+containing resolved templated expression:
+FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
++-ArgumentRef(type=STRING, name="x")
++-ArgumentRef(type=STRING, name="y")
+==
+
+# USING FUNCTION with trailing optional.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO SimpleTypes (
+  int64,
+  double
+    USING FUNCTION
+      {{fn_required_t1_required_t1_optional_t1|fn_required_t1_required_t1_optional_string_with_default}}
+    DEFAULT 0.0
+)
+VALUES (1, 3.5)
+--
+ALTERNATION GROUP: fn_required_t1_required_t1_optional_t1
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=SimpleTypes.[int64#2, double#9], table=SimpleTypes, column_index_list=[1, 8])
++-insert_mode=OR UPDATE
++-insert_column_list=SimpleTypes.[int64#2, double#9]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|     | +-value=
+|     |   +-Literal(type=INT64, value=1)
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=DOUBLE, value=3.5)
++-column_access_list=WRITE,READ_WRITE
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+| +-InsertColumnUsingItem
+|   +-using_expr=
+|   | +-FunctionCall(sample_functions:fn_required_t1_required_t1_optional_t1(DOUBLE, DOUBLE, optional(0) DOUBLE) -> DOUBLE)
+|   |   +-ColumnRef(type=DOUBLE, column=SimpleTypes.double#9)
+|   |   +-ColumnRef(type=DOUBLE, column=$insert_row.double#21)
+|   +-default_expr=
+|     +-Literal(type=DOUBLE, value=0)
++-insert_row_column_list=$insert_row.[int64#20, double#21]
+--
+ALTERNATION GROUP: fn_required_t1_required_t1_optional_string_with_default
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=SimpleTypes.[int64#2, double#9], table=SimpleTypes, column_index_list=[1, 8])
++-insert_mode=OR UPDATE
++-insert_column_list=SimpleTypes.[int64#2, double#9]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|     | +-value=
+|     |   +-Literal(type=INT64, value=1)
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=DOUBLE, value=3.5)
++-column_access_list=WRITE,READ_WRITE
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+| +-InsertColumnUsingItem
+|   +-using_expr=
+|   | +-FunctionCall(sample_functions:fn_required_t1_required_t1_optional_string_with_default(DOUBLE, DOUBLE, optional(1) STRING) -> DOUBLE)
+|   |   +-ColumnRef(type=DOUBLE, column=SimpleTypes.double#9)
+|   |   +-ColumnRef(type=DOUBLE, column=$insert_row.double#21)
+|   |   +-Literal(type=STRING, value="default")
+|   +-default_expr=
+|     +-Literal(type=DOUBLE, value=0)
++-insert_row_column_list=$insert_row.[int64#20, double#21]
+==
+
+# INSERT OR UPDATE ... USING FUNCTION with ASSERT_ROWS_MODIFIED and THEN RETURN.
+[language_features=NONE,+INSERT_OR_UPDATE_USING,+DML_RETURNING]
+INSERT OR UPDATE INTO KeyValue (
+  Key,
+  Value USING FUNCTION CONCAT DEFAULT "init"
+)
+VALUES (1, "a")
+ASSERT_ROWS_MODIFIED 1
+THEN RETURN Key, Value
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
++-insert_mode=OR UPDATE
++-assert_rows_modified=
+| +-AssertRowsModified
+|   +-rows=
+|     +-Literal(type=INT64, value=1)
++-returning=
+| +-ReturningClause
+|   +-output_column_list=
+|     +-KeyValue.Key#1 AS Key [INT64]
+|     +-KeyValue.Value#2 AS Value [STRING]
++-insert_column_list=KeyValue.[Key#1, Value#2]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|     | +-value=
+|     |   +-Literal(type=INT64, value=1)
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=STRING, value="a")
++-column_access_list=READ_WRITE,READ_WRITE
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+| +-InsertColumnUsingItem
+|   +-using_expr=
+|   | +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
+|   |   +-ColumnRef(type=STRING, column=KeyValue.Value#2)
+|   |   +-ColumnRef(type=STRING, column=$insert_row.Value#4)
+|   +-default_expr=
+|     +-Literal(type=STRING, value="init")
++-insert_row_column_list=$insert_row.[Key#3, Value#4]
+==
+
+# INSERT OR UPDATE ... USING FUNCTION on a table with generated columns.
+# Java is disabled because generated columns are not supported.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+[no_java]
+INSERT OR UPDATE INTO TableWithGeneratedColumn (
+  {{A|C}} USING FUNCTION GREATEST DEFAULT 0
+)
+VALUES (3)
+--
+ALTERNATION GROUP: A
+--
+ERROR: Cannot INSERT value on non-writable column: A [at 2:3]
+  A USING FUNCTION GREATEST DEFAULT 0
+  ^
+--
+ALTERNATION GROUP: C
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=TableWithGeneratedColumn.[A#1, B#2, C#3], table=TableWithGeneratedColumn, column_index_list=[0, 1, 2])
++-insert_mode=OR UPDATE
++-insert_column_list=[TableWithGeneratedColumn.C#3]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=INT64, value=3)
++-column_access_list=READ,READ,READ_WRITE
++-topologically_sorted_generated_column_id_list=[2, 1, 4]
++-generated_column_expr_list=
+| +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+| | +-ColumnRef(type=INT64, column=TableWithGeneratedColumn.C#3)
+| | +-Literal(type=INT64, value=1)
+| +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+| | +-ColumnRef(type=INT64, column=TableWithGeneratedColumn.B#2)
+| | +-ColumnRef(type=INT64, column=TableWithGeneratedColumn.C#3)
+| +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+|   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+|   | +-ColumnRef(type=INT64, column=TableWithGeneratedColumn.A#1)
+|   | +-ColumnRef(type=INT64, column=TableWithGeneratedColumn.B#2)
+|   +-ColumnRef(type=INT64, column=TableWithGeneratedColumn.C#3)
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+|   +-using_expr=
+|   | +-FunctionCall(GoogleSQL:greatest(repeated(2) INT64) -> INT64)
+|   |   +-ColumnRef(type=INT64, column=TableWithGeneratedColumn.C#3)
+|   |   +-ColumnRef(type=INT64, column=$insert_row.C#5)
+|   +-default_expr=
+|     +-Literal(type=INT64, value=0)
++-insert_row_column_list=[$insert_row.C#5]
+==
+
+# Uncorrelated subqueries in DEFAULT expressions (including scalar, ARRAY, and
+# IN subqueries, aggregates/analytics inside the subquery, and subqueries whose
+# own FROM clause scans the target table).
+[language_features=NONE,+INSERT_OR_UPDATE_USING,+ANALYTIC_FUNCTIONS]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a USING FUNCTION GREATEST
+    DEFAULT (SELECT MAX(int_a) FROM MultipleColumns),
+  int_b USING FUNCTION GREATEST
+    DEFAULT IF(1 IN (SELECT ROW_NUMBER() OVER () FROM KeyValue), 10, 0)
+)
+VALUES (1, 2)
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=MultipleColumns.[int_a#1, int_b#3], table=MultipleColumns, column_index_list=[0, 2])
++-insert_mode=OR UPDATE
++-insert_column_list=MultipleColumns.[int_a#1, int_b#3]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|     | +-value=
+|     |   +-Literal(type=INT64, value=1)
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=INT64, value=2)
++-column_access_list=READ_WRITE,READ_WRITE
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+| | +-using_expr=
+| | | +-FunctionCall(GoogleSQL:greatest(repeated(2) INT64) -> INT64)
+| | |   +-ColumnRef(type=INT64, column=MultipleColumns.int_a#1)
+| | |   +-ColumnRef(type=INT64, column=$insert_row.int_a#7)
+| | +-default_expr=
+| |   +-SubqueryExpr
+| |     +-type=INT64
+| |     +-subquery_type=SCALAR
+| |     +-subquery=
+| |       +-ProjectScan
+| |         +-column_list=[$aggregate.$agg1#15]
+| |         +-input_scan=
+| |           +-AggregateScan
+| |             +-column_list=[$aggregate.$agg1#15]
+| |             +-input_scan=
+| |             | +-TableScan(column_list=[MultipleColumns.int_a#9], table=MultipleColumns, column_index_list=[0])
+| |             +-aggregate_list=
+| |               +-$agg1#15 :=
+| |                 +-AggregateFunctionCall(GoogleSQL:max(INT64) -> INT64)
+| |                   +-ColumnRef(type=INT64, column=MultipleColumns.int_a#9)
+| +-InsertColumnUsingItem
+|   +-using_expr=
+|   | +-FunctionCall(GoogleSQL:greatest(repeated(2) INT64) -> INT64)
+|   |   +-ColumnRef(type=INT64, column=MultipleColumns.int_b#3)
+|   |   +-ColumnRef(type=INT64, column=$insert_row.int_b#8)
+|   +-default_expr=
+|     +-FunctionCall(GoogleSQL:if(BOOL, INT64, INT64) -> INT64)
+|       +-SubqueryExpr
+|       | +-type=BOOL
+|       | +-subquery_type=IN
+|       | +-in_expr=
+|       | | +-Literal(type=INT64, value=1)
+|       | +-subquery=
+|       |   +-ProjectScan
+|       |     +-column_list=[$analytic.$analytic1#19]
+|       |     +-input_scan=
+|       |       +-AnalyticScan
+|       |         +-column_list=[$analytic.$analytic1#19]
+|       |         +-input_scan=
+|       |         | +-TableScan(table=KeyValue)
+|       |         +-function_group_list=
+|       |           +-AnalyticFunctionGroup
+|       |             +-analytic_function_list=
+|       |               +-$analytic1#19 := AnalyticFunctionCall(GoogleSQL:row_number() -> INT64)
+|       +-Literal(type=INT64, value=10)
+|       +-Literal(type=INT64, value=0)
++-insert_row_column_list=$insert_row.[int_a#7, int_b#8]
+==
+
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO ArrayTypes (
+  Int64Array USING FUNCTION ARRAY_CONCAT
+    DEFAULT ARRAY(SELECT Key FROM KeyValue)
+)
+VALUES ([1, 2])
+--
+InsertStmt
++-table_scan=
+| +-TableScan(column_list=[ArrayTypes.Int64Array#2], table=ArrayTypes, column_index_list=[1])
++-insert_mode=OR UPDATE
++-insert_column_list=[ArrayTypes.Int64Array#2]
++-row_list=
+| +-InsertRow
+|   +-value_list=
+|     +-DMLValue
+|       +-value=
+|         +-Literal(type=ARRAY<INT64>, value=[1, 2])
++-column_access_list=READ_WRITE
++-insert_column_using_list=
+| +-InsertColumnUsingItem
+|   +-using_expr=
+|   | +-FunctionCall(GoogleSQL:array_concat(ARRAY<INT64>, repeated(1) ARRAY<INT64>) -> ARRAY<INT64>)
+|   |   +-ColumnRef(type=ARRAY<INT64>, column=ArrayTypes.Int64Array#2)
+|   |   +-ColumnRef(type=ARRAY<INT64>, column=$insert_row.Int64Array#21)
+|   +-default_expr=
+|     +-SubqueryExpr
+|       +-type=ARRAY<INT64>
+|       +-subquery_type=ARRAY
+|       +-subquery=
+|         +-ProjectScan
+|           +-column_list=[KeyValue.Key#22]
+|           +-input_scan=
+|             +-TableScan(column_list=[KeyValue.Key#22], table=KeyValue, column_index_list=[0])
++-insert_row_column_list=[$insert_row.Int64Array#21]
+==
+
+# Error cases for INSERT ... USING FUNCTION:
+
+# 1. Invalid insert modes (INSERT, INSERT OR IGNORE, INSERT OR REPLACE) and
+# INSERT ... ON CONFLICT.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+{{INSERT|INSERT OR IGNORE|INSERT OR REPLACE}} INTO KeyValue (
+  Key,
+  Value USING FUNCTION CONCAT
+)
+VALUES (1, "a")
+--
+ERROR: USING clause in INSERT column list is only allowed with INSERT OR UPDATE [at 3:9]
+  Value USING FUNCTION CONCAT
+        ^
+==
+
+# 2. Nested INSERT with USING clause.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+UPDATE TestTable SET
+  (INSERT KitchenSink.repeated_int64_val (elem USING FUNCTION GREATEST)
+   VALUES (1))
+WHERE true
+--
+ERROR: Nested INSERT statements cannot have a USING clause [at 2:48]
+  (INSERT KitchenSink.repeated_int64_val (elem USING FUNCTION GREATEST)
+                                               ^
+==
+
+# 3. WITH TIMESTAMP column cannot have USING clause.
+[language_features=NONE,+ANNOTATION_FRAMEWORK,+VERSION_AWARE_DML{{|,+INSERT_OR_UPDATE_USING}}]
+INSERT OR UPDATE INTO VersionedTable WITH TIMESTAMP AS ts (
+  key,
+  val,
+  ts USING FUNCTION GREATEST
+)
+VALUES (1, "a", TIMESTAMP "2025-01-01 00:00:00+00")
+--
+ALTERNATION GROUP: <empty>
+--
+ERROR: USING clause in INSERT column list is not supported [at 4:6]
+  ts USING FUNCTION GREATEST
+     ^
+--
+ALTERNATION GROUP: ,+INSERT_OR_UPDATE_USING
+--
+ERROR: USING clause is not allowed on WITH TIMESTAMP column ts [at 4:6]
+  ts USING FUNCTION GREATEST
+     ^
+==
+
+# 4. Function not found.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO KeyValue (
+  Key,
+  Value USING FUNCTION nonexistent_fn
+)
+VALUES (1, "a")
+--
+ERROR: Function not found: nonexistent_fn [at 3:24]
+  Value USING FUNCTION nonexistent_fn
+                       ^
+==
+
+# 5. Non-scalar function (aggregate or analytic).
+[language_features=NONE,+INSERT_OR_UPDATE_USING,+ANALYTIC_FUNCTIONS]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a,
+  int_b USING FUNCTION {{SUM|RANK}}
+)
+VALUES (1, 2)
+--
+ALTERNATION GROUP: SUM
+--
+ERROR: USING FUNCTION must refer to a scalar function, but aggregate function SUM is not a scalar function [at 3:24]
+  int_b USING FUNCTION SUM
+                       ^
+--
+ALTERNATION GROUP: RANK
+--
+ERROR: USING FUNCTION must refer to a scalar function, but analytic function RANK is not a scalar function [at 3:24]
+  int_b USING FUNCTION RANK
+                       ^
+==
+
+# 6. Wrong arity (1-arg or 3-arg function).
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO KeyValue (
+  Key,
+  Value USING FUNCTION {{UPPER|LPAD}}
+)
+VALUES (1, "a")
+--
+ALTERNATION GROUP: UPPER
+--
+ERROR: No matching signature for function UPPER
+  Argument types: STRING, STRING
+  Signature: UPPER(STRING)
+    Signature accepts at most 1 argument, found 2 arguments
+  Signature: UPPER(BYTES)
+    Signature accepts at most 1 argument, found 2 arguments [at 3:24]
+  Value USING FUNCTION UPPER
+                       ^
+--
+ALTERNATION GROUP: LPAD
+--
+ERROR: No matching signature for function LPAD
+  Argument types: STRING, STRING
+  Signature: LPAD(STRING, INT64, [STRING])
+    Argument 2: Unable to coerce type STRING to expected type INT64
+  Signature: LPAD(BYTES, INT64, [BYTES])
+    Argument 1: Unable to coerce type STRING to expected type BYTES [at 3:24]
+  Value USING FUNCTION LPAD
+                       ^
+==
+
+# 7. Argument type mismatch with USING FUNCTION signature.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO KeyValue (
+  Key,
+  Value USING FUNCTION DIV
+)
+VALUES (1, "a")
+--
+ERROR: No matching signature for function DIV
+  Argument types: STRING, STRING
+  Signature: DIV(INT64, INT64)
+    Argument 1: Unable to coerce type STRING to expected type INT64
+  Signature: DIV(UINT64, UINT64)
+    Argument 1: Unable to coerce type STRING to expected type UINT64 [at 3:24]
+  Value USING FUNCTION DIV
+                       ^
+==
+
+# 8. Return type of USING FUNCTION cannot be coerced to target column type.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO KeyValue (
+  Key,
+  Value USING FUNCTION STARTS_WITH
+)
+VALUES (1, "a")
+--
+ERROR: Result of USING FUNCTION STARTS_WITH has type BOOL which cannot be assigned to column Value, which has type STRING [at 3:24]
+  Value USING FUNCTION STARTS_WITH
+                       ^
+==
+
+# 8a. Return type mismatch with USING FUNCTION signature and different input source type.
+# TODO: Support input source type differing from column type.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO KeyValue (
+  Key,
+  Value USING FUNCTION GREATEST
+)
+VALUES (1, 123)
+--
+ERROR: Value has type INT64 which cannot be inserted into column Value, which has type STRING [at 5:12]
+VALUES (1, 123)
+           ^
+==
+
+# 9. Function taking a lambda or aliased argument.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO ArrayTypes (
+  Int64Array
+    USING FUNCTION {{ARRAY_FILTER|nested_catalog.fn_for_argument_alias}}
+)
+VALUES ([1, 2])
+--
+ALTERNATION GROUP: ARRAY_FILTER
+--
+ERROR: No matching signature for function ARRAY_FILTER
+  Argument types: ARRAY<INT64>, ARRAY<INT64>
+  Signature: ARRAY_FILTER(ARRAY<T1>, FUNCTION<T1->BOOL>)
+    Argument 2: expected FUNCTION<T1->BOOL>, found ARRAY<INT64>
+  Signature: ARRAY_FILTER(ARRAY<T1>, FUNCTION<(T1, INT64)->BOOL>)
+    Argument 2: expected FUNCTION<(T1, INT64)->BOOL>, found ARRAY<INT64> [at 3:20]
+    USING FUNCTION ARRAY_FILTER
+                   ^
+--
+ALTERNATION GROUP: nested_catalog.fn_for_argument_alias
+--
+ERROR: Function SAMPLE_FUNCTIONS:NESTED_CATALOG.FN_FOR_ARGUMENT_ALIAS with lambda or aliased arguments is not supported in USING FUNCTION [at 3:20]
+    USING FUNCTION nested_catalog.fn_for_argument_alias
+                   ^
+==
+
+# 10. DEFAULT expression referencing a target table column.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a,
+  int_b USING FUNCTION GREATEST DEFAULT {{int_a|int_b|MultipleColumns.int_a}}
+)
+VALUES (1, 2)
+--
+ALTERNATION GROUP: int_a
+--
+ERROR: Unrecognized name: int_a [at 3:41]
+  int_b USING FUNCTION GREATEST DEFAULT int_a
+                                        ^
+--
+ALTERNATION GROUP: int_b
+--
+ERROR: Unrecognized name: int_b [at 3:41]
+  int_b USING FUNCTION GREATEST DEFAULT int_b
+                                        ^
+--
+ALTERNATION GROUP: MultipleColumns.int_a
+--
+ERROR: Unrecognized name: MultipleColumns [at 3:41]
+  int_b USING FUNCTION GREATEST DEFAULT MultipleColumns.int_a
+                                        ^
+==
+
+# Correlated references to target table columns inside a subquery in DEFAULT.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a,
+  int_b USING FUNCTION GREATEST
+    DEFAULT {{(SELECT int_a)|(SELECT Key + int_a FROM KeyValue LIMIT 1)}}
+)
+VALUES (1, 2)
+--
+ALTERNATION GROUP: (SELECT int_a)
+--
+ERROR: Unrecognized name: int_a [at 4:21]
+    DEFAULT (SELECT int_a)
+                    ^
+--
+ALTERNATION GROUP: (SELECT Key + int_a FROM KeyValue LIMIT 1)
+--
+ERROR: Unrecognized name: int_a [at 4:27]
+    DEFAULT (SELECT Key + int_a FROM KeyValue LIMIT 1)
+                          ^
+==
+
+# 11. DEFAULT expression containing top-level aggregate or analytic function.
+[language_features=NONE,+INSERT_OR_UPDATE_USING,+ANALYTIC_FUNCTIONS]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a,
+  int_b USING FUNCTION GREATEST DEFAULT {{SUM(1)|ROW_NUMBER() OVER ()}}
+)
+VALUES (1, 2)
+--
+ALTERNATION GROUP: SUM(1)
+--
+ERROR: Aggregate function SUM not allowed in DEFAULT expression in USING clause [at 3:41]
+  int_b USING FUNCTION GREATEST DEFAULT SUM(1)
+                                        ^
+--
+ALTERNATION GROUP: ROW_NUMBER() OVER ()
+--
+ERROR: Analytic function not allowed in DEFAULT expression in USING clause [at 3:41]
+  int_b USING FUNCTION GREATEST DEFAULT ROW_NUMBER() OVER ()
+                                        ^
+==
+
+# 12. DEFAULT expression type cannot be coerced to target column type.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a,
+  int_b USING FUNCTION GREATEST DEFAULT "not_an_int"
+)
+VALUES (1, 2)
+--
+ERROR: DEFAULT expression in USING clause has type STRING which cannot be coerced to column type INT64 [at 3:41]
+  int_b USING FUNCTION GREATEST DEFAULT "not_an_int"
+                                        ^
+==
+
+# 13. Lambda in USING clause is rejected when INSERT_OR_UPDATE_USING is enabled.
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a,
+  int_b USING (x, y) -> x + y
+)
+VALUES (1, 2)
+--
+ERROR: Lambda is not supported in USING clause of INSERT OR UPDATE [at 3:15]
+  int_b USING (x, y) -> x + y
+              ^
+==
+
+# 14. Internal operator functions and special built-in functions are rejected in
+# USING FUNCTION.
+[language_features=NONE,+INSERT_OR_UPDATE_USING,+MATCH_RECOGNIZE]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a,
+  int_b USING FUNCTION {{NEXT|PREV|MATCH_NUMBER|MATCH_ROW_NUMBER|CLASSIFIER}}
+)
+VALUES (1, 2)
+--
+ALTERNATION GROUP: NEXT
+--
+ERROR: function NEXT must be directly inside a MATCH_RECOGNIZE's DEFINE clause, without any enclosing subquery [at 3:24]
+  int_b USING FUNCTION NEXT
+                       ^
+--
+ALTERNATION GROUP: PREV
+--
+ERROR: function PREV must be directly inside a MATCH_RECOGNIZE's DEFINE clause, without any enclosing subquery [at 3:24]
+  int_b USING FUNCTION PREV
+                       ^
+--
+ALTERNATION GROUP: MATCH_NUMBER
+--
+ERROR: function MATCH_NUMBER can only be used inside a MATCH_RECOGNIZE's MEASURES clause [at 3:24]
+  int_b USING FUNCTION MATCH_NUMBER
+                       ^
+--
+ALTERNATION GROUP: MATCH_ROW_NUMBER
+--
+ERROR: function MATCH_ROW_NUMBER can only be used inside a MATCH_RECOGNIZE's MEASURES clause [at 3:24]
+  int_b USING FUNCTION MATCH_ROW_NUMBER
+                       ^
+--
+ALTERNATION GROUP: CLASSIFIER
+--
+ERROR: function CLASSIFIER can only be used inside a MATCH_RECOGNIZE's MEASURES clause [at 3:24]
+  int_b USING FUNCTION CLASSIFIER
+                       ^
+==
+
+[language_features=NONE,+INSERT_OR_UPDATE_USING]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a,
+  int_b USING FUNCTION {{OFFSET|ORDINAL|SAFE_OFFSET|SAFE_ORDINAL|KEY|SAFE_KEY}}
+)
+VALUES (1, 2)
+--
+ALTERNATION GROUP: OFFSET
+--
+ERROR: OFFSET is not a function. It can only be used for array element access using array[OFFSET(position)] [at 3:24]
+  int_b USING FUNCTION OFFSET
+                       ^
+--
+ALTERNATION GROUP: ORDINAL
+--
+ERROR: ORDINAL is not a function. It can only be used for array element access using array[ORDINAL(position)] [at 3:24]
+  int_b USING FUNCTION ORDINAL
+                       ^
+--
+ALTERNATION GROUP: SAFE_OFFSET
+--
+ERROR: SAFE_OFFSET is not a function. It can only be used for array element access using array[SAFE_OFFSET(position)] [at 3:24]
+  int_b USING FUNCTION SAFE_OFFSET
+                       ^
+--
+ALTERNATION GROUP: SAFE_ORDINAL
+--
+ERROR: SAFE_ORDINAL is not a function. It can only be used for array element access using array[SAFE_ORDINAL(position)] [at 3:24]
+  int_b USING FUNCTION SAFE_ORDINAL
+                       ^
+--
+ALTERNATION GROUP: KEY
+--
+ERROR: KEY is not a function. It can only be used for map element access using map[KEY(key)] [at 3:24]
+  int_b USING FUNCTION KEY
+                       ^
+--
+ALTERNATION GROUP: SAFE_KEY
+--
+ERROR: SAFE_KEY is not a function. It can only be used for map element access using map[SAFE_KEY(key)] [at 3:24]
+  int_b USING FUNCTION SAFE_KEY
+                       ^
+==
+
+[language_features=NONE,+INSERT_OR_UPDATE_USING,+UNNEST_AND_FLATTEN_ARRAYS,+PROTO_DEFAULT_IF_NULL,+FILTER_FIELDS]
+INSERT OR UPDATE INTO MultipleColumns (
+  int_a,
+  int_b
+    USING FUNCTION {{`$add`|`$case_no_value`|FLATTEN|PROTO_DEFAULT_IF_NULL|FILTER_FIELDS|NORMALIZE}}
+)
+VALUES (1, 2)
+--
+ALTERNATION GROUP: `$add`
+--
+ERROR: Operator + is not supported in USING FUNCTION [at 4:20]
+    USING FUNCTION `$add`
+                   ^
+--
+ALTERNATION GROUP: `$case_no_value`
+--
+ERROR: Operator CASE is not supported in USING FUNCTION [at 4:20]
+    USING FUNCTION `$case_no_value`
+                   ^
+--
+ALTERNATION GROUP: FLATTEN
+--
+ERROR: Function FLATTEN is not supported in USING FUNCTION [at 4:20]
+    USING FUNCTION FLATTEN
+                   ^
+--
+ALTERNATION GROUP: PROTO_DEFAULT_IF_NULL
+--
+ERROR: Function PROTO_DEFAULT_IF_NULL is not supported in USING FUNCTION [at 4:20]
+    USING FUNCTION PROTO_DEFAULT_IF_NULL
+                   ^
+--
+ALTERNATION GROUP: FILTER_FIELDS
+--
+ERROR: Function FILTER_FIELDS is not supported in USING FUNCTION [at 4:20]
+    USING FUNCTION FILTER_FIELDS
+                   ^
+--
+ALTERNATION GROUP: NORMALIZE
+--
+ERROR: Function NORMALIZE is not supported in USING FUNCTION [at 4:20]
+    USING FUNCTION NORMALIZE
+                   ^

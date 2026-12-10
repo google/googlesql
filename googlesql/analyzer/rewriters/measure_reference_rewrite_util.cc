@@ -350,6 +350,37 @@ class MeasureColumnRewriter : public ResolvedASTRewriteVisitor {
     return BuildClosureExprFromRow(node->type()->AsStruct(), node->expr());
   }
 
+  // Deduplicate source-measure `parameter_list` entries that remap onto the
+  // same `closure_struct` column.
+  //
+  // If `parameter_list` holds `[m1, m2]` where `m1` and `m2` are AGG'ed
+  // measures from the same source scan, deferred `DefaultVisit` of
+  // `parameter_list` will subsequently remap both (via
+  // `PostVisitResolvedColumn`) to that scan's single shared `closure_struct`
+  // column before shallow auto-pruning runs. Drop extras here so we never emit
+  // duplicate parameters. (Propagated measures and non-measure columns map
+  // 1-to-1 to distinct column IDs and cannot collide.)
+  absl::Status ExitCorrelationScope(
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
+      override {
+    if (parameter_list.size() <= 1) {
+      return absl::OkStatus();
+    }
+    absl::flat_hash_set<ResolvedColumn> seen_remapped_columns;
+    std::vector<std::unique_ptr<const ResolvedColumnRef>> deduped;
+    deduped.reserve(parameter_list.size());
+    for (std::unique_ptr<const ResolvedColumnRef>& param : parameter_list) {
+      GOOGLESQL_ASSIGN_OR_RETURN(ResolvedColumn col,
+                       PostVisitResolvedColumn(param->column()));
+      if (col != param->column() && !seen_remapped_columns.insert(col).second) {
+        continue;
+      }
+      deduped.push_back(std::move(param));
+    }
+    parameter_list = std::move(deduped);
+    return absl::OkStatus();
+  }
+
   absl::StatusOr<ResolvedColumn> PostVisitResolvedColumn(
       const ResolvedColumn& column) override {
     GOOGLESQL_ASSIGN_OR_RETURN(

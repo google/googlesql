@@ -84,6 +84,8 @@ struct ExpansionOutput {
   std::vector<absl::Status> warnings;
   std::unique_ptr<googlesql_base::UnsafeArena> arena;
   absl::btree_map<size_t, Expansion> location_map;
+  // True if any module macro was expanded.
+  bool has_module_macro_expanded = false;
 };
 
 // GoogleSQL's implementation of the macro expander.
@@ -151,13 +153,14 @@ class MacroExpander final : public TokenStream {
     ExpansionState(const ExpansionState&) = delete;
     ExpansionState& operator=(const ExpansionState&) = delete;
 
-    bool MarkAsVisited(absl::string_view macro_invocation_name) {
-      auto [it, inserted] = visited_macros_.insert(macro_invocation_name);
+    bool MarkAsVisited(const Catalog* catalog, absl::string_view macro_name) {
+      auto [it, inserted] =
+          visited_macros_.emplace(catalog, std::string(macro_name));
       return inserted;
     }
 
-    void UnmarkAsVisited(absl::string_view macro_invocation_name) {
-      visited_macros_.erase(macro_invocation_name);
+    void UnmarkAsVisited(const Catalog* catalog, absl::string_view macro_name) {
+      visited_macros_.erase({catalog, std::string(macro_name)});
     }
 
     void IncrementInvocationCount() { ++total_number_of_macro_invocations_; }
@@ -166,14 +169,40 @@ class MacroExpander final : public TokenStream {
       return total_number_of_macro_invocations_;
     }
 
+    void MarkHasModuleMacroExpanded() { has_module_macro_expanded_ = true; }
+
+    bool HasModuleMacroExpanded() const { return has_module_macro_expanded_; }
+
    private:
-    // Track visited macros in current expansion chain. If a new macro is pushed
-    // which has already been visited, then it indicates a cycle.
-    absl::flat_hash_set<absl::string_view> visited_macros_;
+    // Macros in the current expansion chain, keyed by expansion catalog and
+    // macro name so same-named macros across modules stay distinct without
+    // assuming pointer stability across `Catalog::GetMacro()` calls.
+    absl::flat_hash_set<std::pair<const Catalog*, std::string>> visited_macros_;
 
     // Track the total number of macro invocations. This also includes argument
     // expansions. This is a total number of count for `ExpandMacrosInternal`.
     int64_t total_number_of_macro_invocations_ = 0;
+
+    bool has_module_macro_expanded_ = false;
+  };
+
+  struct ResolvedMacro {
+    const Macro* macro = nullptr;
+    // The catalog used to resolve macro invocations inside `macro`'s body.
+    Catalog* catalog_for_expansion = nullptr;
+  };
+
+  enum class ModuleMacroLookupResult {
+    kFoundPublic,
+    kFoundPrivate,
+    kMacroNotFoundInModule,
+    kModuleNotFound,
+  };
+
+  struct ModuleMacroLookup {
+    ModuleMacroLookupResult result = ModuleMacroLookupResult::kModuleNotFound;
+    const Macro* macro = nullptr;
+    Catalog* expansion_catalog = nullptr;
   };
 
   MacroExpander(
@@ -313,11 +342,28 @@ class MacroExpander final : public TokenStream {
       const TokenWithLocation& token,
       std::vector<TokenWithLocation>& expanded_tokens);
 
+  // Combines `$module.macro` into a single `MACRO_INVOCATION` token on
+  // `splicing_buffer_.back()` when followed by `.identifier`.
+  // REQUIRES: `!splicing_buffer_.empty()`.
+  absl::Status TryCombineModuleMacroInvocation();
+
+  // Resolves `macro_name`, returning `std::nullopt` when lenient mode leaves
+  // an unresolved invocation (not targeting an imported module) as raw tokens.
+  absl::StatusOr<std::optional<ResolvedMacro>> ResolveMacroInfo(
+      absl::string_view macro_name,
+      const TokenWithLocation& unexpanded_macro_token, bool has_parens);
+
+  absl::Status ValidateStrictModuleMacroInvocation(
+      const TokenWithLocation& unexpanded_macro_token,
+      absl::string_view module_alias, absl::string_view module_member_name,
+      bool module_exists, bool local_macro_exists, bool has_parens) const;
+
   // Expands the user macro invocation.
   // REQUIRES: The macro definition must have already been loaded from the
   //           macro catalog.
   absl::Status ExpandUserMacroInvocation(
-      const Macro& macro, StackFrame& macro_invocation_stack_frame,
+      const Macro& macro, Catalog* macro_catalog_for_expansion,
+      StackFrame& macro_invocation_stack_frame,
       absl::Span<const TokenWithLocation> unexpanded_args,
       const std::vector<std::vector<TokenWithLocation>>& expanded_args,
       std::vector<TokenWithLocation>& expanded_tokens);
@@ -411,7 +457,7 @@ class MacroExpander final : public TokenStream {
   // Creates an INVALID_ARGUMENT status with the given message at the given
   // location, based on this expander's `error_message_options_`.
   absl::Status MakeSqlErrorAt(const ParseLocationPoint& location,
-                              absl::string_view message);
+                              absl::string_view message) const;
 
   // Creates an INVALID_ARGUMENT status with the given message at the unexpanded
   // argument token's location that expanded to the given `expanded_arg_token`,
@@ -425,6 +471,29 @@ class MacroExpander final : public TokenStream {
   // `Token::MACRO_INVOCATION` or `Token::MACRO_BUILTIN_INVOCATION`.
   absl::StatusOr<StackFrame*> MakeInvocationStackFrame(
       const TokenWithLocation& invocation_token);
+
+  // Missing objects return `nullptr` (or `false`); non-OK status indicates a
+  // catalog lookup error.
+  absl::StatusOr<bool> HasImportedModuleCatalog(
+      absl::string_view module_name) const;
+
+  // Recursively searches `catalog` (and `MultiCatalog::catalogs()` in order)
+  // for the first subcatalog matching `module_name` that implements
+  // `ModuleCatalogInterface`, skipping non-module subcatalogs of the same name.
+  static absl::StatusOr<internal::ModuleCatalogInterface*>
+  FindImportedModuleCatalog(Catalog* /*absl_nullable*/ catalog,
+                            const std::string& module_name);
+
+  absl::StatusOr<internal::ModuleCatalogInterface*> GetImportedModuleCatalog(
+      absl::string_view module_name) const {
+    return FindImportedModuleCatalog(catalog_, std::string(module_name));
+  }
+
+  absl::StatusOr<const Macro*> FindLocalMacro(
+      absl::string_view macro_name) const;
+
+  absl::StatusOr<ModuleMacroLookup> LookupModuleMacro(
+      absl::string_view module_alias, absl::string_view macro_name) const;
 
   TokenProviderBase* token_provider_;
 

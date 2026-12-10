@@ -67,7 +67,7 @@ absl::Status FormatSql(absl::string_view sql, std::string* formatted_sql) {
       if (return_status.ok()) {
         return_status = out_status;
       } else {
-        return_status = ::googlesql_base::StatusBuilder(return_status).SetAppend()
+        return_status = googlesql_base::StatusBuilder(return_status).SetAppend()
                         << "\n"
                         << FormatError(out_status);
       }

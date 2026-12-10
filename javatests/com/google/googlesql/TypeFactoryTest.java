@@ -21,6 +21,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.googlesql.TypeTestBase.getDescriptorPoolWithTypeProtoAndTypeKind;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 import com.google.common.testing.SerializableTester;
@@ -32,12 +33,15 @@ import com.google.protobuf.ProtocolMessageEnum;
 import com.google.googlesql.GoogleSQLOptions.ProductMode;
 import com.google.googlesql.GoogleSQLType.DeclarativeTypeProto;
 import com.google.googlesql.GoogleSQLType.EnumTypeProto;
+import com.google.googlesql.GoogleSQLType.GraphElementTypeProto;
 import com.google.googlesql.GoogleSQLType.ProtoTypeProto.Builder;
 import com.google.googlesql.GoogleSQLType.TypeKind;
 import com.google.googlesql.GoogleSQLType.TypeProto;
+import com.google.googlesql.GraphElementType.PropertyType;
 
 import java.util.ArrayList;
 import org.junit.Test;
+import org.junit.function.ThrowingRunnable;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
@@ -179,6 +183,108 @@ public class TypeFactoryTest {
     assertThat(struct.getField(1).getName()).isEqualTo("proto");
     assertThat(struct.getField(0).getType()).isEqualTo(enumType);
     assertThat(struct.getField(1).getType()).isEqualTo(protoType);
+  }
+
+  @Test
+  public void testColumnListSpecCannotBeNested() {
+    Type columnListSpec = TypeFactory.createSimpleType(TypeKind.TYPE_COLUMN_LIST_SPEC);
+    Type string = TypeFactory.createSimpleType(TypeKind.TYPE_STRING);
+    assertThat(columnListSpec.isColumnListSpec()).isTrue();
+    assertThat(string.isColumnListSpec()).isFalse();
+
+    assertNestedColumnListSpecRejected(() -> TypeFactory.createArrayType(columnListSpec));
+    ImmutableList<StructType.StructField> structFields =
+        ImmutableList.of(
+            new StructType.StructField("a", string),
+            new StructType.StructField("b", columnListSpec));
+    assertNestedColumnListSpecRejected(() -> TypeFactory.createStructType(structFields));
+    assertNestedColumnListSpecRejected(() -> TypeFactory.createMapType(columnListSpec, string));
+    assertNestedColumnListSpecRejected(() -> TypeFactory.createMapType(string, columnListSpec));
+    assertNestedColumnListSpecRejected(() -> TypeFactory.createMeasureType(columnListSpec));
+    ImmutableList<PropertyType> propertyTypes =
+        ImmutableList.of(new PropertyType("a", string), new PropertyType("b", columnListSpec));
+    assertNestedColumnListSpecRejected(() ->
+        TypeFactory.createGraphElementType(
+            ImmutableList.of("graph_name"),
+            GraphElementTypeProto.ElementKind.KIND_NODE,
+            /* isDynamic= */ false,
+            propertyTypes));
+    TypeFactory factory = TypeFactory.nonUniqueNames();
+    DeclarativeTypeDescriptor descriptor =
+        DeclarativeTypeDescriptor.builder()
+            .setTypeId(
+                new DeclarativeTypeDescriptor.TypeId(
+                    "NS", "COLUMN_LIST_SPEC_WRAPPER", /* versionId= */ ""))
+            .setDisplayName("column_list_spec_wrapper")
+            .setBackingType(columnListSpec)
+            .build();
+    assertNestedColumnListSpecRejected(() -> factory.createDeclarativeType(descriptor));
+  }
+
+  @Test
+  public void testColumnListSpecCannotBeNestedWhenDeserialized() {
+    TypeFactory factory = TypeFactory.nonUniqueNames();
+    TypeProto columnListSpecProto =
+        TypeProto.newBuilder().setTypeKind(TypeKind.TYPE_COLUMN_LIST_SPEC).build();
+    TypeProto stringProto = TypeProto.newBuilder().setTypeKind(TypeKind.TYPE_STRING).build();
+
+    TypeProto.Builder arrayProto = TypeProto.newBuilder().setTypeKind(TypeKind.TYPE_ARRAY);
+    arrayProto.getArrayTypeBuilder().setElementType(columnListSpecProto);
+    TypeProto array = arrayProto.build();
+    assertNestedColumnListSpecRejected(() -> factory.deserialize(array));
+
+    TypeProto.Builder structProto = TypeProto.newBuilder().setTypeKind(TypeKind.TYPE_STRUCT);
+    structProto
+        .getStructTypeBuilder()
+        .addFieldBuilder()
+        .setFieldName("a")
+        .setFieldType(columnListSpecProto);
+    TypeProto struct = structProto.build();
+    assertNestedColumnListSpecRejected(() -> factory.deserialize(struct));
+
+    TypeProto.Builder mapKeyProto = TypeProto.newBuilder().setTypeKind(TypeKind.TYPE_MAP);
+    mapKeyProto.getMapTypeBuilder().setKeyType(columnListSpecProto).setValueType(stringProto);
+    TypeProto mapKey = mapKeyProto.build();
+    assertNestedColumnListSpecRejected(() -> factory.deserialize(mapKey));
+
+    TypeProto.Builder mapValueProto = TypeProto.newBuilder().setTypeKind(TypeKind.TYPE_MAP);
+    mapValueProto.getMapTypeBuilder().setKeyType(stringProto).setValueType(columnListSpecProto);
+    TypeProto mapValue = mapValueProto.build();
+    assertNestedColumnListSpecRejected(() -> factory.deserialize(mapValue));
+
+    TypeProto.Builder measureProto = TypeProto.newBuilder().setTypeKind(TypeKind.TYPE_MEASURE);
+    measureProto.getMeasureTypeBuilder().setResultType(columnListSpecProto);
+    TypeProto measure = measureProto.build();
+    assertNestedColumnListSpecRejected(() -> factory.deserialize(measure));
+
+    TypeProto.Builder graphElementProto =
+        TypeProto.newBuilder().setTypeKind(TypeKind.TYPE_GRAPH_ELEMENT);
+    graphElementProto
+        .getGraphElementTypeBuilder()
+        .setKind(GraphElementTypeProto.ElementKind.KIND_NODE)
+        .addGraphReference("graph_name")
+        .addPropertyTypeBuilder()
+        .setName("a")
+        .setValueType(columnListSpecProto);
+    TypeProto graphElement = graphElementProto.build();
+    assertNestedColumnListSpecRejected(() -> factory.deserialize(graphElement));
+
+    TypeProto.Builder declarativeProto =
+        TypeProto.newBuilder().setTypeKind(TypeKind.TYPE_DECLARATIVE);
+    declarativeProto
+        .getDeclarativeTypeBuilder()
+        .setDisplayName("column_list_spec_wrapper")
+        .setBackingType(columnListSpecProto)
+        .getTypeIdBuilder()
+        .setNameSpace("NS")
+        .setLocalId("COLUMN_LIST_SPEC_WRAPPER");
+    TypeProto declarative = declarativeProto.build();
+    assertNestedColumnListSpecRejected(() -> factory.deserialize(declarative));
+  }
+
+  private static void assertNestedColumnListSpecRejected(ThrowingRunnable runnable) {
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, runnable);
+    assertThat(e).hasMessageThat().contains("COLUMN_LIST_SPEC cannot be nested in another type");
   }
 
   @Test

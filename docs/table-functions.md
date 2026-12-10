@@ -209,6 +209,11 @@ CREATE TEMP TABLE FUNCTION CustomerCreationTimeRange(
 
 To call a TVF, see [Table function calls][table-function-calls].
 
+Some TVFs that are built in or provided by your
+query engine are [passthrough TVFs][passthrough-tvfs]. A passthrough
+TVF preserves the columns and table aliases of its input table, so you can keep
+using them after the call. It can remove columns and add new columns.
+
 ## Templated function parameters
 
 A templated function parameter can match more than one argument type at
@@ -224,6 +229,8 @@ valid for that argument type.
 [tvf-syntax]: #tvf_structure
 
 [table-function-calls]: https://github.com/google/googlesql/blob/master/docs/query-syntax.md#table_function_calls
+
+[passthrough-tvfs]: https://github.com/google/googlesql/blob/master/docs/query-syntax.md#passthrough_tvfs
 
 [templated-parameters]: #templated_function_parameters
 

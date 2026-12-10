@@ -83,6 +83,35 @@ class ModuleMacroTest : public ::testing::Test {
     return catalog;
   }
 
+  void ExpectCrossModuleFunctionLiteral(absl::string_view m1_contents,
+                                        absl::string_view m2_contents,
+                                        const Value& expected_value) {
+    auto fetcher = std::make_unique<testing::TestModuleContentsFetcher>(
+        /*descriptor_pool=*/nullptr, /*source_directory=*/"");
+    GOOGLESQL_ASSERT_OK(fetcher->AddInMemoryModule({"m1"}, m1_contents));
+    GOOGLESQL_ASSERT_OK(fetcher->AddInMemoryModule({"m2"}, m2_contents));
+
+    ModuleFactoryOptions options;
+    options.allow_macros_in_module = true;
+    factory_ = std::make_unique<ModuleFactory>(
+        analyzer_options_, options, std::move(fetcher), &builtin_catalog_,
+        &type_factory_);
+    ModuleCatalog* m2_catalog = nullptr;
+    GOOGLESQL_ASSERT_OK(factory_->CreateOrReturnModuleCatalog({"m2"}, &m2_catalog));
+    ASSERT_NE(m2_catalog, nullptr);
+    EXPECT_THAT(m2_catalog->module_errors(), IsEmpty());
+
+    const Function* fn = nullptr;
+    GOOGLESQL_ASSERT_OK(m2_catalog->FindFunction({"fn"}, &fn));
+    ASSERT_NE(fn, nullptr);
+    ASSERT_TRUE(fn->Is<SQLFunction>());
+    const SQLFunction* sql_fn = fn->GetAs<SQLFunction>();
+    ASSERT_NE(sql_fn->FunctionExpression(), nullptr);
+    ASSERT_EQ(sql_fn->FunctionExpression()->node_kind(), RESOLVED_LITERAL);
+    EXPECT_EQ(sql_fn->FunctionExpression()->GetAs<ResolvedLiteral>()->value(),
+              expected_value);
+  }
+
   TypeFactory type_factory_;
   AnalyzerOptions analyzer_options_;
   SimpleCatalog builtin_catalog_;
@@ -334,6 +363,193 @@ TEST_F(ModuleMacroTest, CrossModuleMacroCatalogLookup) {
   const Macro* priv_macro = nullptr;
   GOOGLESQL_ASSERT_OK(imported_m1_catalog->GetMacro("priv_macro", &priv_macro));
   EXPECT_EQ(priv_macro, nullptr);
+}
+
+TEST_F(ModuleMacroTest, CrossModulePublicMacroExpansionInFunction) {
+  ExpectCrossModuleFunctionLiteral(
+      "MODULE m1;\n"
+      "DEFINE PRIVATE MACRO base_val 42;\n"
+      "DEFINE PUBLIC MACRO pub_macro $base_val();\n",
+      "MODULE m2;\n"
+      "IMPORT MODULE m1 AS imported_m1;\n"
+      "CREATE PUBLIC FUNCTION fn() AS ($imported_m1.pub_macro());\n",
+      Value::Int64(42));
+}
+
+TEST_F(ModuleMacroTest, CrossModuleMixedCaseAliasExpandsModuleMacro) {
+  ExpectCrossModuleFunctionLiteral(
+      "MODULE m1;\n"
+      "DEFINE PRIVATE MACRO base_val 42;\n"
+      "DEFINE PUBLIC MACRO pub_macro $base_val();\n",
+      "MODULE m2;\n"
+      "IMPORT MODULE m1 AS M;\n"
+      "CREATE PUBLIC FUNCTION fn() AS ($m.pub_macro());\n",
+      Value::Int64(42));
+}
+
+TEST_F(ModuleMacroTest, CrossModuleMixedCaseAliasWithClashingLocalMacro) {
+  ExpectCrossModuleFunctionLiteral(
+      "MODULE m1;\n"
+      "DEFINE PUBLIC MACRO pub_macro 42;\n",
+      "MODULE m2;\n"
+      "IMPORT MODULE m1 AS M;\n"
+      "DEFINE PRIVATE MACRO m 99;\n"
+      "CREATE PUBLIC FUNCTION fn() AS ($m.pub_macro());\n",
+      Value::Int64(42));
+}
+
+TEST_F(ModuleMacroTest, CrossModuleLowercaseAliasUppercaseInvocation) {
+  ExpectCrossModuleFunctionLiteral(
+      "MODULE m1;\n"
+      "DEFINE PUBLIC MACRO pub_macro 42;\n",
+      "MODULE m2;\n"
+      "IMPORT MODULE m1 AS m;\n"
+      "DEFINE PRIVATE MACRO M 99;\n"
+      "CREATE PUBLIC FUNCTION fn() AS ($M.pub_macro());\n",
+      Value::Int64(42));
+}
+
+struct CrossModuleMacroErrorTestCase {
+  std::string test_name;
+  std::string m3_contents;
+  absl::string_view expected_error;
+};
+
+class CrossModuleMacroErrorTest
+    : public ModuleMacroTest,
+      public WithParamInterface<CrossModuleMacroErrorTestCase> {};
+
+TEST_P(CrossModuleMacroErrorTest, RejectsInvalidCrossModuleMacroAccess) {
+  const CrossModuleMacroErrorTestCase& test_case = GetParam();
+  auto fetcher = std::make_unique<testing::TestModuleContentsFetcher>(
+      /*descriptor_pool=*/nullptr, /*source_directory=*/"");
+  GOOGLESQL_ASSERT_OK(
+      fetcher->AddInMemoryModule({"m1"},
+                                 "MODULE m1;\n"
+                                 "DEFINE PUBLIC MACRO pub_macro 10;\n"
+                                 "DEFINE PRIVATE MACRO priv_macro 20;\n"));
+  GOOGLESQL_ASSERT_OK(fetcher->AddInMemoryModule(
+      {"m2"},
+      "MODULE m2;\n"
+      "IMPORT MODULE m1 AS m1;\n"
+      "DEFINE PUBLIC MACRO m2_pub $m1.pub_macro();\n"));
+  GOOGLESQL_ASSERT_OK(fetcher->AddInMemoryModule({"m3"}, test_case.m3_contents));
+
+  ModuleFactoryOptions options;
+  options.allow_macros_in_module = true;
+  factory_ = std::make_unique<ModuleFactory>(analyzer_options_, options,
+                                             std::move(fetcher),
+                                             &builtin_catalog_, &type_factory_);
+  ModuleCatalog* m3_catalog = nullptr;
+  GOOGLESQL_ASSERT_OK(factory_->CreateOrReturnModuleCatalog({"m3"}, &m3_catalog));
+  ASSERT_NE(m3_catalog, nullptr);
+  EXPECT_THAT(
+      m3_catalog->module_errors(),
+      ::testing::Contains(StatusIs(absl::StatusCode::kInvalidArgument,
+                                   HasSubstr(test_case.expected_error))));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    CrossModuleMacroErrorTests, CrossModuleMacroErrorTest,
+    ValuesIn(std::vector<CrossModuleMacroErrorTestCase>{
+        {.test_name = "PrivateMacroAccessRejected",
+         .m3_contents =
+             "MODULE m3;\n"
+             "IMPORT MODULE m1 AS imported_m1;\n"
+             "CREATE PUBLIC FUNCTION fn() AS ($imported_m1.priv_macro());\n",
+         .expected_error =
+             "Macro 'priv_macro' is marked PRIVATE in module 'imported_m1' and "
+             "cannot be accessed externally"},
+        {.test_name = "TransitiveModuleNotDirectlyAccessible",
+         .m3_contents = "MODULE m3;\n"
+                        "IMPORT MODULE m2 AS imported_m2;\n"
+                        "CREATE PUBLIC FUNCTION fn() AS ($m1.pub_macro());\n",
+         .expected_error = "Module 'm1' is not imported"},
+        {.test_name = "ChainedDotSyntaxRejected",
+         .m3_contents =
+             "MODULE m3;\n"
+             "IMPORT MODULE m2 AS imported_m2;\n"
+             "CREATE PUBLIC FUNCTION fn() AS ($imported_m2.m1.pub_macro());\n",
+         .expected_error =
+             "Invocation of module macro $imported_m2.m1 requires an argument "
+             "list in STRICT mode"},
+        {.test_name = "WrongCaseModuleMacroNameRejected",
+         .m3_contents = "MODULE m3;\n"
+                        "IMPORT MODULE m1 AS M;\n"
+                        "CREATE PUBLIC FUNCTION fn() AS ($m.PUB_MACRO());\n",
+         .expected_error = "Macro 'PUB_MACRO' not found in module 'm'"},
+        {.test_name = "WrongCaseLocalMacroWithMixedCaseAliasRejected",
+         .m3_contents = "MODULE m3;\n"
+                        "IMPORT MODULE m1 AS M;\n"
+                        "DEFINE PRIVATE MACRO m 99;\n"
+                        "CREATE PUBLIC FUNCTION fn() AS ($M());\n",
+         .expected_error = "Macro 'M' not found."},
+    }),
+    [](const TestParamInfo<CrossModuleMacroErrorTestCase>& info) {
+      return info.param.test_name;
+    });
+
+TEST_F(ModuleMacroTest, GlobalCatalogModuleNotLeakedIntoModuleScope) {
+  auto fetcher = std::make_unique<testing::TestModuleContentsFetcher>(
+      /*descriptor_pool=*/nullptr, /*source_directory=*/"");
+  GOOGLESQL_ASSERT_OK(fetcher->AddInMemoryModule(
+      {"secret"}, "MODULE secret;\nDEFINE PUBLIC MACRO leak 77;\n"));
+  GOOGLESQL_ASSERT_OK(fetcher->AddInMemoryModule(
+      {"m3"},
+      "MODULE m3;\nCREATE PUBLIC FUNCTION fn2() AS ($secret.leak());\n"));
+
+  SimpleCatalog global_catalog("global", &type_factory_);
+  ModuleFactoryOptions options;
+  options.allow_macros_in_module = true;
+  factory_ = std::make_unique<ModuleFactory>(
+      analyzer_options_, options, std::move(fetcher), &builtin_catalog_,
+      &global_catalog, &type_factory_);
+
+  ModuleCatalog* secret_catalog = nullptr;
+  GOOGLESQL_ASSERT_OK(factory_->CreateOrReturnModuleCatalog({"secret"}, &secret_catalog));
+  ASSERT_NE(secret_catalog, nullptr);
+  global_catalog.AddCatalog("secret", secret_catalog);
+
+  ModuleCatalog* m3_catalog = nullptr;
+  GOOGLESQL_ASSERT_OK(factory_->CreateOrReturnModuleCatalog({"m3"}, &m3_catalog));
+  ASSERT_NE(m3_catalog, nullptr);
+  EXPECT_THAT(
+      m3_catalog->module_errors(),
+      ElementsAre(StatusIs(absl::StatusCode::kInvalidArgument,
+                           HasSubstr("Module 'secret' is not imported"))));
+}
+
+TEST_F(ModuleMacroTest, GlobalCatalogMacroNotMisclassifiedAsPrivateInModule) {
+  ModuleFactoryOptions options;
+  options.allow_macros_in_module = true;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ModuleCatalog * global_macros_catalog,
+      LoadModule("global_macros",
+                 "MODULE global_macros;\nDEFINE PUBLIC MACRO global_only 99;\n",
+                 options));
+  std::unique_ptr<ModuleFactory> global_factory = std::move(factory_);
+
+  auto fetcher = std::make_unique<testing::TestModuleContentsFetcher>(
+      /*descriptor_pool=*/nullptr, /*source_directory=*/"");
+  GOOGLESQL_ASSERT_OK(fetcher->AddInMemoryModule(
+      {"m1"}, "MODULE m1;\nDEFINE PUBLIC MACRO pub_macro 10;\n"));
+  GOOGLESQL_ASSERT_OK(fetcher->AddInMemoryModule(
+      {"m2"},
+      "MODULE m2;\n"
+      "IMPORT MODULE m1 AS m1;\n"
+      "CREATE PUBLIC FUNCTION fn() AS ($m1.global_only());\n"));
+
+  factory_ = std::make_unique<ModuleFactory>(
+      analyzer_options_, options, std::move(fetcher), &builtin_catalog_,
+      global_macros_catalog, &type_factory_);
+
+  ModuleCatalog* m2_catalog = nullptr;
+  GOOGLESQL_ASSERT_OK(factory_->CreateOrReturnModuleCatalog({"m2"}, &m2_catalog));
+  ASSERT_NE(m2_catalog, nullptr);
+  EXPECT_THAT(m2_catalog->module_errors(),
+              ElementsAre(StatusIs(
+                  absl::StatusCode::kInvalidArgument,
+                  HasSubstr("Macro 'global_only' not found in module 'm1'"))));
 }
 
 constexpr absl::string_view kImportMacroError =

@@ -1445,9 +1445,10 @@ absl::Status FunctionResolver::AddCastOrConvertLiteral(
           std::move(field_type_modifers), scan, set_has_explicit_type,
           return_null_on_error, &field_exprs[i]);
       if (!cast_status.ok()) {
-        // Propagate "Out of stack space" errors.
-        // TODO: Propagate internal, unimplemented, etc
-        if (cast_status.code() == absl::StatusCode::kResourceExhausted) {
+        // Propagate non-suppressible errors (e.g., kResourceExhausted,
+        // kUnimplemented, kInternal) rather than rewriting them into a SQL
+        // error.
+        if (!IsSafeModeConvertibleError(cast_status)) {
           return cast_status;
         }
 
@@ -1672,13 +1673,15 @@ absl::Status FunctionResolver::ConvertLiteralToType(
       auto field_literal =
           MakeResolvedLiteral(target_field_type, argument_value->field(i));
       std::unique_ptr<const ResolvedLiteral> coerced_field_literal;
-      if (ConvertLiteralToType(ast_location, field_literal.get(),
-                               target_field_type, target_field_type_params,
-                               scan, set_has_explicit_type,
-                               return_null_on_error, &coerced_field_literal)
-              .ok()) {
+      absl::Status field_status = ConvertLiteralToType(
+          ast_location, field_literal.get(), target_field_type,
+          target_field_type_params, scan, set_has_explicit_type,
+          return_null_on_error, &coerced_field_literal);
+      if (field_status.ok()) {
         ABSL_DCHECK_EQ(field_literal->node_kind(), RESOLVED_LITERAL);
         coerced_field_literals.push_back(std::move(coerced_field_literal));
+      } else if (!IsSafeModeConvertibleError(field_status)) {
+        return field_status;
       } else {
         success = false;
       }
@@ -1724,6 +1727,10 @@ absl::Status FunctionResolver::ConvertLiteralToType(
     coerced_literal_value = CastValue(
         *argument_value, resolver_->default_time_zone(), resolver_->language(),
         target_type, catalog_, /*canonicalize_zero=*/true);
+    if (!coerced_literal_value.ok() &&
+        !IsSafeModeConvertibleError(coerced_literal_value.status())) {
+      return coerced_literal_value.status();
+    }
   }
 
   if (!coerced_literal_value.status().ok()) {
@@ -2314,8 +2321,6 @@ absl::Status FunctionResolver::ResolveGeneralFunctionCall(
                     FEATURE_UDF_LAMBDA_ARGUMENTS))
           << "Lambda argument to SQL aggregate function " << function->Name()
           << " requires FEATURE_UDF_LAMBDA_ARGUMENTS";
-      GOOGLESQL_RETURN_IF_ERROR(CheckLambdaArgumentMatchesSignature(
-          *arg_override->argument, concrete_argument, arg_locations[idx]));
       GOOGLESQL_RETURN_IF_ERROR(CheckNotAggregateLambdaArgumentCaptures(
           *function, *arg_override->argument, concrete_argument,
           arg_locations[idx]));
@@ -2790,85 +2795,6 @@ absl::Status FunctionResolver::ForwardNestedResolutionAnalysisError(
                                              parse_resume_location.input()));
 }
 
-absl::Status FunctionResolver::CheckLambdaArgumentMatchesSignature(
-    const ResolvedFunctionArgument& argument,
-    const FunctionArgumentType& concrete_argument,
-    const ASTNode* arg_location) const {
-  GOOGLESQL_RET_CHECK(concrete_argument.IsLambda());
-  const ProductMode product_mode = resolver_->language().product_mode();
-  const FunctionArgumentType::ArgumentTypeLambda& concrete_lambda =
-      concrete_argument.lambda();
-
-  // If the argument is a function reference (passed transitively), validate
-  // its signature against the expected lambda signature.
-  if (const ResolvedFunctionRef* function_ref = argument.function_ref();
-      function_ref != nullptr) {
-    const FunctionSignature& ref_signature = function_ref->signature();
-
-    // Check number of arguments.
-    if (ref_signature.arguments().size() !=
-        concrete_lambda.argument_types().size()) {
-      return MakeSqlErrorAt(arg_location)
-             << "Lambda signature mismatch: expected "
-             << concrete_lambda.argument_types().size() << " arguments, found "
-             << ref_signature.arguments().size();
-    }
-    // Check argument types.
-    for (int i = 0; i < ref_signature.arguments().size(); ++i) {
-      if (!ref_signature.argument(i).type()->Equals(
-              concrete_lambda.argument_types()[i].type())) {
-        return MakeSqlErrorAt(arg_location)
-               << "Lambda argument type mismatch at index " << i
-               << ": expected "
-               << concrete_lambda.argument_types()[i].type()->ShortTypeName(
-                      product_mode)
-               << ", found "
-               << ref_signature.argument(i).type()->ShortTypeName(product_mode);
-      }
-    }
-    // Check result type.
-    if (!ref_signature.result_type().type()->Equals(
-            concrete_lambda.body_type().type())) {
-      return MakeSqlErrorAt(arg_location)
-             << "Lambda result type mismatch: expected "
-             << concrete_lambda.body_type().type()->ShortTypeName(product_mode)
-             << ", found "
-             << ref_signature.result_type().type()->ShortTypeName(product_mode);
-    }
-    return absl::OkStatus();
-  }
-
-  const ResolvedInlineLambda* lambda = argument.inline_lambda();
-  GOOGLESQL_RET_CHECK(lambda != nullptr);
-  GOOGLESQL_RET_CHECK_EQ(lambda->argument_list().size(),
-               concrete_lambda.argument_types().size());
-  // Check that lambda argument matches concrete argument. This shouldn't
-  // trigger under known use cases. But still doing the check to be safe.
-  // An example is fn_fp_T_LAMBDA_T(1, e->e>0, 1.0) for signature
-  // fn_fp_T_LAMBDA_T(T1, T1->BOOL, T1). e is infered to be INT64 from
-  // argument 1, but T1 is later decided to be DOUBLE.
-  for (int i = 0; i < lambda->argument_list_size(); i++) {
-    GOOGLESQL_RET_CHECK(lambda->argument_list(i).type()->Equals(
-        concrete_lambda.argument_types()[i].type()))
-        << "Failed to infer the type of lambda argument at index " << i
-        << ". It is inferred from arguments preceding the lambda to be "
-        << lambda->argument_list(i).type()->ShortTypeName(product_mode)
-        << " but found to be "
-        << concrete_lambda.argument_types()[i].type()->ShortTypeName(
-               product_mode)
-        << " after considering arguments following the lambda";
-  }
-  // Check that lambda body type matches concrete argument.
-  if (!lambda->body()->type()->Equals(concrete_lambda.body_type().type())) {
-    return MakeSqlErrorAt(arg_location)
-           << "Lambda body is resolved to have type "
-           << lambda->body()->type()->ShortTypeName(product_mode)
-           << " but the signature requires it to be "
-           << concrete_lambda.body_type().type()->ShortTypeName(product_mode);
-  }
-  return absl::OkStatus();
-}
-
 absl::Status FunctionResolver::CheckNotAggregateLambdaArgumentCaptures(
     const Function& function, const ResolvedFunctionArgument& argument,
     const FunctionArgumentType& concrete_argument,
@@ -3049,6 +2975,21 @@ FunctionResolver::ResolveTemplatedOrAnnotatedSQLFunctionCallInternal(
     }
 
     const FunctionArgumentType& signature_arg = concrete_signature.argument(i);
+
+    // A COLUMN_LIST_SPEC value is consumed by the analyzer, not at runtime.
+    // Only SQL table-valued functions receive it along with the argument (see
+    // FunctionArgumentInfo::AddColumnListSpecArg); the body of a scalar or
+    // aggregate function would see the argument without its value.
+    if (actual_arguments[i].type() != nullptr &&
+        actual_arguments[i].type()->IsColumnListSpec()) {
+      return MakeFunctionExprAnalysisError(
+          function,
+          absl::StrCat("Argument ", arg_name.ToStringView(), " has type ",
+                       actual_arguments[i].type()->ShortTypeName(
+                           resolver_->language().product_mode()),
+                       ", which is only allowed as a direct parameter of a "
+                       "SQL table-valued function"));
+    }
 
     // Relation arguments are not supported today, but checked here to be
     // safe/robust.

@@ -49,7 +49,6 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
-#include "absl/types/span.h"
 #include "googlesql/base/ret_check.h"
 #include "googlesql/base/status_builder.h"
 
@@ -79,21 +78,6 @@ class MeasureAggregateExtractor : public ResolvedASTRewriteVisitor {
   }
 
  protected:
-  absl::Status EnterCorrelationScope(
-      absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list)
-      override {
-    ++correlation_scope_depth_;
-    return absl::OkStatus();
-  }
-
-  absl::Status ExitCorrelationScope(
-      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
-      override {
-    GOOGLESQL_RET_CHECK_GT(correlation_scope_depth_, 0);
-    --correlation_scope_depth_;
-    return absl::OkStatus();
-  }
-
   absl::Status PreVisitResolvedAggregateFunctionCall(
       const ResolvedAggregateFunctionCall&) override {
     ++aggregate_function_depth_;
@@ -105,7 +89,7 @@ class MeasureAggregateExtractor : public ResolvedASTRewriteVisitor {
       std::unique_ptr<const ResolvedAggregateFunctionCall> agg) override {
     GOOGLESQL_RET_CHECK_GT(aggregate_function_depth_, 0);
     --aggregate_function_depth_;
-    if (correlation_scope_depth_ > 0 || aggregate_function_depth_ > 0) {
+    if (correlation_scope_depth() > 0 || aggregate_function_depth_ > 0) {
       return agg;
     }
     // This is a top-level aggregate function call not nested within a
@@ -130,7 +114,6 @@ class MeasureAggregateExtractor : public ResolvedASTRewriteVisitor {
       delete;
 
   int columns_allocated_ = 0;
-  int correlation_scope_depth_ = 0;
   int aggregate_function_depth_ = 0;
   ColumnFactory& column_factory_;
   std::vector<std::unique_ptr<const ResolvedComputedColumnBase>>

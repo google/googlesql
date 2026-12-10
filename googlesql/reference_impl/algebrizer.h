@@ -70,8 +70,10 @@ namespace googlesql {
 
 struct AlgebrizerOptions {
   // If true, tables are represented as arrays, and the values are obtained
-  // during evaluation through EvaluationContext. If false, tables are
-  // represented using EvaluatorTableIterators.
+  // during evaluation through EvaluationContext. For lazy resolution tables
+  // (with GetColumnListMode()==LAZY), the struct fields of the array must be in
+  // the column order returned by Table::ListLazyColumns().
+  // If false, tables are represented using EvaluatorTableIterators.
   bool use_arrays_for_tables = false;
 
   // If true, the algebrizer arranges so that, e.g, proto_col.a and proto_col.b

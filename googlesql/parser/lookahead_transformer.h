@@ -241,7 +241,7 @@ class LookaheadTransformer final : public TokenStream {
   // - Rules that compare lookaheads with Token::EOI must also check
   //   whether the lookaheads have any errors, because Token::EOI can also
   //   indicate an error rather than the real end of file.
-  Token ApplyTokenDisambiguation(Token token);
+  absl::StatusOr<Token> ApplyTokenDisambiguation(Token token);
 
   // Using the current token window and potentially marked states from parser,
   // decide whether to insert a guidance token into the token stream. A guidance
@@ -302,7 +302,7 @@ class LookaheadTransformer final : public TokenStream {
   //
   // Should only be called when `current_token_` has value and
   // `IsAdjacentPrecedingToken(current_token_, lookahead_1_)` returns true.
-  void FuseLookahead1IntoCurrent(Token fused_token_kind);
+  absl::Status FuseLookahead1IntoCurrent(Token fused_token_kind);
 
   // Pushes a state onto the stack used by the lookahead_transformer to handle
   // paren-balancing operations. Typically, `state` is a character sort that
@@ -356,20 +356,21 @@ class LookaheadTransformer final : public TokenStream {
 
   // Applies token transformations for `current_token_` and returns the new
   // token kind. Should only be called when `current_token_` holds '.'.
-  Token TransformDotSymbol();
+  absl::StatusOr<Token> TransformDotSymbol();
 
   // Applies token transformations for `current_token_`. Should only be called
-  // when `current_token_` holds DECIMAL_INTEGER_LITERAL.
-  void TransformIntegerLiteral();
+  // when `current_token_` holds DECIMAL_INTEGER_LITERAL or
+  // HEX_INTEGER_LITERAL.
+  absl::Status TransformIntegerLiteral();
 
   // Tries fusing the lookaheads into the exponential part of a floating point
   // literal. If it succeeds, the exponential part is fused into
-  // `current_token_` with token kind FLOATING_POINT_LITERAL and returns true.
-  // Otherwise no tokens will change and the function returns false.
+  // `current_token_` with token kind FLOATING_POINT_LITERAL. Otherwise no
+  // tokens change.
   //
   // Should only be called when `current_token_` can be the start of a floating
   // point literal, i.e. "." or INTEGER_LITERAL.
-  bool FuseExponentPartIntoFloatingPointLiteral();
+  absl::Status FuseExponentPartIntoFloatingPointLiteral();
 
   // The token the lookahead_transformer returned the last time when
   // GetNextToken returned a real token. If it returned a guidance token that

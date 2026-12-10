@@ -171,6 +171,7 @@ void Resolver::Reset(absl::string_view sql) {
   graph_context_stack_ = {};
   referenced_property_graphs_ = {};
   lock_mode_stack_ = {};
+  standalone_gql_query_ = nullptr;
 
   if (analyzer_options_.column_id_sequence_number() != nullptr) {
     column_factory_ = std::make_unique<ColumnFactory>(
@@ -1566,6 +1567,15 @@ absl::Status Resolver::ResolveSimpleType(
                                               /*is_single_identifier=*/false,
                                               resolved_type));
 
+  // The value of an analysis-only type is consumed by the analyzer and never
+  // computed at execution time.
+  if ((*resolved_type)->IsAnalysisOnlyType() &&
+      !resolve_type_modifier_options.allow_analysis_only_types) {
+    return MakeSqlErrorAt(type->type_name())
+           << "Type " << (*resolved_type)->ShortTypeName(product_mode())
+           << " is not allowed here";
+  }
+
   // Resolve type parameters if type parameters are allowed.
   if (resolve_type_modifier_options.allow_type_parameters) {
     std::vector<TypeParameters> child_parameter_list;
@@ -1628,8 +1638,10 @@ absl::Status Resolver::ResolveArrayType(
     return MakeSqlErrorAt(array_type) << "Arrays of arrays are not supported";
   }
 
-  GOOGLESQL_ASSIGN_OR_RETURN(*resolved_type, type_factory_->MakeArrayType(
-                                       resolved_element_type, language()));
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      *resolved_type,
+      type_factory_->MakeArrayType(resolved_element_type, language()),
+      _.With(LocationOverride(array_type)));
 
   TypeParameters resolved_element_type_params =
       resolved_element_type_modifiers.release_type_parameters();
@@ -1762,7 +1774,8 @@ absl::Status Resolver::ResolveStructType(
     }
   }
 
-  GOOGLESQL_RETURN_IF_ERROR(type_factory_->MakeStructType(struct_fields, resolved_type));
+  GOOGLESQL_RETURN_IF_ERROR(type_factory_->MakeStructType(struct_fields, resolved_type))
+      .With(LocationOverride(struct_type));
 
   TypeParameters resolved_type_params;
   Collation resolved_collation;
@@ -2689,9 +2702,26 @@ absl::Status FunctionArgumentInfo::AddScalarArg(
     FunctionArgumentType arg_type, const AnnotationMap* annotation_map) {
   GOOGLESQL_RET_CHECK(!arg_type.IsRelation());
   return AddArgCommon({.name = name,
-                       .arg_type = arg_type,
+                       .arg_type = std::move(arg_type),
                        .arg_kind = arg_kind,
                        .annotation_map = annotation_map});
+}
+
+absl::Status FunctionArgumentInfo::AddColumnListSpecArg(
+    IdString name, ResolvedArgumentDef::ArgumentKind arg_kind,
+    FunctionArgumentType arg_type, const AnnotationMap* annotation_map,
+    Value column_list_spec_value) {
+  GOOGLESQL_RET_CHECK(arg_type.IsColumnListSpec())
+      << "Argument " << name << " has type " << arg_type.DebugString();
+  GOOGLESQL_RET_CHECK(column_list_spec_value.is_valid() &&
+            column_list_spec_value.type()->IsColumnListSpec())
+      << column_list_spec_value.DebugString();
+  return AddArgCommon(
+      {.name = name,
+       .arg_type = std::move(arg_type),
+       .arg_kind = arg_kind,
+       .annotation_map = annotation_map,
+       .column_list_spec_value = std::move(column_list_spec_value)});
 }
 
 absl::Status FunctionArgumentInfo::AddRelationArg(
@@ -2715,10 +2745,10 @@ absl::Status FunctionArgumentInfo::SetProxyFunction(
 absl::Status FunctionArgumentInfo::AddArgCommon(ArgumentDetails details) {
   GOOGLESQL_RET_CHECK(googlesql_base::InsertIfNotPresent(&details_index_by_name_, details.name,
                                     details_.size()));
-  if (details.arg_type.IsTemplated()) {
+  if (details.arg_type.MakesFunctionTemplated()) {
     contains_templated_arguments_ = true;
   }
-  details_.emplace_back(std::make_unique<ArgumentDetails>(details));
+  details_.emplace_back(std::make_unique<ArgumentDetails>(std::move(details)));
   return absl::OkStatus();
 }
 

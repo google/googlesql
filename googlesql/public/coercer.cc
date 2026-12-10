@@ -841,10 +841,18 @@ absl::StatusOr<const GraphPathType*> Coercer::GetCommonGraphPathSuperType(
     edge_types.Insert(
         InputArgumentType(arg.type()->AsGraphPath()->edge_type()));
   }
+  GOOGLESQL_RET_CHECK(!node_types.empty());
+  GOOGLESQL_RET_CHECK(!edge_types.empty());
   GOOGLESQL_ASSIGN_OR_RETURN(const GraphElementType* node_type,
                    GetCommonGraphElementSuperType(node_types));
+  if (node_type == nullptr) {
+    return nullptr;
+  }
   GOOGLESQL_ASSIGN_OR_RETURN(const GraphElementType* edge_type,
                    GetCommonGraphElementSuperType(edge_types));
+  if (edge_type == nullptr) {
+    return nullptr;
+  }
   const GraphPathType* supertype;
   GOOGLESQL_RETURN_IF_ERROR(
       type_factory_->MakeGraphPathType(node_type, edge_type, &supertype));

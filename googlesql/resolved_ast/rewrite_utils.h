@@ -126,23 +126,6 @@ absl::Status CollectColumnRefs(
     std::vector<std::unique_ptr<const ResolvedColumnRef>>* column_refs,
     bool correlate = false);
 
-// Removes column refs from `column_refs` that are not used in `node`.
-// Uses `CollectFreeColumnRefs` for collecting used column references in `node`.
-absl::Status RemoveUnusedColumnRefs(
-    const ResolvedNode& node,
-    std::vector<std::unique_ptr<const ResolvedColumnRef>>& column_refs);
-
-// Removes unreferenced parameter_list entries across correlation boundaries
-// (ResolvedSubqueryExpr, ResolvedInlineLambda, lateral ResolvedJoinScan, and
-// ResolvedGraphCallScan) under node.
-//
-// Rewrites that drop subtrees can eliminate the last reference to a correlated
-// column while leaving it in an enclosing scope's parameter_list, which fails
-// Resolved AST validation. Traverses bottom-up so pruning a parameter from an
-// inner boundary also allows enclosing boundaries to prune it in one pass.
-absl::StatusOr<std::unique_ptr<const ResolvedNode>>
-PruneUnusedCorrelatedParameters(std::unique_ptr<const ResolvedNode> node);
-
 // Sorts and removes duplicates from the ResolvedColumnRefs in 'column_refs'.
 // This is used in conjunction with 'CollectColumnRefs' to construct an
 // appropriate parameter list for a subquery expression. Among other potential
@@ -485,6 +468,18 @@ class FunctionCallBuilder {
       bool cast_elements_if_needed = false);
 
   // Constructs a ResolvedFunctionCall for
+  // `TO_JSON(expr, stringify_wide_numbers => <stringify_wide_numbers>)`.
+  //
+  // Requires:
+  // - `expr` must be non-null and its type must support JSON conversion.
+  //
+  // The signature `FN_TO_JSON` for the built-in function "to_json" must be
+  // available in <catalog> or an error status is returned.
+  absl::StatusOr<std::unique_ptr<const ResolvedFunctionCall>> ToJson(
+      std::unique_ptr<const ResolvedExpr> expr,
+      bool stringify_wide_numbers = false);
+
+  // Constructs a ResolvedFunctionCall for
   // `JSON_OBJECT(keys[0], values[0], keys[1], values[1], ...)`.
   //
   // Requires:
@@ -560,6 +555,26 @@ class FunctionCallBuilder {
   // `FEATURE_ARRAY_DISTINCT`) or an error status is returned.
   absl::StatusOr<std::unique_ptr<const ResolvedFunctionCall>> ArrayDistinct(
       std::unique_ptr<const ResolvedExpr> array);
+
+  // Constructs a ResolvedFunctionCall for `ARRAY_FILTER(array, condition)`
+  // using the 1-argument lambda signature `FN_ARRAY_FILTER`.
+  //
+  // Requires:
+  // - `array` must be non-null and have type `ARRAY<T>`.
+  // - `condition` must be non-null, take exactly one argument of type `T`, and
+  //   have a non-null `BOOL` body.
+  //
+  // Note: Only annotations on the returned `ResolvedFunctionCall` are
+  // propagated; callers are responsible for attaching any element annotations
+  // from `array` (e.g., collation) to `condition`'s argument/body and
+  // populating `condition->parameter_list()` with any correlated outer column
+  // references.
+  //
+  // The signature `FN_ARRAY_FILTER` for the built-in function "array_filter"
+  // must be available in <catalog> or an error status is returned.
+  absl::StatusOr<std::unique_ptr<const ResolvedFunctionCall>> ArrayFilter(
+      std::unique_ptr<const ResolvedExpr> array,
+      std::unique_ptr<const ResolvedInlineLambda> condition);
 
   // Constructs a ResolvedFunctionCall for ARRAY_FIRST_N function which
   // returns first `n` elements from `array`.
@@ -1003,6 +1018,33 @@ class FunctionCallBuilder {
   absl::StatusOr<std::unique_ptr<const ResolvedAggregateFunctionCall>> ArrayAgg(
       std::unique_ptr<const ResolvedExpr> input_expr,
       std::unique_ptr<const ResolvedExpr> having_expr,
+      ResolvedAggregateHavingModifier::HavingModifierKind having_kind =
+          ResolvedAggregateHavingModifier::INVALID);
+
+  // Constructs a ResolvedAggregateFunctionCall for
+  // `AVG(input_expr [HAVING having_kind having_min_max_expr])`.
+  // If `having_min_max_expr` is nullptr, no HAVING clause is added.
+  //
+  // This builder does *NOT* perform SQL function resolution or implicit type
+  // coercion (e.g. narrow numeric types such as INT32, UINT32, and FLOAT are
+  // not implicitly cast). Callers must pass an already-coerced `input_expr`
+  // whose exact type matches a single-argument built-in "avg" signature
+  // present in `catalog_` (e.g. INT64, UINT64, DOUBLE, NUMERIC, BIGNUMERIC,
+  // INTERVAL).
+  //
+  // REQUIRES:
+  // - `input_expr` is non-null and its exact type matches a single-argument
+  //   built-in "avg" signature in `catalog_`.
+  // - If `having_min_max_expr` is non-null, `having_kind` must be MIN or MAX
+  //   and `having_min_max_expr` must have a non-ARRAY type that supports
+  //   ordering.
+  // - If `having_min_max_expr` is nullptr, `having_kind` must be INVALID.
+  //
+  // Returns an error status if the built-in function "avg" is not found in
+  // `catalog_` or if any precondition above is violated (via GOOGLESQL_RET_CHECK).
+  absl::StatusOr<std::unique_ptr<const ResolvedAggregateFunctionCall>> Avg(
+      std::unique_ptr<const ResolvedExpr> input_expr,
+      std::unique_ptr<const ResolvedExpr> having_min_max_expr = nullptr,
       ResolvedAggregateHavingModifier::HavingModifierKind having_kind =
           ResolvedAggregateHavingModifier::INVALID);
 

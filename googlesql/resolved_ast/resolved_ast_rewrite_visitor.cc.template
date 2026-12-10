@@ -28,6 +28,11 @@
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "googlesql/resolved_ast/resolved_ast_builder.h"
 #include "googlesql/resolved_ast/resolved_node.h"
+# if shard_num == 1
+#include "googlesql/resolved_ast/resolved_ast_visitor.h"
+#include "googlesql/resolved_ast/resolved_column.h"
+#include "absl/container/flat_hash_set.h"
+# endif
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
 #include "absl/status/statusor.h"
@@ -43,7 +48,7 @@ ResolvedASTRewriteVisitor::DefaultVisit(
  {# Use jinja namespace variable to avoid creating a builder if we don't
   # actually need one
   #}
- # set default_visit_ns = namespace(found=false)
+ # set default_visit_ns = namespace(found=false, corr_field=none)
  # for field in node.rewrite_visit_fields
   {# TODO: Handle enums and other similar things? #}
   # if (field.is_node_ptr or field.is_node_vector or field.is_visitable_scalar) and default_visit_ns.found == false
@@ -56,6 +61,7 @@ ResolvedASTRewriteVisitor::DefaultVisit(
     {{field.member_type}} tmp =
         builder.release_{{field.name}}();
     # if field.enters_correlation_scope
+    # set default_visit_ns.corr_field = field
     absl::StatusOr<{{field.member_type}}> result = VisitCorrelationChild(
         {{'builder.' + field.enters_correlation_scope_condition + '()' if field.enters_correlation_scope_condition else 'true'}},
         std::move(tmp), builder);
@@ -123,6 +129,20 @@ ResolvedASTRewriteVisitor::DefaultVisit(
     # endif
   # endif
  # endfor
+ # if default_visit_ns.corr_field is not none
+  if (
+      # if default_visit_ns.corr_field.enters_correlation_scope_condition
+      builder.{{default_visit_ns.corr_field.enters_correlation_scope_condition}}() &&
+      # endif
+      builder.{{default_visit_ns.corr_field.name}}() != nullptr &&
+      !builder.parameter_list().empty()) {
+    std::vector<std::unique_ptr<const ResolvedColumnRef>> params =
+        builder.release_parameter_list();
+    GOOGLESQL_RETURN_IF_ERROR(PruneUnusedParametersShallow(
+        *builder.{{default_visit_ns.corr_field.name}}(), params));
+    builder.set_parameter_list(std::move(params));
+  }
+ # endif
  # if default_visit_ns.found == true
   GOOGLESQL_ASSIGN_OR_RETURN(auto built, std::move(builder).Build());
   return PostVisit{{node.name}}(std::move(built));
@@ -134,6 +154,51 @@ ResolvedASTRewriteVisitor::DefaultVisit(
 # endfor
 
 # if shard_num == 1
+namespace {
+
+// Collects all ResolvedColumns referenced directly within a correlation scope.
+//
+// Sets `visit_correlation_children = false` to stop at inner correlation
+// boundaries: because DefaultVisit() prunes bottom-up, every inner
+// boundary has already pruned its `parameter_list` to the exact outer columns
+// it still references. Reading only those inner `parameter_list`s avoids
+// re-traversing already-visited inner subtrees as we unwind upward, keeping
+// total pruning work O(N) across arbitrary nesting depth instead of
+// O(depth * N).
+class ShallowColumnRefCollector : public ResolvedASTVisitor {
+ public:
+  explicit ShallowColumnRefCollector(
+      absl::flat_hash_set<ResolvedColumn>& referenced_columns)
+      : ResolvedASTVisitor({.visit_correlation_children = false}),
+        referenced_columns_(referenced_columns) {}
+
+  absl::Status VisitResolvedColumnRef(const ResolvedColumnRef* node) override {
+    referenced_columns_.insert(node->column());
+    return absl::OkStatus();
+  }
+
+ private:
+  absl::flat_hash_set<ResolvedColumn>& referenced_columns_;
+};
+
+}  // namespace
+
+absl::Status ResolvedASTRewriteVisitor::PruneUnusedParametersShallow(
+    const ResolvedNode& rewritten_child,
+    std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list) {
+  if (parameter_list.empty()) {
+    return absl::OkStatus();
+  }
+  absl::flat_hash_set<ResolvedColumn> referenced_columns;
+  ShallowColumnRefCollector collector(referenced_columns);
+  GOOGLESQL_RETURN_IF_ERROR(rewritten_child.Accept(&collector));
+  std::erase_if(parameter_list,
+                [&](const std::unique_ptr<const ResolvedColumnRef>& param) {
+                  return !referenced_columns.contains(param->column());
+                });
+  return absl::OkStatus();
+}
+
 absl::StatusOr<ResolvedColumn>
 ResolvedASTRewriteVisitor::DefaultVisit(ResolvedColumn column) {
   GOOGLESQL_RETURN_IF_ERROR(PreVisitResolvedColumn(column));

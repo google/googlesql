@@ -755,7 +755,7 @@ AnalyticFunctionResolver::ResolveWindowExpression(
       GOOGLESQL_ASSIGN_OR_RETURN(
           ResolvedColumn column,
           resolver_->LookupUnpackColumn(column_name, unpack_expr->expression(),
-                                        expr_resolution_info->name_scope));
+                                        expr_resolution_info));
 
       auto window_expr_info = std::make_unique<WindowExprInfo>(
           unpack_expr->expression(), resolver_->MakeColumnRef(column));

@@ -3218,16 +3218,16 @@ QueryStmt
     |   +-with_query_name="cte"
     |   +-with_subquery=
     |     +-ProjectScan
-    |       +-column_list=[$pipe_select.$my_row$scanrow#9]
+    |       +-column_list=[$pipe_select.$my_row$scanrow#7]
     |       +-expr_list=
-    |       | +-$my_row$scanrow#9 :=
+    |       | +-$my_row$scanrow#7 :=
     |       |   +-GetStructField
     |       |     +-type=STRUCT<middle STRUCT<key STRING>>
     |       |     +-expr=
-    |       |     | +-ColumnRef(type=STRUCT<middle STRUCT<middle STRUCT<key STRING>>>, column=tvf_returning_row_type_recursive_nested.$row_col$scanrow#7)
+    |       |     | +-ColumnRef(type=STRUCT<middle STRUCT<middle STRUCT<key STRING>>>, column=tvf_returning_row_type_recursive_nested.$row_col$scanrow#8)
     |       |     +-field_idx=0
     |       +-input_scan=
-    |         +-TVFScan(column_list=[tvf_returning_row_type_recursive_nested.$row_col$scanrow#7], tvf=RowTypeTest:tvf_returning_row_type_recursive_nested, signature=() -> TABLE<normal_col_1 STRING, row_col STRUCT<middle STRUCT<middle STRUCT<key STRING>>>, normal_col_2 INT64>, column_index_list=[1], function_call_signature=() -> ANY TABLE)
+    |         +-TVFScan(column_list=[tvf_returning_row_type_recursive_nested.$row_col$scanrow#8], tvf=RowTypeTest:tvf_returning_row_type_recursive_nested, signature=() -> TABLE<normal_col_1 STRING, row_col STRUCT<middle STRUCT<middle STRUCT<key STRING>>>, normal_col_2 INT64>, column_index_list=[1], function_call_signature=() -> ANY TABLE)
     +-query=
       +-ProjectScan
         +-column_list=[$pipe_select.key#6]
@@ -3239,11 +3239,11 @@ QueryStmt
         |     | +-GetStructField
         |     |   +-type=STRUCT<key STRING>
         |     |   +-expr=
-        |     |   | +-ColumnRef(type=STRUCT<middle STRUCT<key STRING>>, column=cte.$my_row$scanrow#8)
+        |     |   | +-ColumnRef(type=STRUCT<middle STRUCT<key STRING>>, column=cte.$my_row$scanrow#9)
         |     |   +-field_idx=0
         |     +-field_idx=0
         +-input_scan=
-          +-WithRefScan(column_list=[cte.$my_row$scanrow#8], with_query_name="cte")
+          +-WithRefScan(column_list=[cte.$my_row$scanrow#9], with_query_name="cte")
 ==
 
 # Nested ROW in TVF: Propagation through CTEs, multiple CTE references.
@@ -3352,16 +3352,16 @@ QueryStmt
     |   +-with_query_name="cte"
     |   +-with_subquery=
     |     +-ProjectScan
-    |       +-column_list=[$pipe_select.$my_row$scanrow#16]
+    |       +-column_list=[$pipe_select.$my_row$scanrow#12]
     |       +-expr_list=
-    |       | +-$my_row$scanrow#16 :=
+    |       | +-$my_row$scanrow#12 :=
     |       |   +-GetStructField
     |       |     +-type=STRUCT<middle STRUCT<key STRING>>
     |       |     +-expr=
-    |       |     | +-ColumnRef(type=STRUCT<middle STRUCT<middle STRUCT<key STRING>>>, column=tvf_returning_row_type_recursive_nested.$row_col$scanrow#12)
+    |       |     | +-ColumnRef(type=STRUCT<middle STRUCT<middle STRUCT<key STRING>>>, column=tvf_returning_row_type_recursive_nested.$row_col$scanrow#13)
     |       |     +-field_idx=0
     |       +-input_scan=
-    |         +-TVFScan(column_list=[tvf_returning_row_type_recursive_nested.$row_col$scanrow#12], tvf=RowTypeTest:tvf_returning_row_type_recursive_nested, signature=() -> TABLE<normal_col_1 STRING, row_col STRUCT<middle STRUCT<middle STRUCT<key STRING>>>, normal_col_2 INT64>, column_index_list=[1], function_call_signature=() -> ANY TABLE)
+    |         +-TVFScan(column_list=[tvf_returning_row_type_recursive_nested.$row_col$scanrow#13], tvf=RowTypeTest:tvf_returning_row_type_recursive_nested, signature=() -> TABLE<normal_col_1 STRING, row_col STRUCT<middle STRUCT<middle STRUCT<key STRING>>>, normal_col_2 INT64>, column_index_list=[1], function_call_signature=() -> ANY TABLE)
     +-query=
       +-ProjectScan
         +-column_list=[$pipe_select.k1#6, $pipe_select.k2#8, $pipe_extend.k3#11]
@@ -3381,11 +3381,11 @@ QueryStmt
         |         |     | +-GetStructField
         |         |     |   +-type=STRUCT<key STRING>
         |         |     |   +-expr=
-        |         |     |   | +-ColumnRef(type=STRUCT<middle STRUCT<key STRING>>, column=cte.$my_row$scanrow#13)
+        |         |     |   | +-ColumnRef(type=STRUCT<middle STRUCT<key STRING>>, column=cte.$my_row$scanrow#14)
         |         |     |   +-field_idx=0
         |         |     +-field_idx=0
         |         +-input_scan=
-        |           +-WithRefScan(column_list=[cte.$my_row$scanrow#13], with_query_name="cte")
+        |           +-WithRefScan(column_list=[cte.$my_row$scanrow#14], with_query_name="cte")
         +-input_scan=
           +-JoinScan
             +-column_list=$pipe_select.[k1#6, k2#8]
@@ -3400,11 +3400,11 @@ QueryStmt
             |   |     | +-GetStructField
             |   |     |   +-type=STRUCT<key STRING>
             |   |     |   +-expr=
-            |   |     |   | +-ColumnRef(type=STRUCT<middle STRUCT<key STRING>>, column=cte.$my_row$scanrow#14)
+            |   |     |   | +-ColumnRef(type=STRUCT<middle STRUCT<key STRING>>, column=cte.$my_row$scanrow#15)
             |   |     |   +-field_idx=0
             |   |     +-field_idx=0
             |   +-input_scan=
-            |     +-WithRefScan(column_list=[cte.$my_row$scanrow#14], with_query_name="cte")
+            |     +-WithRefScan(column_list=[cte.$my_row$scanrow#15], with_query_name="cte")
             +-right_scan=
               +-ProjectScan
                 +-column_list=[$pipe_select.k2#8]
@@ -3416,11 +3416,11 @@ QueryStmt
                 |     | +-GetStructField
                 |     |   +-type=STRUCT<key STRING>
                 |     |   +-expr=
-                |     |   | +-ColumnRef(type=STRUCT<middle STRUCT<key STRING>>, column=cte.$my_row$scanrow#15)
+                |     |   | +-ColumnRef(type=STRUCT<middle STRUCT<key STRING>>, column=cte.$my_row$scanrow#16)
                 |     |   +-field_idx=0
                 |     +-field_idx=0
                 +-input_scan=
-                  +-WithRefScan(column_list=[cte.$my_row$scanrow#15], with_query_name="cte")
+                  +-WithRefScan(column_list=[cte.$my_row$scanrow#16], with_query_name="cte")
 ==
 
 # RowType can propagate through SampleScan.
@@ -3893,26 +3893,26 @@ QueryStmt
         |     +-type_annotation_map=<{Collation:"und:ci"}>
         |     +-subquery_type=SCALAR
         |     +-parameter_list=
-        |     | +-ColumnRef(type=STRUCT<string_ci STRING>, type_annotation_map=<{Collation:"und:ci"}>, column=CollatedTableLazy.$row$scanrow#6<{Collation:"und:ci"}>)
+        |     | +-ColumnRef(type=STRUCT<string_ci STRING>, type_annotation_map=<{Collation:"und:ci"}>, column=CollatedTableLazy.$row$scanrow#7<{Collation:"und:ci"}>)
         |     +-subquery=
         |       +-ProjectScan
-        |         +-column_list=[$expr_subquery.$CT$scanrow#8<{Collation:"und:ci"}>]
+        |         +-column_list=[$expr_subquery.$CT$scanrow#6<{Collation:"und:ci"}>]
         |         +-expr_list=
-        |         | +-$CT$scanrow#8 := ColumnRef(type=STRUCT<string_ci STRING>, type_annotation_map=<{Collation:"und:ci"}>, column=CollatedTableLazy.$row$scanrow#6<{Collation:"und:ci"}>, is_correlated=TRUE)
+        |         | +-$CT$scanrow#6 := ColumnRef(type=STRUCT<string_ci STRING>, type_annotation_map=<{Collation:"und:ci"}>, column=CollatedTableLazy.$row$scanrow#7<{Collation:"und:ci"}>, is_correlated=TRUE)
         |         +-input_scan=
         |           +-SingleRowScan
         +-input_scan=
           +-ProjectScan
-            +-column_list=[CollatedTableLazy.$row$scanrow#6<{Collation:"und:ci"}>]
+            +-column_list=[CollatedTableLazy.$row$scanrow#7<{Collation:"und:ci"}>]
             +-expr_list=
-            | +-$row$scanrow#6 :=
+            | +-$row$scanrow#7 :=
             |   +-MakeStruct
             |     +-type=STRUCT<string_ci STRING>
             |     +-type_annotation_map=<{Collation:"und:ci"}>
             |     +-field_list=
-            |       +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=CollatedTableLazy.string_ci#7{Collation:"und:ci"})
+            |       +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=CollatedTableLazy.string_ci#8{Collation:"und:ci"})
             +-input_scan=
-              +-TableScan(column_list=[CollatedTableLazy.string_ci#7{Collation:"und:ci"}], table=CollatedTableLazy, alias="CT", table_column_list=[CollatedTable.string_ci])
+              +-TableScan(column_list=[CollatedTableLazy.string_ci#8{Collation:"und:ci"}], table=CollatedTableLazy, alias="CT", table_column_list=[CollatedTable.string_ci])
 ==
 
 # Annotated column in recursive RowType.
@@ -4230,3 +4230,219 @@ QueryStmt
         |       +-ColumnRef(type=INT64, column=KeyValueLazy.Key#5)
         +-input_scan=
           +-TableScan(column_list=[KeyValueLazy.Key#5], table=KeyValueLazy, alias="T", table_column_list=[KeyValueLazy.Key])
+==
+
+# Reading a field of a ROW returned by a scalar subquery.
+SELECT (SELECT T FROM KeyValueLazy T LIMIT 1).Key
+--
+QueryStmt
++-output_column_list=
+| +-$query.Key#2 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.Key#2]
+    +-expr_list=
+    | +-Key#2 :=
+    |   +-GetRowField
+    |     +-type=INT64
+    |     +-expr=
+    |     | +-SubqueryExpr
+    |     |   +-type=ROW<KeyValueLazy>
+    |     |   +-subquery_type=SCALAR
+    |     |   +-subquery=
+    |     |     +-LimitOffsetScan
+    |     |       +-column_list=[KeyValueLazy.$row#1]
+    |     |       +-input_scan=
+    |     |       | +-ProjectScan
+    |     |       |   +-column_list=[KeyValueLazy.$row#1]
+    |     |       |   +-input_scan=
+    |     |       |     +-TableScan(column_list=[KeyValueLazy.$row#1], table=KeyValueLazy, alias="T", read_as_row_type=TRUE)
+    |     |       +-limit=
+    |     |         +-Literal(type=INT64, value=1)
+    |     +-column=KeyValueLazy.Key
+    +-input_scan=
+      +-SingleRowScan
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$query.Key#2 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.Key#2]
+    +-expr_list=
+    | +-Key#2 :=
+    |   +-GetStructField
+    |     +-type=INT64
+    |     +-expr=
+    |     | +-SubqueryExpr
+    |     |   +-type=STRUCT<Key INT64>
+    |     |   +-subquery_type=SCALAR
+    |     |   +-subquery=
+    |     |     +-LimitOffsetScan
+    |     |       +-column_list=[KeyValueLazy.$row$scanrow#3]
+    |     |       +-input_scan=
+    |     |       | +-ProjectScan
+    |     |       |   +-column_list=[KeyValueLazy.$row$scanrow#3]
+    |     |       |   +-input_scan=
+    |     |       |     +-ProjectScan
+    |     |       |       +-column_list=[KeyValueLazy.$row$scanrow#3]
+    |     |       |       +-expr_list=
+    |     |       |       | +-$row$scanrow#3 :=
+    |     |       |       |   +-MakeStruct
+    |     |       |       |     +-type=STRUCT<Key INT64>
+    |     |       |       |     +-field_list=
+    |     |       |       |       +-ColumnRef(type=INT64, column=KeyValueLazy.Key#4)
+    |     |       |       +-input_scan=
+    |     |       |         +-TableScan(column_list=[KeyValueLazy.Key#4], table=KeyValueLazy, alias="T", table_column_list=[KeyValueLazy.Key])
+    |     |       +-limit=
+    |     |         +-Literal(type=INT64, value=1)
+    |     +-field_idx=0
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Same, with a correlated scalar subquery.
+SELECT (SELECT T).Key
+FROM KeyValueLazy T
+--
+QueryStmt
++-output_column_list=
+| +-$query.Key#3 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.Key#3]
+    +-expr_list=
+    | +-Key#3 :=
+    |   +-GetRowField
+    |     +-type=INT64
+    |     +-expr=
+    |     | +-SubqueryExpr
+    |     |   +-type=ROW<KeyValueLazy>
+    |     |   +-subquery_type=SCALAR
+    |     |   +-parameter_list=
+    |     |   | +-ColumnRef(type=ROW<KeyValueLazy>, column=KeyValueLazy.$row#1)
+    |     |   +-subquery=
+    |     |     +-ProjectScan
+    |     |       +-column_list=[$expr_subquery.T#2]
+    |     |       +-expr_list=
+    |     |       | +-T#2 := ColumnRef(type=ROW<KeyValueLazy>, column=KeyValueLazy.$row#1, is_correlated=TRUE)
+    |     |       +-input_scan=
+    |     |         +-SingleRowScan
+    |     +-column=KeyValueLazy.Key
+    +-input_scan=
+      +-TableScan(column_list=[KeyValueLazy.$row#1], table=KeyValueLazy, alias="T", read_as_row_type=TRUE)
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$query.Key#3 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.Key#3]
+    +-expr_list=
+    | +-Key#3 :=
+    |   +-GetStructField
+    |     +-type=INT64
+    |     +-expr=
+    |     | +-SubqueryExpr
+    |     |   +-type=STRUCT<Key INT64>
+    |     |   +-subquery_type=SCALAR
+    |     |   +-parameter_list=
+    |     |   | +-ColumnRef(type=STRUCT<Key INT64>, column=KeyValueLazy.$row$scanrow#5)
+    |     |   +-subquery=
+    |     |     +-ProjectScan
+    |     |       +-column_list=[$expr_subquery.$T$scanrow#4]
+    |     |       +-expr_list=
+    |     |       | +-$T$scanrow#4 := ColumnRef(type=STRUCT<Key INT64>, column=KeyValueLazy.$row$scanrow#5, is_correlated=TRUE)
+    |     |       +-input_scan=
+    |     |         +-SingleRowScan
+    |     +-field_idx=0
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[KeyValueLazy.$row$scanrow#5]
+        +-expr_list=
+        | +-$row$scanrow#5 :=
+        |   +-MakeStruct
+        |     +-type=STRUCT<Key INT64>
+        |     +-field_list=
+        |       +-ColumnRef(type=INT64, column=KeyValueLazy.Key#6)
+        +-input_scan=
+          +-TableScan(column_list=[KeyValueLazy.Key#6], table=KeyValueLazy, alias="T", table_column_list=[KeyValueLazy.Key])
+==
+
+# Annotation propagated through a field read on a scalar subquery.
+# TODO: Enable SQL Builder when it supports STRUCTs+annotations.
+[no_run_sqlbuilder]
+[language_features=MAXIMUM,+ROW_TYPE,+ANNOTATION_FRAMEWORK,+COLLATION_SUPPORT]
+SELECT (SELECT CT FROM CollatedTableLazy CT LIMIT 1).string_ci
+--
+QueryStmt
++-output_column_list=
+| +-$query.string_ci#2{Collation:"und:ci"} AS string_ci [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.string_ci#2{Collation:"und:ci"}]
+    +-expr_list=
+    | +-string_ci#2 :=
+    |   +-GetRowField
+    |     +-type=STRING
+    |     +-type_annotation_map={Collation:"und:ci"}
+    |     +-expr=
+    |     | +-SubqueryExpr
+    |     |   +-type=ROW<CollatedTableLazy>
+    |     |   +-subquery_type=SCALAR
+    |     |   +-subquery=
+    |     |     +-LimitOffsetScan
+    |     |       +-column_list=[CollatedTableLazy.$row#1]
+    |     |       +-input_scan=
+    |     |       | +-ProjectScan
+    |     |       |   +-column_list=[CollatedTableLazy.$row#1]
+    |     |       |   +-input_scan=
+    |     |       |     +-TableScan(column_list=[CollatedTableLazy.$row#1], table=CollatedTableLazy, alias="CT", read_as_row_type=TRUE)
+    |     |       +-limit=
+    |     |         +-Literal(type=INT64, value=1)
+    |     +-column=CollatedTable.string_ci
+    +-input_scan=
+      +-SingleRowScan
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$query.string_ci#2{Collation:"und:ci"} AS string_ci [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.string_ci#2{Collation:"und:ci"}]
+    +-expr_list=
+    | +-string_ci#2 :=
+    |   +-GetStructField
+    |     +-type=STRING
+    |     +-type_annotation_map={Collation:"und:ci"}
+    |     +-expr=
+    |     | +-SubqueryExpr
+    |     |   +-type=STRUCT<string_ci STRING>
+    |     |   +-type_annotation_map=<{Collation:"und:ci"}>
+    |     |   +-subquery_type=SCALAR
+    |     |   +-subquery=
+    |     |     +-LimitOffsetScan
+    |     |       +-column_list=[CollatedTableLazy.$row$scanrow#3<{Collation:"und:ci"}>]
+    |     |       +-input_scan=
+    |     |       | +-ProjectScan
+    |     |       |   +-column_list=[CollatedTableLazy.$row$scanrow#3<{Collation:"und:ci"}>]
+    |     |       |   +-input_scan=
+    |     |       |     +-ProjectScan
+    |     |       |       +-column_list=[CollatedTableLazy.$row$scanrow#3<{Collation:"und:ci"}>]
+    |     |       |       +-expr_list=
+    |     |       |       | +-$row$scanrow#3 :=
+    |     |       |       |   +-MakeStruct
+    |     |       |       |     +-type=STRUCT<string_ci STRING>
+    |     |       |       |     +-type_annotation_map=<{Collation:"und:ci"}>
+    |     |       |       |     +-field_list=
+    |     |       |       |       +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=CollatedTableLazy.string_ci#4{Collation:"und:ci"})
+    |     |       |       +-input_scan=
+    |     |       |         +-TableScan(column_list=[CollatedTableLazy.string_ci#4{Collation:"und:ci"}], table=CollatedTableLazy, alias="CT", table_column_list=[CollatedTable.string_ci])
+    |     |       +-limit=
+    |     |         +-Literal(type=INT64, value=1)
+    |     +-field_idx=0
+    +-input_scan=
+      +-SingleRowScan

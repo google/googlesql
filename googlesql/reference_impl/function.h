@@ -751,7 +751,7 @@ class BuiltinScalarFunction : public ScalarFunctionBody {
   // Function arguments which cannot be represented as `googlesql::Value`,
   // such as `InlineLambdaArg`. Order and position of the non-value arguments is
   // preserved by using nullopt in place of Value-coercible arguments.
-  const std::vector<googlesql_base::optional_ref<AlgebraArg>>& extended_args() const {
+  const std::vector<absl::optional_ref<AlgebraArg>>& extended_args() const {
     return extended_args_;
   }
 
@@ -786,7 +786,7 @@ class BuiltinScalarFunction : public ScalarFunctionBody {
                        absl::Span<const std::unique_ptr<AlgebraArg>> arguments);
 
   FunctionKind kind_;
-  std::vector<googlesql_base::optional_ref<AlgebraArg>> extended_args_;
+  std::vector<absl::optional_ref<AlgebraArg>> extended_args_;
 };
 
 // Abstract built-in Table Valued Function.

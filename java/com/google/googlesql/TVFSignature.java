@@ -17,6 +17,7 @@
 
 package com.google.googlesql;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static java.util.stream.Collectors.joining;
 
 import com.google.auto.value.AutoValue;
@@ -26,6 +27,7 @@ import com.google.googlesql.DeprecationWarningProtos.DeprecationWarning.Kind;
 import com.google.googlesql.DeprecationWarningProtos.FreestandingDeprecationWarning;
 import com.google.googlesql.ErrorLocationOuterClass.ErrorLocation;
 import com.google.googlesql.ErrorLocationOuterClass.ErrorSource;
+import com.google.googlesql.FunctionArgumentType.FunctionArgumentTypeOptions;
 import com.google.googlesql.FunctionProtos.TVFArgumentProto;
 import com.google.googlesql.FunctionProtos.TVFConnectionProto;
 import com.google.googlesql.FunctionProtos.TVFDescriptorProto;
@@ -33,6 +35,8 @@ import com.google.googlesql.FunctionProtos.TVFGraphProto;
 import com.google.googlesql.FunctionProtos.TVFModelProto;
 import com.google.googlesql.FunctionProtos.TVFSignatureOptionsProto;
 import com.google.googlesql.FunctionProtos.TVFSignatureProto;
+import com.google.googlesql.GoogleSQLFunctions.FunctionEnums.ArgumentCardinality;
+import com.google.googlesql.GoogleSQLFunctions.SignatureArgumentKind;
 import com.google.googlesql.GoogleSQLType.TypeKind;
 import java.io.Serializable;
 import java.util.Objects;
@@ -361,6 +365,7 @@ public final class TVFSignature implements Serializable {
     private final TVFConnection connection;
     private final TVFDescriptor descriptor;
     private final TVFGraph graph;
+    @Nullable private final FunctionArgumentType lambda;
 
     public TVFArgument(
         ValueWithType scalar,
@@ -369,12 +374,28 @@ public final class TVFSignature implements Serializable {
         TVFConnection connection,
         TVFDescriptor descriptor,
         TVFGraph graph) {
+      this(scalar, relation, model, connection, descriptor, graph, /* lambda= */ null);
+    }
+
+    public TVFArgument(
+        ValueWithType scalar,
+        TVFRelation relation,
+        TVFModel model,
+        TVFConnection connection,
+        TVFDescriptor descriptor,
+        TVFGraph graph,
+        @Nullable FunctionArgumentType lambda) {
+      checkArgument(
+          lambda == null || lambda.getKind() == SignatureArgumentKind.ARG_KIND_LAMBDA,
+          "Expected ARG_KIND_LAMBDA, got %s",
+          lambda);
       this.scalar = scalar;
       this.relation = relation;
       this.model = model;
       this.connection = connection;
       this.descriptor = descriptor;
       this.graph = graph;
+      this.lambda = lambda;
     }
 
     /** Deserializes an argument from a proto. */
@@ -401,7 +422,11 @@ public final class TVFSignature implements Serializable {
               : null;
       TVFGraph graph =
           proto.hasGraphArgument() ? TVFGraph.deserialize(proto.getGraphArgument()) : null;
-      return new TVFArgument(arg, relation, model, connection, descriptor, graph);
+      FunctionArgumentType lambda =
+          proto.hasLambdaArgument()
+              ? FunctionArgumentType.deserialize(proto.getLambdaArgument(), pools)
+              : null;
+      return new TVFArgument(arg, relation, model, connection, descriptor, graph, lambda);
     }
 
     /** Serializes this argument to a proto. */
@@ -424,6 +449,9 @@ public final class TVFSignature implements Serializable {
       }
       if (graph != null) {
         builder.setGraphArgument(graph.serialize());
+      }
+      if (lambda != null) {
+        builder.setLambdaArgument(lambda.serialize(fileDescriptorSetsBuilder));
       }
       return builder.build();
     }
@@ -452,6 +480,17 @@ public final class TVFSignature implements Serializable {
       if (graph != null) {
         return graph.toString();
       }
+      if (lambda != null) {
+        // Print just the function type, without the argument name or other options, to match
+        // TVFInputArgumentType::DebugString() in C++.
+        return new FunctionArgumentType(
+                lambda.getLambdaArgumentTypes(),
+                lambda.getLambdaBodyType(),
+                FunctionArgumentTypeOptions.builder()
+                    .setCardinality(ArgumentCardinality.REQUIRED)
+                    .build())
+            .debugString();
+      }
       return "TVFArgument";
     }
 
@@ -469,12 +508,21 @@ public final class TVFSignature implements Serializable {
           && Objects.equals(model, that.model)
           && Objects.equals(connection, that.connection)
           && Objects.equals(descriptor, that.descriptor)
-          && Objects.equals(graph, that.graph);
+          && Objects.equals(graph, that.graph)
+          && Objects.equals(lambdaDebugString(), that.lambdaDebugString());
     }
 
     @Override
     public int hashCode() {
-      return Objects.hash(scalar, relation, model, connection, descriptor, graph);
+      return Objects.hash(
+          scalar, relation, model, connection, descriptor, graph, lambdaDebugString());
+    }
+
+    // FunctionArgumentType doesn't implement equals() or hashCode(), so compare lambdas by their
+    // verbose debug strings.
+    @Nullable
+    private String lambdaDebugString() {
+      return lambda == null ? null : lambda.debugString(/* verbose= */ true);
     }
   }
 

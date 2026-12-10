@@ -1300,3 +1300,134 @@ QueryStmt
         |   +-input_scan=
         |     +-SingleRowScan
         +-output_column_list=[$union_all1.$col1#3]
+==
+
+# Unordered subquery with ORDER BY before selected empty Pipe IF: check both
+# pre-rewrite and post-PipeIfRewriter is_ordered flags.
+# TODO: OrderByScan currently retains stale is_ordered=TRUE before
+# and after PipeIfRewriter (so the rewritten query root becomes ordered).
+[enabled_ast_rewrites=DEFAULTS]
+FROM (
+  FROM KeyValue
+  |> ORDER BY Key
+  |> IF true THEN ()
+)
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
++-query=
+  +-PipeIfScan
+    +-column_list=KeyValue.[Key#1, Value#2]
+    +-input_scan=
+    | +-OrderByScan
+    |   +-column_list=KeyValue.[Key#1, Value#2]
+    |   +-is_ordered=TRUE
+    |   +-input_scan=
+    |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-selected_case=0
+    +-if_case_list=
+      +-PipeIfCase
+        +-condition=
+        | +-Literal(type=BOOL, value=true)
+        +-subpipeline_sql="()"
+        +-subpipeline=
+          +-Subpipeline
+            +-scan=
+              +-SubpipelineInputScan(column_list=KeyValue.[Key#1, Value#2])
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
++-query=
+  +-OrderByScan
+    +-column_list=KeyValue.[Key#1, Value#2]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+==
+
+# Unordered subquery with ORDER BY + LIMIT before selected Pipe IF: check both
+# pre-rewrite and post-PipeIfRewriter is_ordered flags.
+# TODO: LimitOffsetScan currently retains stale is_ordered=TRUE
+# before and after PipeIfRewriter.
+[enabled_ast_rewrites=DEFAULTS]
+FROM (
+  FROM KeyValue
+  |> ORDER BY Key
+  |> LIMIT 5
+  |> IF true THEN (
+       |> SELECT Key
+     )
+)
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
++-query=
+  +-PipeIfScan
+    +-column_list=[KeyValue.Key#1]
+    +-input_scan=
+    | +-LimitOffsetScan
+    |   +-column_list=[KeyValue.Key#1]
+    |   +-is_ordered=TRUE
+    |   +-input_scan=
+    |   | +-OrderByScan
+    |   |   +-column_list=[KeyValue.Key#1]
+    |   |   +-is_ordered=TRUE
+    |   |   +-input_scan=
+    |   |   | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+    |   |   +-order_by_item_list=
+    |   |     +-OrderByItem
+    |   |       +-column_ref=
+    |   |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    |   +-limit=
+    |     +-Literal(type=INT64, value=5)
+    +-selected_case=0
+    +-if_case_list=
+      +-PipeIfCase
+        +-condition=
+        | +-Literal(type=BOOL, value=true)
+        +-subpipeline_sql="(\n       |> SELECT Key\n     )"
+        +-subpipeline=
+          +-Subpipeline
+            +-scan=
+              +-ProjectScan
+                +-column_list=[KeyValue.Key#1]
+                +-input_scan=
+                  +-SubpipelineInputScan(column_list=[KeyValue.Key#1])
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[KeyValue.Key#1]
+    +-input_scan=
+      +-LimitOffsetScan
+        +-column_list=[KeyValue.Key#1]
+        +-is_ordered=TRUE
+        +-input_scan=
+        | +-OrderByScan
+        |   +-column_list=[KeyValue.Key#1]
+        |   +-is_ordered=TRUE
+        |   +-input_scan=
+        |   | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+        |   +-order_by_item_list=
+        |     +-OrderByItem
+        |       +-column_ref=
+        |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        +-limit=
+          +-Literal(type=INT64, value=5)

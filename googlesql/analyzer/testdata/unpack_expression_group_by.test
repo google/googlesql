@@ -2463,3 +2463,92 @@ GROUP BY **COLUMNS(['bogus'])
 ERROR: Name bogus not found in the current scope [at 3:12]
 GROUP BY **COLUMNS(['bogus'])
            ^
+==
+
+# A name that exists only in an outer query is an error, not a correlated
+# reference; a value table without fields is addressable by its alias.
+SELECT (SELECT COUNT(*) FROM (SELECT 1 AS x) GROUP BY **COLUMNS(['Key']))
+FROM KeyValue
+--
+ERROR: Name Key provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 1:57]
+SELECT (SELECT COUNT(*) FROM (SELECT 1 AS x) GROUP BY **COLUMNS(['Key']))
+                                                        ^
+==
+
+SELECT e, COUNT(*) FROM UNNEST([1, 1, 2]) AS e GROUP BY **COLUMNS(['e'])
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.e#3 AS e [INT64]
+| +-$aggregate.$agg1#2 AS `$col2` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$groupby.e#3, $aggregate.$agg1#2]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$groupby.e#3, $aggregate.$agg1#2]
+        +-input_scan=
+        | +-ArrayScan
+        |   +-column_list=[$array.e#1]
+        |   +-array_expr_list=
+        |   | +-Literal(type=ARRAY<INT64>, value=[1, 1, 2])
+        |   +-element_column_list=[$array.e#1]
+        +-group_by_list=
+        | +-e#3 := ColumnRef(type=INT64, column=$array.e#1)
+        +-aggregate_list=
+          +-$agg1#2 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  a_1 AS e,
+  COUNT(*) AS a_3
+FROM
+  UNNEST(ARRAY< INT64 >[1, 1, 2] AS a_1)
+GROUP BY 1;
+==
+
+# The same for the GROUP BY modifiers of a multi-level aggregate function.
+SELECT (SELECT ARRAY_AGG(MAX(x) GROUP BY **COLUMNS(['Key']))
+        FROM (SELECT 1 AS x))
+FROM KeyValue
+--
+ERROR: Name Key provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 1:44]
+SELECT (SELECT ARRAY_AGG(MAX(x) GROUP BY **COLUMNS(['Key']))
+                                           ^
+==
+
+SELECT ARRAY_AGG(MAX(e) GROUP BY **COLUMNS(['e']))
+FROM UNNEST([1, 1, 2]) AS e
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#4 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#4]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#4]
+        +-input_scan=
+        | +-ArrayScan
+        |   +-column_list=[$array.e#1]
+        |   +-array_expr_list=
+        |   | +-Literal(type=ARRAY<INT64>, value=[1, 1, 2])
+        |   +-element_column_list=[$array.e#1]
+        +-aggregate_list=
+          +-$agg1#4 :=
+            +-AggregateFunctionCall(GoogleSQL:array_agg(INT64) -> ARRAY<INT64>)
+              +-ColumnRef(type=INT64, column=$aggregate.$agg1#3)
+              +-group_by_list=
+              | +-$groupbymod#2 := ColumnRef(type=INT64, column=$array.e#1)
+              +-group_by_aggregate_list=
+                +-$agg1#3 :=
+                  +-AggregateFunctionCall(GoogleSQL:max(INT64) -> INT64)
+                    +-ColumnRef(type=INT64, column=$array.e#1)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_AGG(MAX(a_1)
+    GROUP BY a_1) AS a_2
+FROM
+  UNNEST(ARRAY< INT64 >[1, 1, 2] AS a_1);

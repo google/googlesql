@@ -1006,6 +1006,52 @@ GROUP BY int64_val
 ERROR: generic::out_of_range: Limit requires non-negative count
 ==
 
+[name=aggregation_order_by_limit_param_null]
+[parameters=CAST(NULL AS INT64) as lmt]
+SELECT int64_val,
+       ARRAY_AGG(uint64_val ORDER BY uint64_val LIMIT @lmt),
+       STRING_AGG(string_val ORDER BY string_val LIMIT @lmt)
+FROM TestTable
+GROUP BY int64_val
+--
+ERROR: generic::out_of_range: Limit requires non-null count
+==
+
+[required_features=LIMIT_IN_AGGREGATE]
+[name=aggregation_limit_param_null]
+[parameters=CAST(NULL AS INT64) as lmt]
+SELECT int64_val,
+       ARRAY_AGG(uint64_val LIMIT @lmt),
+       STRING_AGG(string_val LIMIT @lmt)
+FROM TestTable
+GROUP BY int64_val
+--
+ERROR: generic::out_of_range: Limit requires non-null count
+==
+
+[required_features=LIMIT_IN_AGGREGATE,LIMIT_OFFSET_EXPRESSIONS]
+[name=aggregation_limit_null]
+SELECT int64_val,
+       ARRAY_AGG(uint64_val LIMIT NULL),
+       STRING_AGG(string_val LIMIT NULL)
+FROM TestTable
+GROUP BY int64_val
+--
+ERROR: generic::out_of_range: Limit requires non-null count
+==
+
+[required_features=ORDER_BY_IN_AGGREGATE,LIMIT_IN_AGGREGATE,LIMIT_OFFSET_EXPRESSIONS]
+[name=aggregation_order_by_limit_expr_null]
+[parameters=CAST(NULL AS INT64) as lmt]
+SELECT int64_val,
+       ARRAY_AGG(uint64_val ORDER BY uint64_val LIMIT COALESCE(@lmt, NULL)),
+       STRING_AGG(string_val ORDER BY string_val LIMIT COALESCE(@lmt, NULL))
+FROM TestTable
+GROUP BY int64_val
+--
+ERROR: generic::out_of_range: Limit requires non-null count
+==
+
 [required_features=ORDER_BY_IN_AGGREGATE,LIMIT_IN_AGGREGATE]
 [name=aggregation_order_by_limit_same_values]
 SELECT key,

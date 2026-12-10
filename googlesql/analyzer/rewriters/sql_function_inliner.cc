@@ -48,6 +48,7 @@
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "googlesql/resolved_ast/resolved_node_kind.pb.h"
 #include "googlesql/resolved_ast/rewrite_utils.h"
+#include "absl/algorithm/container.h"
 #include "absl/base/no_destructor.h"
 #include "absl/base/nullability.h"
 #include "absl/container/flat_hash_map.h"
@@ -76,6 +77,13 @@ using ArgReplacement =
                  const ResolvedWithEntry*, const ResolvedFunctionArgument*>;
 using ArgNameToNodeMap =
     absl::flat_hash_map</*argument_name=*/std::string, ArgReplacement>;
+
+// Returns true if `arg` is a scalar argument of an analysis-only type (see
+// Type::IsAnalysisOnlyType). Such an argument is consumed when the TVF body is
+// resolved and has no runtime value, so the inliner has nothing to pass.
+bool IsAnalysisOnlyArg(const ResolvedFunctionArgument& arg) {
+  return arg.expr() != nullptr && arg.expr()->type()->IsAnalysisOnlyType();
+}
 
 // Returns true if `gen_arg` is a function-typed argument supported by inlining
 // (an inline lambda or a forwarded FUNCTION parameter). Returns an internal
@@ -139,24 +147,17 @@ class ResolvedArgumentRefReplacer : public ResolvedASTRewriteVisitor {
   // Substitutes all parameter references from `argument_map` in `body` and
   // fixes up outer column correlation. `fn_builder` must be non-null when
   // `argument_map` can contain `ResolvedFunctionArgument*` entries (needed for
-  // SAFE-mode lambda calls). If `referenced_fn_args` is non-null, inserts the
-  // names of function-typed parameters referenced in `body`.
+  // SAFE-mode lambda calls).
   template <typename T>
   static absl::StatusOr<std::unique_ptr<const std::remove_const_t<T>>> Replace(
       std::unique_ptr<T> body, const ArgNameToNodeMap& argument_map,
       ColumnFactory& column_factory,
-      FunctionCallBuilder* /*absl_nullable*/ fn_builder = nullptr,
-      absl::flat_hash_set<std::string>* /*absl_nullable*/ referenced_fn_args =
-          nullptr) {
+      FunctionCallBuilder* /*absl_nullable*/ fn_builder = nullptr) {
     using NodeT = std::remove_const_t<T>;
     ResolvedArgumentRefReplacer replacer(argument_map, column_factory,
                                          fn_builder);
     GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const NodeT> replaced,
                      replacer.VisitAll<NodeT>(std::move(body)));
-    if (referenced_fn_args != nullptr) {
-      referenced_fn_args->insert(replacer.referenced_fn_args_.begin(),
-                                 replacer.referenced_fn_args_.end());
-    }
     return CorrelateOuterColumns(std::move(replaced),
                                  std::move(replacer.outer_columns_));
   }
@@ -194,12 +195,11 @@ class ResolvedArgumentRefReplacer : public ResolvedASTRewriteVisitor {
     return absl::OkStatus();
   }
 
-  // Looks up a function-typed parameter in `argument_map_`, rejects references
-  // inside embedded WITH clauses, and records the parameter as referenced.
-  // Returns nullptr if `function` is not a function-typed parameter of the
-  // function currently being inlined.
+  // Looks up a function-typed parameter in `argument_map_` and rejects
+  // references inside embedded WITH clauses. Returns nullptr if `function` is
+  // not a function-typed parameter of the function currently being inlined.
   absl::StatusOr<const ResolvedFunctionArgument* /*absl_nullable*/>
-  LookupAndRecordFunctionArg(const Function* /*absl_nullable*/ function) {
+  LookupFunctionArg(const Function* /*absl_nullable*/ function) {
     if (function == nullptr || !function->IsFunctionTypedParameter()) {
       return nullptr;
     }
@@ -215,7 +215,6 @@ class ResolvedArgumentRefReplacer : public ResolvedASTRewriteVisitor {
         << "Unexpected argument kind for function-typed parameter: "
         << function->Name();
     GOOGLESQL_RETURN_IF_ERROR(CheckNotInEmbeddedWith());
-    referenced_fn_args_.insert(function->Name());
     return *fn_arg;
   }
 
@@ -306,7 +305,7 @@ class ResolvedArgumentRefReplacer : public ResolvedASTRewriteVisitor {
   PostVisitResolvedFunctionCall(
       std::unique_ptr<const ResolvedFunctionCall> node) override {
     GOOGLESQL_ASSIGN_OR_RETURN(const ResolvedFunctionArgument* fn_arg,
-                     LookupAndRecordFunctionArg(node->function()));
+                     LookupFunctionArg(node->function()));
     if (fn_arg == nullptr) {
       return node;
     }
@@ -349,11 +348,10 @@ class ResolvedArgumentRefReplacer : public ResolvedASTRewriteVisitor {
   absl::StatusOr<std::unique_ptr<const ResolvedNode>>
   PostVisitResolvedFunctionArgument(
       std::unique_ptr<const ResolvedFunctionArgument> node) override {
-    GOOGLESQL_ASSIGN_OR_RETURN(
-        const ResolvedFunctionArgument* fn_arg,
-        LookupAndRecordFunctionArg(node->function_ref() != nullptr
-                                       ? node->function_ref()->function()
-                                       : nullptr));
+    GOOGLESQL_ASSIGN_OR_RETURN(const ResolvedFunctionArgument* fn_arg,
+                     LookupFunctionArg(node->function_ref() != nullptr
+                                           ? node->function_ref()->function()
+                                           : nullptr));
     if (fn_arg == nullptr) {
       return node;
     }
@@ -376,11 +374,6 @@ class ResolvedArgumentRefReplacer : public ResolvedASTRewriteVisitor {
   // references inside nested subqueries or lambdas).
   absl::flat_hash_map<ResolvedColumn, /*is_already_correlated=*/bool>
       outer_columns_;
-  // Names of function-typed parameters from `argument_map_` that were actually
-  // referenced in the body; callers compare this count against the number of
-  // passed function arguments to detect dropped lambdas whose captured
-  // correlated parameters may need pruning.
-  absl::flat_hash_set<std::string> referenced_fn_args_;
   // Tracks depth inside embedded WITH entries (CTEs). Argument references and
   // function-typed parameters inside a CTE are rejected because the substituted
   // expression or lambda may reference columns from outside the CTE, and CTE
@@ -425,11 +418,6 @@ class SqlFunctionInlineVisitor : public ResolvedASTRewriteVisitor {
       : column_factory_(column_factory),
         fn_builder_(analyzer_options, catalog, type_factory),
         cte_name_generator_(cte_name_generator) {}
-
-  // Returns true if any inlined call passed a function-typed argument that was
-  // never referenced in the callee body, which can leave unused correlated
-  // parameters in enclosing scopes.
-  bool has_unreferenced_fn_arg() const { return has_unreferenced_fn_arg_; }
 
  private:
   absl::StatusOr<std::unique_ptr<const ResolvedNode>>
@@ -484,7 +472,6 @@ class SqlFunctionInlineVisitor : public ResolvedASTRewriteVisitor {
         call_builder.release_generic_argument_list();
 
     ArgNameToNodeMap arg_map;
-    int num_fn_args = 0;
     std::vector<std::unique_ptr<const ResolvedComputedColumn>>
         with_expr_bindings;
     with_expr_bindings.reserve(num_args);
@@ -499,7 +486,6 @@ class SqlFunctionInlineVisitor : public ResolvedASTRewriteVisitor {
         GOOGLESQL_ASSIGN_OR_RETURN(bool is_fn_arg, IsSupportedFunctionTypedArg(*gen_arg));
         if (is_fn_arg) {
           arg_map[arg_name] = gen_arg;
-          ++num_fn_args;
           continue;
         }
         actual_arg = ToBuilder(std::move(generic_args[i])).release_expr();
@@ -518,14 +504,10 @@ class SqlFunctionInlineVisitor : public ResolvedASTRewriteVisitor {
     // Rewrite the function body so that it references the columns in
     // with_expr_bindings rather than having ResolvedArgumentRefs, and
     // substitutes function-typed parameters.
-    absl::flat_hash_set<std::string> referenced_fn_args;
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedExpr> inlined_body,
-                     ResolvedArgumentRefReplacer::Replace(
-                         std::move(body_expr), arg_map, column_factory_,
-                         &fn_builder_, &referenced_fn_args));
-    if (referenced_fn_args.size() < num_fn_args) {
-      has_unreferenced_fn_arg_ = true;
-    }
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<const ResolvedExpr> inlined_body,
+        ResolvedArgumentRefReplacer::Replace(std::move(body_expr), arg_map,
+                                             column_factory_, &fn_builder_));
 
     // Inline nested function calls in the callee body. Arguments in
     // with_expr_bindings were already visited bottom-up in the caller scope.
@@ -539,7 +521,6 @@ class SqlFunctionInlineVisitor : public ResolvedASTRewriteVisitor {
   ColumnFactory& column_factory_;
   FunctionCallBuilder fn_builder_;
   CteQueryNameGenerator& cte_name_generator_;
-  bool has_unreferenced_fn_arg_ = false;
 };
 
 // A visitor that replaces calls to SQL TVFs with the resolved function body:
@@ -608,6 +589,14 @@ class SqlTableFunctionInlineVisitor : public ResolvedASTRewriteVisitor {
     if (scan->argument_list_size() == 0) {
       return body_scan;
     }
+    // Analysis-only arguments need no processing (see IsAnalysisOnlyArg).
+    if (absl::c_all_of(
+            scan->argument_list(),
+            [](const std::unique_ptr<const ResolvedFunctionArgument>& arg) {
+              return IsAnalysisOnlyArg(*arg);
+            })) {
+      return body_scan;
+    }
 
     const std::vector<std::string>& argument_names =
         tvf->GetAs<SQLTableValuedFunctionInterface>()->GetArgumentNames();
@@ -635,6 +624,9 @@ class SqlTableFunctionInlineVisitor : public ResolvedASTRewriteVisitor {
         return absl::UnimplementedError(
             absl::StrCat("TVF argument #", i + 1, " ('", arg_name,
                          "') is not an argument kind supported by inlining."));
+      }
+      if (IsAnalysisOnlyArg(*arguments[i])) {
+        continue;
       }
       std::vector<std::unique_ptr<const ResolvedColumnRef>> column_refs;
       GOOGLESQL_RETURN_IF_ERROR(CollectColumnRefs(*arguments[i], &column_refs));
@@ -795,11 +787,6 @@ class SqlAggregateFunctionInlineVisitor : public ResolvedASTRewriteVisitor {
         fn_builder_(analyzer_options, catalog, type_factory),
         cte_name_generator_(cte_name_generator) {}
 
-  // Returns true if any inlined call passed a function-typed argument that was
-  // never referenced in the callee body, which can leave unused correlated
-  // parameters in enclosing scopes.
-  bool has_unreferenced_fn_arg() const { return has_unreferenced_fn_arg_; }
-
  private:
   // Inlines a single SQL-defined aggregate call by splitting its arguments
   // into pre-aggregate projections and non-aggregate arguments, promoting the
@@ -906,7 +893,6 @@ class SqlAggregateFunctionInlineVisitor : public ResolvedASTRewriteVisitor {
     // AggregateScan while sharing `body_column_map` so references to them in
     // the post-aggregate body automatically remap to the new column IDs.
     ColumnReplacementMap body_column_map;
-    absl::flat_hash_set<std::string> referenced_fn_args;
     for (const auto& aggr_computed_col : *info.aggregate_expression_list) {
       GOOGLESQL_ASSIGN_OR_RETURN(
           auto new_aggr_computed_col,
@@ -921,9 +907,9 @@ class SqlAggregateFunctionInlineVisitor : public ResolvedASTRewriteVisitor {
       }
       GOOGLESQL_ASSIGN_OR_RETURN(
           std::unique_ptr<const ResolvedComputedColumnBase> replaced_aggr,
-          ResolvedArgumentRefReplacer::Replace(
-              std::move(new_aggr_computed_col), aggregate_args, column_factory_,
-              &fn_builder_, &referenced_fn_args));
+          ResolvedArgumentRefReplacer::Replace(std::move(new_aggr_computed_col),
+                                               aggregate_args, column_factory_,
+                                               &fn_builder_));
       new_aggr_col_list.push_back(replaced_aggr->column());
       new_aggregates.push_back(std::move(replaced_aggr));
     }
@@ -938,10 +924,7 @@ class SqlAggregateFunctionInlineVisitor : public ResolvedASTRewriteVisitor {
     GOOGLESQL_ASSIGN_OR_RETURN(auto post_aggregate_expr,
                      ResolvedArgumentRefReplacer::Replace(
                          std::move(post_aggregate_body), non_aggregate_args,
-                         column_factory_, &fn_builder_, &referenced_fn_args));
-    if (referenced_fn_args.size() < num_fn_args) {
-      has_unreferenced_fn_arg_ = true;
-    }
+                         column_factory_, &fn_builder_));
     return MakeResolvedComputedColumn(computed_builder.column(),
                                       std::move(post_aggregate_expr));
   }
@@ -954,7 +937,12 @@ class SqlAggregateFunctionInlineVisitor : public ResolvedASTRewriteVisitor {
     bool has_inlinable = false;
     for (const auto& column : node->aggregate_list()) {
       GOOGLESQL_RET_CHECK(column->Is<ResolvedComputedColumnImpl>());
-      GOOGLESQL_RET_CHECK(column->expr()->Is<ResolvedAggregateFunctionCall>());
+      if (!column->expr()->Is<ResolvedAggregateFunctionCall>()) {
+        // Preserve WITH GROUP ROWS subqueries unchanged on the AggregateScan.
+        GOOGLESQL_RET_CHECK(column->expr()->Is<ResolvedSubqueryExpr>());
+        inline_infos.push_back(std::nullopt);
+        continue;
+      }
       GOOGLESQL_ASSIGN_OR_RETURN(
           std::optional<SqlFunctionBodyInfo> info,
           ExtractInlineableAggregateInfo(
@@ -1067,7 +1055,6 @@ class SqlAggregateFunctionInlineVisitor : public ResolvedASTRewriteVisitor {
   ColumnFactory& column_factory_;
   FunctionCallBuilder fn_builder_;
   CteQueryNameGenerator& cte_name_generator_;
-  bool has_unreferenced_fn_arg_ = false;
 };
 
 // Rewriter wrapper shared by the scalar UDF and aggregate UDA inlining
@@ -1090,15 +1077,7 @@ class SqlInlinerRewriter : public Rewriter {
     GOOGLESQL_RETURN_IF_ERROR(input->Accept(&cte_name_generator));
     VisitorT rewriter(options, catalog, column_factory, type_factory,
                       cte_name_generator);
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedNode> result,
-                     rewriter.VisitAll(std::move(input)));
-    // Dropping an unreferenced function-typed parameter can leave correlated
-    // columns captured by its lambda unused in enclosing parameter lists.
-    if (rewriter.has_unreferenced_fn_arg()) {
-      GOOGLESQL_ASSIGN_OR_RETURN(result,
-                       PruneUnusedCorrelatedParameters(std::move(result)));
-    }
-    return result;
+    return rewriter.VisitAll(std::move(input));
   }
 
   std::string Name() const override { return name_; }

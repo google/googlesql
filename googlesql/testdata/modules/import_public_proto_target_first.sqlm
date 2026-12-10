@@ -1,0 +1,19 @@
+-- A module for use in test case:
+--
+--    googlesql/common/testdata/import_public_proto.module_test
+--
+-- The files that the last import exposes through 'import public' were already
+-- imported directly, so every type it would add that way is already in the
+-- catalog.  That is not an error.
+
+MODULE import_public_proto_target_first;
+
+IMPORT PROTO 'googlesql/testdata/referenced_schema.proto';
+IMPORT PROTO 'googlesql/testdata/public_import_schema.proto';
+IMPORT PROTO 'googlesql/testdata/transitive_public_import_schema.proto';
+
+CREATE PUBLIC FUNCTION TestTransitivePublicImportPB(a int64)
+AS (
+  NEW googlesql_test.TestTransitivePublicImportPB(
+    NEW googlesql_test.TestReferencedPB(a AS id) AS referenced_pb)
+);

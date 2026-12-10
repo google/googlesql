@@ -17,6 +17,7 @@
 #include "googlesql/public/functions/to_json.h"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -26,7 +27,7 @@
 
 #include "googlesql/common/errors.h"
 #include "googlesql/common/thread_stack.h"
-#include "googlesql/public/functions/json_format.h"
+#include "googlesql/public/functions/json_format_helpers.h"
 #include "googlesql/public/functions/unsupported_fields.pb.h"
 #include "googlesql/public/interval_value.h"
 #include "googlesql/public/json_value.h"
@@ -40,6 +41,7 @@
 #include "googlesql/public/types/type.h"
 #include "googlesql/public/uuid_value.h"
 #include "googlesql/public/value.h"
+#include "googlesql/public/variant_value.h"
 #include "googlesql/base/check.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
@@ -151,26 +153,56 @@ absl::StatusOr<JSONValue> ToJsonFromGraphElement(
     const LanguageOptions& language_options, bool path_as_object,
     int current_nesting_level, bool canonicalize_zero,
     bool reject_nan_infinity_floats,
-    UnsupportedFieldsEnum::UnsupportedFields unsupported_fields);
+    UnsupportedFieldsEnum::UnsupportedFields unsupported_fields,
+    UnsupportedFieldsEnum::UnsupportedFields top_level_unsupported_fields,
+    bool inside_variant, bool* out_unsupported_type);
 
 absl::StatusOr<JSONValue> ToJsonFromGraphPath(
     const Value& value, bool stringify_wide_numbers,
     const LanguageOptions& language_options, bool path_as_object,
     int current_nesting_level, bool canonicalize_zero,
     bool reject_nan_infinity_floats,
-    UnsupportedFieldsEnum::UnsupportedFields unsupported_fields);
+    UnsupportedFieldsEnum::UnsupportedFields unsupported_fields,
+    UnsupportedFieldsEnum::UnsupportedFields top_level_unsupported_fields,
+    bool inside_variant, bool* out_unsupported_type);
+
+// Converts a VariantValueView to JSON. Sets `*out_unsupported_type` to true
+// (if non-null) when failing under `UnsupportedFieldsEnum::FAIL` due to an
+// unsupported nested type.
+absl::StatusOr<JSONValue> ToJsonFromVariantView(
+    const VariantValueView& view, bool stringify_wide_numbers,
+    const LanguageOptions& language_options, bool path_as_object,
+    int current_nesting_level, bool canonicalize_zero,
+    bool reject_nan_infinity_floats,
+    UnsupportedFieldsEnum::UnsupportedFields unsupported_fields,
+    bool* out_unsupported_type);
 
 // Helper function for ToJson except that this function internally keeps
 // tracking of <current_nesting_level> for STRUCT and ARRAY and checks stack
 // space when <current_nesting_level> not less than
 // kNestingLevelStackCheckThreshold. Returns StatusCode::kResourceExhausted when
 // stack overflows.
+//
+// When `inside_variant` is true, unsupported types under
+// `UnsupportedFieldsEnum::FAIL` return an eval error (kOutOfRange) instead of
+// kUnimplemented so SAFE.TO_JSON converts them to SQL NULL.
+// If `out_unsupported_type` is non-null, it is set to true only when a FAIL
+// error is caused by an unsupported type, allowing array callers to distinguish
+// unsupported-type errors from other failures (e.g., stack overflow or
+// malformed JSON).
+// `top_level_unsupported_fields` preserves the caller's original
+// `unsupported_fields` mode across `TYPE_ARRAY` boundaries (which reset
+// `unsupported_fields` to `FAIL`) so nested `VARIANT` values inside composite
+// array elements (e.g., `ARRAY<STRUCT<..., VARIANT>>`) still apply the caller's
+// mode.
 absl::StatusOr<JSONValue> ToJsonHelper(
     const Value& value, bool stringify_wide_numbers,
     const LanguageOptions& language_options, bool path_as_object,
     int current_nesting_level, bool canonicalize_zero,
     bool reject_nan_infinity_floats,
-    UnsupportedFieldsEnum::UnsupportedFields unsupported_fields) {
+    UnsupportedFieldsEnum::UnsupportedFields unsupported_fields,
+    UnsupportedFieldsEnum::UnsupportedFields top_level_unsupported_fields,
+    bool inside_variant, bool* out_unsupported_type) {
   // Check the stack usage iff the <current_neesting_level> not less than
   // kNestingLevelStackCheckThreshold.
   if (current_nesting_level >= kNestingLevelStackCheckThreshold) {
@@ -293,7 +325,8 @@ absl::StatusOr<JSONValue> ToJsonHelper(
             ToJsonHelper(field_value, stringify_wide_numbers, language_options,
                          path_as_object, current_nesting_level + 1,
                          canonicalize_zero, reject_nan_infinity_floats,
-                         unsupported_fields));
+                         unsupported_fields, top_level_unsupported_fields,
+                         inside_variant, out_unsupported_type));
         JSONValueRef member_value_ref = json_value_ref.GetMember(name);
         member_value_ref.Set(std::move(json_member_value));
       }
@@ -307,16 +340,21 @@ absl::StatusOr<JSONValue> ToJsonHelper(
         json_value_ref.GetArrayElement(value.num_elements() - 1);
         int element_index = 0;
         for (const auto& element_value : value.elements()) {
+          bool is_unsupported_element = false;
           auto json_element = ToJsonHelper(
               element_value, stringify_wide_numbers, language_options,
               path_as_object, current_nesting_level + 1, canonicalize_zero,
-              reject_nan_infinity_floats, UnsupportedFieldsEnum::FAIL);
-          if (json_element.status().code() ==
-              absl::StatusCode::kUnimplemented) {
+              reject_nan_infinity_floats, UnsupportedFieldsEnum::FAIL,
+              top_level_unsupported_fields, inside_variant,
+              &is_unsupported_element);
+          if (!json_element.ok() && is_unsupported_element) {
             // The value type is not supported by TO_JSON, and we should
             // handle this entire array field as a whole, e.g. for IGNORE we
             // return just one `NULL`, instead of an `ARRAY(NULL, ...)`.
             if (unsupported_fields == UnsupportedFieldsEnum::FAIL) {
+              if (out_unsupported_type != nullptr) {
+                *out_unsupported_type = true;
+              }
               return json_element.status();
             }
             if (unsupported_fields == UnsupportedFieldsEnum::IGNORE) {
@@ -349,13 +387,15 @@ absl::StatusOr<JSONValue> ToJsonHelper(
       return ToJsonFromGraphElement(
           value, stringify_wide_numbers, language_options, path_as_object,
           current_nesting_level, canonicalize_zero, reject_nan_infinity_floats,
-          unsupported_fields);
+          unsupported_fields, top_level_unsupported_fields, inside_variant,
+          out_unsupported_type);
     }
     case TYPE_GRAPH_PATH: {
       return ToJsonFromGraphPath(
           value, stringify_wide_numbers, language_options, path_as_object,
           current_nesting_level, canonicalize_zero, reject_nan_infinity_floats,
-          unsupported_fields);
+          unsupported_fields, top_level_unsupported_fields, inside_variant,
+          out_unsupported_type);
     }
     case TYPE_RANGE: {
       JSONValue json_value;
@@ -367,7 +407,8 @@ absl::StatusOr<JSONValue> ToJsonHelper(
           ToJsonHelper(value.start(), stringify_wide_numbers, language_options,
                        path_as_object, current_nesting_level + 1,
                        canonicalize_zero, reject_nan_infinity_floats,
-                       unsupported_fields));
+                       unsupported_fields, top_level_unsupported_fields,
+                       inside_variant, out_unsupported_type));
       JSONValueRef member_value_ref = json_value_ref.GetMember("start");
       member_value_ref.Set(std::move(json_member_value));
 
@@ -376,14 +417,35 @@ absl::StatusOr<JSONValue> ToJsonHelper(
           ToJsonHelper(value.end(), stringify_wide_numbers, language_options,
                        path_as_object, current_nesting_level + 1,
                        canonicalize_zero, reject_nan_infinity_floats,
-                       unsupported_fields));
+                       unsupported_fields, top_level_unsupported_fields,
+                       inside_variant, out_unsupported_type));
       member_value_ref = json_value_ref.GetMember("end");
       member_value_ref.Set(std::move(json_member_value));
 
       return json_value;
     }
+    case TYPE_VARIANT: {
+      // TODO: b/542423700 - Pass JSONParsingOptions through VariantValueView
+      // if C++ Value::UnvalidatedJsonString inside VARIANT ever needs
+      // FEATURE_JSON_STRICT_NUMBER_PARSING (SQL JSON values are already
+      // validated before wrapping in VARIANT).
+      GOOGLESQL_ASSIGN_OR_RETURN(VariantValueView view, value.variant_value());
+      return ToJsonFromVariantView(
+          view, stringify_wide_numbers, language_options, path_as_object,
+          current_nesting_level, canonicalize_zero, reject_nan_infinity_floats,
+          top_level_unsupported_fields, out_unsupported_type);
+    }
     default: {
       if (unsupported_fields == UnsupportedFieldsEnum::FAIL) {
+        if (out_unsupported_type != nullptr) {
+          *out_unsupported_type = true;
+        }
+        if (inside_variant) {
+          return MakeEvalError()
+                 << "Unsupported type "
+                 << value.type()->ShortTypeName(language_options.product_mode())
+                 << " for JSON conversion";
+        }
         return ::googlesql_base::UnimplementedErrorBuilder()
                << "Unsupported argument type "
                << value.type()->ShortTypeName(language_options.product_mode())
@@ -407,7 +469,9 @@ absl::StatusOr<JSONValue> ToJsonFromGraphElement(
     const LanguageOptions& language_options, bool path_as_object,
     int current_nesting_level, bool canonicalize_zero,
     bool reject_nan_infinity_floats,
-    UnsupportedFieldsEnum::UnsupportedFields unsupported_fields) {
+    UnsupportedFieldsEnum::UnsupportedFields unsupported_fields,
+    UnsupportedFieldsEnum::UnsupportedFields top_level_unsupported_fields,
+    bool inside_variant, bool* out_unsupported_type) {
   JSONValue json_value;
   JSONValueRef json_value_ref = json_value.GetRef();
   json_value_ref.SetToEmptyObject();
@@ -447,7 +511,8 @@ absl::StatusOr<JSONValue> ToJsonFromGraphElement(
         ToJsonHelper(property_value, stringify_wide_numbers, language_options,
                      path_as_object, current_nesting_level + 1,
                      canonicalize_zero, reject_nan_infinity_floats,
-                     unsupported_fields));
+                     unsupported_fields, top_level_unsupported_fields,
+                     inside_variant, out_unsupported_type));
     properties_ref.GetMember(property_name).Set(std::move(v));
   }
 
@@ -476,7 +541,9 @@ absl::StatusOr<JSONValue> ToJsonFromGraphPath(
     const LanguageOptions& language_options, bool path_as_object,
     int current_nesting_level, bool canonicalize_zero,
     bool reject_nan_infinity_floats,
-    UnsupportedFieldsEnum::UnsupportedFields unsupported_fields) {
+    UnsupportedFieldsEnum::UnsupportedFields unsupported_fields,
+    UnsupportedFieldsEnum::UnsupportedFields top_level_unsupported_fields,
+    bool inside_variant, bool* out_unsupported_type) {
   bool to_json_object = path_as_object;
 
   if (!to_json_object) {
@@ -491,7 +558,9 @@ absl::StatusOr<JSONValue> ToJsonFromGraphPath(
           ToJsonHelper(value.graph_element(i), stringify_wide_numbers,
                        language_options, path_as_object,
                        current_nesting_level + 1, canonicalize_zero,
-                       reject_nan_infinity_floats, unsupported_fields));
+                       reject_nan_infinity_floats, unsupported_fields,
+                       top_level_unsupported_fields, inside_variant,
+                       out_unsupported_type));
       json_value_ref.GetArrayElement(i).Set(std::move(v));
     }
     return json_value;
@@ -507,12 +576,78 @@ absl::StatusOr<JSONValue> ToJsonFromGraphPath(
           ToJsonHelper(value.graph_element(i), stringify_wide_numbers,
                        language_options, path_as_object,
                        current_nesting_level + 1, canonicalize_zero,
-                       reject_nan_infinity_floats, unsupported_fields));
+                       reject_nan_infinity_floats, unsupported_fields,
+                       top_level_unsupported_fields, inside_variant,
+                       out_unsupported_type));
       elements_ref.GetArrayElement(i).Set(std::move(v));
     }
 
     return json_value;
   }
+}
+
+absl::StatusOr<JSONValue> ToJsonFromVariantView(
+    const VariantValueView& view, bool stringify_wide_numbers,
+    const LanguageOptions& language_options, bool path_as_object,
+    int current_nesting_level, bool canonicalize_zero,
+    bool reject_nan_infinity_floats,
+    UnsupportedFieldsEnum::UnsupportedFields unsupported_fields,
+    bool* out_unsupported_type) {
+  if (current_nesting_level >= kNestingLevelStackCheckThreshold) {
+    RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
+  }
+  if (view.IsVariantNull()) {
+    return JSONValue();
+  }
+  if (view.IsObject()) {
+    JSONValue json_value;
+    JSONValueRef json_value_ref = json_value.GetRef();
+    json_value_ref.SetToEmptyObject();
+    GOOGLESQL_RETURN_IF_ERROR(view.ForMembers(
+        [&](absl::string_view key, VariantValueView child) -> absl::Status {
+          GOOGLESQL_ASSIGN_OR_RETURN(JSONValue child_json,
+                           ToJsonFromVariantView(
+                               child, stringify_wide_numbers, language_options,
+                               path_as_object, current_nesting_level + 1,
+                               canonicalize_zero, reject_nan_infinity_floats,
+                               unsupported_fields, out_unsupported_type));
+          json_value_ref.GetMember(key).Set(std::move(child_json));
+          return absl::OkStatus();
+        }));
+    return json_value;
+  }
+  if (view.IsArray()) {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::vector<VariantValueView> elements,
+                     view.GetElements());
+    JSONValue json_value;
+    JSONValueRef json_value_ref = json_value.GetRef();
+    json_value_ref.SetToEmptyArray();
+    for (size_t i = 0; i < elements.size(); ++i) {
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          JSONValue elem_json,
+          ToJsonFromVariantView(elements[i], stringify_wide_numbers,
+                                language_options, path_as_object,
+                                current_nesting_level + 1, canonicalize_zero,
+                                reject_nan_infinity_floats, unsupported_fields,
+                                out_unsupported_type));
+      json_value_ref.GetArrayElement(i).Set(std::move(elem_json));
+    }
+    return json_value;
+  }
+  if (view.IsPrimitive()) {
+    GOOGLESQL_ASSIGN_OR_RETURN(Value primitive_value, view.GetPrimitiveValue());
+    return ToJsonHelper(primitive_value, stringify_wide_numbers,
+                        language_options, path_as_object, current_nesting_level,
+                        canonicalize_zero, reject_nan_infinity_floats,
+                        unsupported_fields, unsupported_fields,
+                        /*inside_variant=*/true, out_unsupported_type);
+  }
+  GOOGLESQL_ASSIGN_OR_RETURN(Value inner_value, view.GetUnprojectedValue());
+  return ToJsonHelper(inner_value, stringify_wide_numbers, language_options,
+                      path_as_object, current_nesting_level, canonicalize_zero,
+                      reject_nan_infinity_floats, unsupported_fields,
+                      unsupported_fields, /*inside_variant=*/true,
+                      out_unsupported_type);
 }
 
 }  // namespace
@@ -525,7 +660,9 @@ absl::StatusOr<JSONValue> ToJson(
   return ToJsonHelper(value, stringify_wide_numbers, language_options,
                       path_as_object, /*current_nesting_level=*/0,
                       canonicalize_zero, reject_nan_infinity_floats,
-                      unsupported_fields);
+                      unsupported_fields, unsupported_fields,
+                      /*inside_variant=*/false,
+                      /*out_unsupported_type=*/nullptr);
 }
 
 }  // namespace functions

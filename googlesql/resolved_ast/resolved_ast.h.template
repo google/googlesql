@@ -180,7 +180,10 @@ class {{node.name}} {{node.class_final}} : public {{node.parent}} {
 {{ field_methods(field, is_from_builder=False) }}
 {{ blank_line }}
 # endfor
+# if node.is_input_ordering_dependent
+  bool IsInputOrderingDependent() const {{node.override_or_final}} { return true; }
 
+# endif
  protected:
 # if node.is_abstract or not node.emit_default_constructor
 {{ ZeroArgCtor(node) }}
@@ -245,6 +248,14 @@ class {{node.name}} {{node.class_final}} : public {{node.parent}} {
 # if node.pipe_input_scan_getter
   const ResolvedScan* GetPipeInputScanImpl(bool mark_accessed) const override {
     return {{node.pipe_input_scan_getter}}_untracked(mark_accessed);
+  }
+
+# endif
+# if node.order_propagating_input_scan_getter
+  const ResolvedScan* GetOrderPropagatingInputScanImpl(
+      bool mark_accessed) const override {
+    return {{node.order_propagating_input_scan_getter}}_untracked(
+        mark_accessed);
   }
 
 # endif

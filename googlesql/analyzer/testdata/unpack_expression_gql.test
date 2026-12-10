@@ -1457,7 +1457,7 @@ select * from graph_table(
   aml
   match (a)
   with a.id as id, a.age as age
-  return 
+  return
   {{distinct **COLUMNS(['age'])|**COLUMNS(['age']), count(*) as c group by age}}
 )
 --
@@ -1910,6 +1910,25 @@ ALTERNATION GROUP: order
 ERROR: Unpack expression (**) is not supported [at 5:12]
   order by **COLUMNS(['id'])
            ^
+==
+
+# A name that exists only in an outer query is an error, not a correlated
+# reference.
+select * from graph_table(
+  aml
+  match (a)
+  with a.id as id
+  return value {
+    match (b)
+    with b.age as age
+    return **COLUMNS(['id'])
+    limit 1
+  } as x
+)
+--
+ERROR: Name id provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 8:14]
+    return **COLUMNS(['id'])
+             ^
 ==
 
 # ** is only allowed as an item of the RETURN / WITH / GROUP BY / ORDER BY

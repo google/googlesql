@@ -789,6 +789,7 @@ absl::Status SampleCatalogImpl::LoadCatalogImpl(
   RETURN_IF_ERROR_UNLESS_DBG(LoadCompositeKeyPropertyGraphs());
   RETURN_IF_ERROR_UNLESS_DBG(LoadPropertyGraphWithDynamicLabelAndProperties());
   RETURN_IF_ERROR_UNLESS_DBG(LoadPropertyGraphWithReadOnlyDynamicProperties());
+  RETURN_IF_ERROR_UNLESS_DBG(LoadPropertyGraphWithKeyDynamicLabel());
   RETURN_IF_ERROR_UNLESS_DBG(
       LoadPropertyGraphWithDynamicMultiLabelsAndProperties());
   RETURN_IF_ERROR_UNLESS_DBG(
@@ -2367,18 +2368,35 @@ absl::Status SampleCatalogImpl::AddTableWithMeasures(
       std::make_move_iterator(analyzer_outputs.begin()),
       std::make_move_iterator(analyzer_outputs.end()));
   if (rows.has_value()) {
-    std::vector<std::vector<Value>> padded_rows = std::move(rows).value();
-    const size_t num_columns = table->NumColumns();
-    // Pad the rows with NULLs for the generated columns (e.g., measures).
-    // This assumes that all generated columns are appended to the table
-    // after all real columns provided in the row data.
-    for (auto& row : padded_rows) {
-      for (size_t i = row.size(); i < num_columns; ++i) {
-        row.push_back(
-            Value::Null(table->GetColumn(static_cast<int>(i))->GetType()));
+    std::vector<std::vector<Value>> contents = std::move(*rows);
+    if (is_value_table) {
+      // TODO: b/350555383 - `UpdateTableRowsWithMeasureValues` does not support
+      // value tables. Their measure columns hold NULL placeholders, so these
+      // tables give correct results only with REWRITE_MEASURE_TYPE, which does
+      // not read measure columns.
+      const size_t num_columns = table->NumColumns();
+      for (auto& row : contents) {
+        for (size_t i = row.size(); i < num_columns; ++i) {
+          row.push_back(
+              Value::Null(table->GetColumn(static_cast<int>(i))->GetType()));
+        }
       }
+    } else {
+      // Measure values are required to evaluate measures directly, without
+      // REWRITE_MEASURE_TYPE.
+      std::vector<int> table_level_row_identity_columns;
+      if (row_identity_column_indices.has_value()) {
+        table_level_row_identity_columns.assign(
+            row_identity_column_indices->begin(),
+            row_identity_column_indices->end());
+      }
+      GOOGLESQL_ASSIGN_OR_RETURN(contents,
+                       UpdateTableRowsWithMeasureValues(
+                           contents, table.get(), measures,
+                           std::move(table_level_row_identity_columns), types_,
+                           analyzer_options.language()));
     }
-    table->SetContents(padded_rows);
+    table->SetContents(contents);
   }
   AddOwnedTable(std::move(table));
   return absl::OkStatus();
@@ -3025,6 +3043,44 @@ absl::Status SampleCatalogImpl::LoadMeasureTablesWithAdvancedExprs(
        {"measure_scalar_subquery",
         "(SELECT SUM(x) FROM UNNEST([1, 2, 3]) AS x)",
         /*is_pseudo_column=*/true}},
+      /*is_value_table=*/false, singlekey_data));
+
+  std::vector<MeasureColumnDef> correlation_boundary_measures = {
+      {"measure_with_subquery_in_expr",
+       "SUM(IF(price IN (SELECT x FROM UNNEST([1, 2]) AS x), price, 0))"},
+      {"measure_with_subquery_in_expr_and_body",
+       "SUM(IF(price IN (SELECT x FROM UNNEST([1, 2]) AS x WHERE x = price), "
+       "price, 0))"},
+      {"measure_with_inline_lambda",
+       "SUM(ARRAY_LENGTH(ARRAY_FILTER([1, 2], e -> e = price)))"},
+      {"measure_with_non_lateral_join_subquery",
+       "SUM(IF(EXISTS(SELECT 1 FROM (SELECT price AS x) AS a JOIN "
+       "(SELECT 1 AS y) AS b ON a.x = price + b.y), price, 0))"},
+      {"measure_with_nested_lambda_in_subquery",
+       "SUM(IF(EXISTS(SELECT 1 FROM UNNEST([1]) WHERE "
+       "ARRAY_LENGTH(ARRAY_FILTER([1, 2], e -> e = price)) > 0), price, 0))"},
+  };
+  AnalyzerOptions correlation_boundary_options = analyzer_options;
+  if (language_options.LanguageFeatureEnabled(FEATURE_LATERAL_JOIN)) {
+    correlation_boundary_options.mutable_language()->EnableLanguageFeature(
+        FEATURE_LATERAL_JOIN);
+    correlation_boundary_measures.push_back(
+        {"measure_with_lateral_join_subquery",
+         "SUM(IF(EXISTS(SELECT 1 FROM UNNEST([1]) AS a CROSS JOIN LATERAL "
+         "(SELECT a + price AS b) AS t), price, 0))"});
+  }
+  GOOGLESQL_RETURN_IF_ERROR(AddTableWithMeasures(
+      correlation_boundary_options, "MeasureTable_CorrelationBoundaries",
+      {new SimpleColumn("MeasureTable_CorrelationBoundaries", "key",
+                        types_->get_int64()),
+       new SimpleColumn("MeasureTable_CorrelationBoundaries", "country",
+                        types_->get_string()),
+       new SimpleColumn("MeasureTable_CorrelationBoundaries", "quantity",
+                        types_->get_int64()),
+       new SimpleColumn("MeasureTable_CorrelationBoundaries", "price",
+                        types_->get_int64())},
+      /*row_identity_column_indices=*/absl::btree_set<int>{0},
+      correlation_boundary_measures,
       /*is_value_table=*/false, singlekey_data));
 
   GOOGLESQL_RETURN_IF_ERROR(AddTableWithMeasures(
@@ -5620,6 +5676,34 @@ absl::Status SampleCatalogImpl::LoadFunctions2() {
     catalog_->AddOwnedFunction(std::move(function));
   }
   {
+    // Add aggregate function with required and optional query constant
+    // arguments.
+    auto function = std::make_unique<Function>(
+        "agg_fn_with_query_constant_arg", "sample_functions",
+        Function::AGGREGATE,
+        FunctionOptions(FunctionOptions::ORDER_OPTIONAL,
+                        /*window_framing_support_in=*/true)
+            .set_supports_order_by(true)
+            .set_supports_limit(true)
+            .set_supports_null_handling_modifier(true));
+    const FunctionArgumentType query_const_arg(
+        ARG_KIND_EXPR_ARBITRARY,
+        FunctionArgumentTypeOptions()
+            .set_must_be_query_constant()
+            .set_argument_name("query_const_arg", kPositionalOrNamed));
+    const FunctionArgumentType opt_query_const_arg(
+        ARG_KIND_EXPR_ARBITRARY,
+        FunctionArgumentTypeOptions()
+            .set_cardinality(FunctionArgumentType::OPTIONAL)
+            .set_must_be_query_constant()
+            .set_argument_name("opt_query_const_arg", kPositionalOrNamed));
+    function->AddSignature({types_->get_int64(),
+                            {FunctionArgumentType(ARG_KIND_EXPR_ANY_1),
+                             query_const_arg, opt_query_const_arg},
+                            /*context_id=*/-1});
+    catalog_->AddOwnedFunction(std::move(function));
+  }
+  {
     auto function = std::make_unique<Function>("fn_with_named_rounding_mode",
                                                "sample_functions", mode);
     function->AddSignature({types_->get_bool(),
@@ -7593,6 +7677,32 @@ absl::Status SampleCatalogImpl::LoadAmlBasedPropertyGraphs(
                    RETURN a
                  ) gt LIMIT 1)); )",
         graph_udf_language));
+  }
+
+  {
+    AnalyzerOptions graph_measure_options;
+    graph_measure_options.mutable_language()->EnableLanguageFeature(
+        FEATURE_SQL_GRAPH);
+    graph_measure_options.mutable_language()->EnableLanguageFeature(
+        FEATURE_SQL_GRAPH_ADVANCED_QUERY);
+    graph_measure_options.mutable_language()->EnableLanguageFeature(
+        FEATURE_SQL_GRAPH_CALL);
+    GOOGLESQL_RETURN_IF_ERROR(
+        graph_measure_options.mutable_language()->EnableReservableKeyword(
+            "GRAPH_TABLE"));
+    GOOGLESQL_RETURN_IF_ERROR(AddTableWithMeasures(
+        graph_measure_options, "MeasureTable_GraphCall",
+        {new SimpleColumn("MeasureTable_GraphCall", "key", types_->get_int64()),
+         new SimpleColumn("MeasureTable_GraphCall", "price",
+                          types_->get_int64())},
+        /*row_identity_column_indices=*/absl::btree_set<int>{0},
+        {{"measure_with_graph_call_subquery",
+          "SUM(IF(EXISTS(SELECT gt.a FROM graph_table("
+          "aml MATCH (n:Person) CALL (n) { RETURN n.age + price AS a } "
+          "RETURN a) gt), price, 0))"}},
+        /*is_value_table=*/false,
+        std::vector<std::vector<Value>>{{Value::Int64(1), Value::Int64(10)},
+                                        {Value::Int64(2), Value::Int64(20)}}));
   }
 
   return absl::OkStatus();
@@ -9885,6 +9995,271 @@ SampleCatalogImpl::LoadPropertyGraphWithReadOnlyDynamicProperties() {
   return absl::OkStatus();
 }
 
+// CREATE PROPERTY GRAPH aml_dynamic_key_label
+//   NODE TABLES (
+//     DynamicKeyLabelNode
+//       KEY (id, nodeLabelCol)
+//       LABEL KeyLabelNode PROPERTIES (id, nodeLabelCol)
+//       DYNAMIC LABEL (nodeLabelCol),
+//     DynamicKeyLabelTargetNode
+//       KEY (target_id)
+//       LABEL TargetNode PROPERTIES (target_id)
+//   )
+//   EDGE TABLES (
+//     DynamicKeyLabelEdge
+//       KEY (edge_id, edgeLabelCol)
+//       SOURCE KEY (src_id) REFERENCES DynamicKeyLabelTargetNode (target_id)
+//       DESTINATION KEY (dst_id) REFERENCES DynamicKeyLabelTargetNode
+//       (target_id) LABEL KeyLabelEdge PROPERTIES (edge_id, src_id, dst_id,
+//       edgeLabelCol) DYNAMIC LABEL (edgeLabelCol)
+//   )
+// Also loads single-edge-table graphs `aml_dynamic_src_key_label` and
+// `aml_dynamic_dst_key_label` whose DYNAMIC LABEL column backs the edge source
+// or destination key column, respectively.
+absl::Status SampleCatalogImpl::LoadPropertyGraphWithKeyDynamicLabel() {
+  typedef std::pair<std::string, const Type*> NameAndType;
+
+  auto create_owned_table =
+      [this](absl::string_view name, absl::Span<const NameAndType> columns,
+             std::vector<int> primary_key) -> absl::StatusOr<SimpleTable*> {
+    auto table = std::make_unique<SimpleTable>(name, columns);
+    GOOGLESQL_RETURN_IF_ERROR(table->SetPrimaryKey(std::move(primary_key)));
+    SimpleTable* table_ptr = table.get();
+    AddOwnedTable(std::move(table));
+    return table_ptr;
+  };
+
+  GOOGLESQL_ASSIGN_OR_RETURN(SimpleTable * node_table,
+                   create_owned_table("DynamicKeyLabelNode",
+                                      {{"id", types_->get_int64()},
+                                       {"nodeLabelCol", types_->get_string()}},
+                                      {0, 1}));
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      SimpleTable * target_node_table,
+      create_owned_table("DynamicKeyLabelTargetNode",
+                         {{"target_id", types_->get_string()}}, {0}));
+  GOOGLESQL_ASSIGN_OR_RETURN(SimpleTable * key_label_edge_table,
+                   create_owned_table("DynamicKeyLabelEdge",
+                                      {{"edge_id", types_->get_int64()},
+                                       {"src_id", types_->get_string()},
+                                       {"dst_id", types_->get_string()},
+                                       {"edgeLabelCol", types_->get_string()}},
+                                      {0, 3}));
+  GOOGLESQL_ASSIGN_OR_RETURN(SimpleTable * endpoint_key_label_edge_table,
+                   create_owned_table("DynamicEndpointKeyLabelEdge",
+                                      {{"edge_id", types_->get_int64()},
+                                       {"src_id", types_->get_string()},
+                                       {"dst_id", types_->get_string()}},
+                                      {0}));
+
+  auto add_prop_def =
+      [this](const Table* table, absl::string_view col_name,
+             const GraphPropertyDeclaration* prop_dcl,
+             std::vector<std::unique_ptr<const GraphPropertyDefinition>>& defs)
+      -> const ResolvedExpr* {
+    const Column* col = table->FindColumnByName(std::string(col_name));
+    auto col_ref = MakeResolvedCatalogColumnRef(col->GetType(), col);
+    const ResolvedExpr* col_ref_ptr = col_ref.get();
+    owned_resolved_graph_property_definitions_.push_back(std::move(col_ref));
+    auto prop_def =
+        std::make_unique<SimpleGraphPropertyDefinition>(prop_dcl, col_name);
+    InternalPropertyGraph::InternalSetResolvedExpr(prop_def.get(), col_ref_ptr);
+    defs.push_back(std::move(prop_def));
+    return col_ref_ptr;
+  };
+
+  auto make_dynamic_label = [](absl::string_view expr_str,
+                               const ResolvedExpr* col_ref_ptr) {
+    auto dynamic_label = std::make_unique<SimpleGraphDynamicLabel>(expr_str);
+    InternalPropertyGraph::InternalSetResolvedExpr(dynamic_label.get(),
+                                                   col_ref_ptr);
+    return dynamic_label;
+  };
+
+  // 1) aml_dynamic_key_label (node and edge element key backed by dynamic
+  // label).
+  {
+    const std::vector<std::string> graph_path{"aml_dynamic_key_label"};
+    auto id_prop_dcl = std::make_unique<SimpleGraphPropertyDeclaration>(
+        "id", graph_path, types_->get_int64());
+    auto node_label_prop_dcl = std::make_unique<SimpleGraphPropertyDeclaration>(
+        "nodeLabelCol", graph_path, types_->get_string());
+    auto target_id_prop_dcl = std::make_unique<SimpleGraphPropertyDeclaration>(
+        "target_id", graph_path, types_->get_string());
+    auto edge_id_prop_dcl = std::make_unique<SimpleGraphPropertyDeclaration>(
+        "edge_id", graph_path, types_->get_int64());
+    auto src_id_prop_dcl = std::make_unique<SimpleGraphPropertyDeclaration>(
+        "src_id", graph_path, types_->get_string());
+    auto dst_id_prop_dcl = std::make_unique<SimpleGraphPropertyDeclaration>(
+        "dst_id", graph_path, types_->get_string());
+    auto edge_label_prop_dcl = std::make_unique<SimpleGraphPropertyDeclaration>(
+        "edgeLabelCol", graph_path, types_->get_string());
+
+    auto key_label_node_label = std::make_unique<SimpleGraphElementLabel>(
+        "KeyLabelNode", graph_path,
+        absl::flat_hash_set<const GraphPropertyDeclaration*>{
+            id_prop_dcl.get(), node_label_prop_dcl.get()});
+    auto target_node_label = std::make_unique<SimpleGraphElementLabel>(
+        "TargetNode", graph_path,
+        absl::flat_hash_set<const GraphPropertyDeclaration*>{
+            target_id_prop_dcl.get()});
+    auto key_label_edge_label = std::make_unique<SimpleGraphElementLabel>(
+        "KeyLabelEdge", graph_path,
+        absl::flat_hash_set<const GraphPropertyDeclaration*>{
+            edge_id_prop_dcl.get(), src_id_prop_dcl.get(),
+            dst_id_prop_dcl.get(), edge_label_prop_dcl.get()});
+
+    std::vector<std::unique_ptr<const GraphPropertyDefinition>> node_prop_defs;
+    add_prop_def(node_table, "id", id_prop_dcl.get(), node_prop_defs);
+    const ResolvedExpr* node_label_ref = add_prop_def(
+        node_table, "nodeLabelCol", node_label_prop_dcl.get(), node_prop_defs);
+    auto graph_key_label_node = std::make_unique<const SimpleGraphNodeTable>(
+        node_table->Name(), graph_path, node_table, std::vector<int>{0, 1},
+        absl::flat_hash_set<const GraphElementLabel*>{
+            key_label_node_label.get()},
+        std::move(node_prop_defs),
+        make_dynamic_label("nodeLabelCol", node_label_ref));
+
+    std::vector<std::unique_ptr<const GraphPropertyDefinition>>
+        target_prop_defs;
+    add_prop_def(target_node_table, "target_id", target_id_prop_dcl.get(),
+                 target_prop_defs);
+    auto graph_target_node = std::make_unique<const SimpleGraphNodeTable>(
+        target_node_table->Name(), graph_path, target_node_table,
+        std::vector<int>{0},
+        absl::flat_hash_set<const GraphElementLabel*>{target_node_label.get()},
+        std::move(target_prop_defs));
+
+    std::vector<std::unique_ptr<const GraphPropertyDefinition>>
+        key_edge_prop_defs;
+    add_prop_def(key_label_edge_table, "edge_id", edge_id_prop_dcl.get(),
+                 key_edge_prop_defs);
+    add_prop_def(key_label_edge_table, "src_id", src_id_prop_dcl.get(),
+                 key_edge_prop_defs);
+    add_prop_def(key_label_edge_table, "dst_id", dst_id_prop_dcl.get(),
+                 key_edge_prop_defs);
+    const ResolvedExpr* edge_label_ref =
+        add_prop_def(key_label_edge_table, "edgeLabelCol",
+                     edge_label_prop_dcl.get(), key_edge_prop_defs);
+    auto graph_key_label_edge = std::make_unique<const SimpleGraphEdgeTable>(
+        key_label_edge_table->Name(), graph_path, key_label_edge_table,
+        std::vector<int>{0, 3},
+        absl::flat_hash_set<const GraphElementLabel*>{
+            key_label_edge_label.get()},
+        std::move(key_edge_prop_defs),
+        std::make_unique<const SimpleGraphNodeTableReference>(
+            graph_target_node.get(), std::vector<int>{1}, std::vector<int>{0}),
+        std::make_unique<const SimpleGraphNodeTableReference>(
+            graph_target_node.get(), std::vector<int>{2}, std::vector<int>{0}),
+        make_dynamic_label("edgeLabelCol", edge_label_ref));
+
+    std::vector<std::unique_ptr<const GraphNodeTable>> node_tables;
+    node_tables.push_back(std::move(graph_key_label_node));
+    node_tables.push_back(std::move(graph_target_node));
+    std::vector<std::unique_ptr<const GraphEdgeTable>> edge_tables;
+    edge_tables.push_back(std::move(graph_key_label_edge));
+    std::vector<std::unique_ptr<const GraphElementLabel>> labels;
+    labels.push_back(std::move(key_label_node_label));
+    labels.push_back(std::move(target_node_label));
+    labels.push_back(std::move(key_label_edge_label));
+    std::vector<std::unique_ptr<const GraphPropertyDeclaration>> properties;
+    properties.push_back(std::move(id_prop_dcl));
+    properties.push_back(std::move(node_label_prop_dcl));
+    properties.push_back(std::move(target_id_prop_dcl));
+    properties.push_back(std::move(edge_id_prop_dcl));
+    properties.push_back(std::move(src_id_prop_dcl));
+    properties.push_back(std::move(dst_id_prop_dcl));
+    properties.push_back(std::move(edge_label_prop_dcl));
+
+    catalog_->AddOwnedPropertyGraph(std::make_unique<SimplePropertyGraph>(
+        graph_path, std::move(node_tables), std::move(edge_tables),
+        std::move(labels), std::move(properties)));
+  }
+
+  // 2) Single-edge-table graphs where the dynamic label backs the edge source
+  // or destination endpoint key column.
+  auto add_endpoint_key_graph = [&](std::string graph_name,
+                                    std::string edge_table_name,
+                                    std::string edge_label_name,
+                                    absl::string_view dynamic_label_col) {
+    const std::vector<std::string> graph_path{std::move(graph_name)};
+    auto target_id_prop_dcl = std::make_unique<SimpleGraphPropertyDeclaration>(
+        "target_id", graph_path, types_->get_string());
+    auto edge_id_prop_dcl = std::make_unique<SimpleGraphPropertyDeclaration>(
+        "edge_id", graph_path, types_->get_int64());
+    auto src_id_prop_dcl = std::make_unique<SimpleGraphPropertyDeclaration>(
+        "src_id", graph_path, types_->get_string());
+    auto dst_id_prop_dcl = std::make_unique<SimpleGraphPropertyDeclaration>(
+        "dst_id", graph_path, types_->get_string());
+
+    auto target_node_label = std::make_unique<SimpleGraphElementLabel>(
+        "TargetNode", graph_path,
+        absl::flat_hash_set<const GraphPropertyDeclaration*>{
+            target_id_prop_dcl.get()});
+    auto edge_label = std::make_unique<SimpleGraphElementLabel>(
+        std::move(edge_label_name), graph_path,
+        absl::flat_hash_set<const GraphPropertyDeclaration*>{
+            edge_id_prop_dcl.get(), src_id_prop_dcl.get(),
+            dst_id_prop_dcl.get()});
+
+    std::vector<std::unique_ptr<const GraphPropertyDefinition>>
+        target_prop_defs;
+    add_prop_def(target_node_table, "target_id", target_id_prop_dcl.get(),
+                 target_prop_defs);
+    auto graph_target_node = std::make_unique<const SimpleGraphNodeTable>(
+        target_node_table->Name(), graph_path, target_node_table,
+        std::vector<int>{0},
+        absl::flat_hash_set<const GraphElementLabel*>{target_node_label.get()},
+        std::move(target_prop_defs));
+
+    std::vector<std::unique_ptr<const GraphPropertyDefinition>> edge_prop_defs;
+    add_prop_def(endpoint_key_label_edge_table, "edge_id",
+                 edge_id_prop_dcl.get(), edge_prop_defs);
+    const ResolvedExpr* src_ref =
+        add_prop_def(endpoint_key_label_edge_table, "src_id",
+                     src_id_prop_dcl.get(), edge_prop_defs);
+    const ResolvedExpr* dst_ref =
+        add_prop_def(endpoint_key_label_edge_table, "dst_id",
+                     dst_id_prop_dcl.get(), edge_prop_defs);
+    const ResolvedExpr* label_ref =
+        (dynamic_label_col == "src_id") ? src_ref : dst_ref;
+
+    auto graph_edge = std::make_unique<const SimpleGraphEdgeTable>(
+        std::move(edge_table_name), graph_path, endpoint_key_label_edge_table,
+        std::vector<int>{0},
+        absl::flat_hash_set<const GraphElementLabel*>{edge_label.get()},
+        std::move(edge_prop_defs),
+        std::make_unique<const SimpleGraphNodeTableReference>(
+            graph_target_node.get(), std::vector<int>{1}, std::vector<int>{0}),
+        std::make_unique<const SimpleGraphNodeTableReference>(
+            graph_target_node.get(), std::vector<int>{2}, std::vector<int>{0}),
+        make_dynamic_label(dynamic_label_col, label_ref));
+
+    std::vector<std::unique_ptr<const GraphNodeTable>> node_tables;
+    node_tables.push_back(std::move(graph_target_node));
+    std::vector<std::unique_ptr<const GraphEdgeTable>> edge_tables;
+    edge_tables.push_back(std::move(graph_edge));
+    std::vector<std::unique_ptr<const GraphElementLabel>> labels;
+    labels.push_back(std::move(target_node_label));
+    labels.push_back(std::move(edge_label));
+    std::vector<std::unique_ptr<const GraphPropertyDeclaration>> properties;
+    properties.push_back(std::move(target_id_prop_dcl));
+    properties.push_back(std::move(edge_id_prop_dcl));
+    properties.push_back(std::move(src_id_prop_dcl));
+    properties.push_back(std::move(dst_id_prop_dcl));
+
+    catalog_->AddOwnedPropertyGraph(std::make_unique<SimplePropertyGraph>(
+        graph_path, std::move(node_tables), std::move(edge_tables),
+        std::move(labels), std::move(properties)));
+  };
+
+  add_endpoint_key_graph("aml_dynamic_src_key_label", "DynamicSrcKeyLabelEdge",
+                         "SrcKeyLabelEdge", "src_id");
+  add_endpoint_key_graph("aml_dynamic_dst_key_label", "DynamicDstKeyLabelEdge",
+                         "DstKeyLabelEdge", "dst_id");
+  return absl::OkStatus();
+}
+
 absl::Status
 SampleCatalogImpl::LoadPropertyGraphWithMixedDynamicAndStaticTables() {
   const std::vector<std::string> property_graph_name_path{"aml_dynamic_mixed"};
@@ -10387,6 +10762,22 @@ absl::Status SampleCatalogImpl::LoadTableValuedFunctions1() {
                          {FunctionArgumentType(ARG_KIND_EXPR_ARBITRARY,
                                                FunctionArgumentType::REPEATED)},
                          context_id++)},
+      output_schema_two_types));
+
+  // Add a TVF with a relation argument and a query constant scalar argument.
+  catalog_->AddOwnedTableValuedFunction(new FixedOutputSchemaTVF(
+      {"tvf_with_query_constant_arg"},
+      {FunctionSignature(
+          FunctionArgumentType::RelationWithSchema(
+              output_schema_two_types,
+              /*extra_relation_input_columns_allowed=*/false),
+          {FunctionArgumentType(ARG_KIND_RELATION),
+           FunctionArgumentType(
+               ARG_KIND_EXPR_ARBITRARY,
+               FunctionArgumentTypeOptions()
+                   .set_must_be_query_constant()
+                   .set_argument_name("query_const_arg", kPositionalOrNamed))},
+          context_id++)},
       output_schema_two_types));
 
   // PassthroughTVF(TABLE): Passes through the input relation without changes.

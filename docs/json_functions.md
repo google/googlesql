@@ -2285,7 +2285,33 @@ FROM
  +--------------------+--------------------+--------------------*/
 ```
 
+The following example uses [wildcard and descendant JSONPath operators][json-exists-wildcards-and-descendant]
+to check whether matching fields exist across object members (`.*`), array
+elements (`[*]`), or nested descendants (`..`):
+
+```googlesql
+SELECT
+  JSON_EXISTS(data, '$.*.room') AS any_class_has_room,
+  JSON_EXISTS(data, '$.math.students[*].age') AS any_student_has_age,
+  JSON_EXISTS(data, '$..name') AS descendant_name,
+  JSON_EXISTS(data, '$..[*].grade') AS descendant_array_grade
+FROM
+  UNNEST(
+    [
+      JSON '{"math": {"students": [{"name": "Jane"}, {"name": "John", "age": 20}]}, "art": {"room": 101, "students": []}}'
+    ]
+  ) AS data;
+
+/*--------------------+---------------------+-----------------+------------------------+
+ | any_class_has_room | any_student_has_age | descendant_name | descendant_array_grade |
+ +--------------------+---------------------+-----------------+------------------------+
+ | true               | true                | true            | false                  |
+ +--------------------+---------------------+-----------------+------------------------*/
+```
+
 [JSONPath-format]: #JSONPath_format
+
+[json-exists-wildcards-and-descendant]: #jsonpath_wildcards_and_descendant
 
 ## `JSON_EXISTS_ALL`
 
@@ -3840,11 +3866,39 @@ SELECT JSON_QUERY(JSON '{"a": null}', "$.a"); -- Returns a JSON 'null'
 SELECT JSON_QUERY(JSON '{"a": null}', "$.b"); -- Returns a SQL NULL
 ```
 
+The following example uses
+[wildcard and descendant JSONPath operators][json-query-wildcards-and-descendant]
+to extract JSON data. When a path matches a single value, the function returns
+that value. When a path matches zero values or multiple values, the function
+returns `NULL`.
+
+```googlesql
+SELECT
+  JSON_QUERY(data, '$.*.teacher') AS no_match,
+  JSON_QUERY(data, '$.*.room') AS wildcard_single_match,
+  JSON_QUERY(data, '$..age') AS descendant_single_match,
+  JSON_QUERY(data, '$..name') AS multiple_matches
+FROM
+  UNNEST(
+    [
+      JSON '{"math": {"students": [{"name": "Jane"}, {"name": "John", "age": 20}]}, "art": {"room": 101, "students": []}}'
+    ]
+  ) AS data;
+
+/*----------+-----------------------+-------------------------+------------------+
+ | no_match | wildcard_single_match | descendant_single_match | multiple_matches |
+ +----------+-----------------------+-------------------------+------------------+
+ | NULL     | 101                   | 20                      | NULL             |
+ +----------+-----------------------+-------------------------+------------------*/
+```
+
 [JSONPath-format]: #JSONPath_format
 
 [differences-json-and-string]: #differences_json_and_string
 
 [JSONPath-mode]: #JSONPath_mode
+
+[json-query-wildcards-and-descendant]: #jsonpath_wildcards_and_descendant
 
 ## `JSON_QUERY_ARRAY`
 
@@ -8823,7 +8877,16 @@ FROM t;
  +-------------+---------------------+-----------+-------------------*/
 ```
 
+#### Wildcard and descendant JSONPath operators
+
+You can use the
+[wildcard (`.*`, `[*]`) and recursive descendant (`..`) JSONPath operators][diff-jsonpath-wildcards-and-descendant]
+only with `JSON` inputs. Using these operators with a JSON-formatted `STRING`
+input returns an error.
+
 [JSON-type]: https://github.com/google/googlesql/blob/master/docs/data-types.md#json_type
+
+[diff-jsonpath-wildcards-and-descendant]: #jsonpath_wildcards_and_descendant
 
 ### JSON encodings 
 <a id="json_encodings"></a>
@@ -9508,6 +9571,125 @@ The JSONPath format supports these operators:
       </td>
     </tr>
 
+    <tr>
+      <td><code>.*</code></td>
+      <td>
+        Child wildcard operator. Matches all member values of a JSON object.
+      </td>
+      <td>
+        <p>
+          JSON:<br />
+          <code>JSON '{"a": {"x": 1}, "b": {"y": 2}}'</code>
+        </p>
+        <p>
+          JSON path:<br />
+          <code>"$.*.x"</code>
+        </p>
+        <p>
+          JSON result:<br />
+          <code>1</code>
+        </p>
+      </td>
+    </tr>
+    <tr>
+      <td><code>[*]</code></td>
+      <td>
+        Subscript wildcard operator. Matches all elements of a JSON array.
+      </td>
+      <td>
+        <p>
+          JSON:<br />
+          <code>JSON '{"a": [{"x": 1}, {"y": 2}]}'</code>
+        </p>
+        <p>
+          JSON path:<br />
+          <code>"$.a[*].x"</code>
+        </p>
+        <p>
+          JSON result:<br />
+          <code>1</code>
+        </p>
+      </td>
+    </tr>
+    <tr>
+      <td><code>..</code></td>
+      <td>
+        Recursive descendant operator. Recursively searches the current value
+        and all nested JSON objects and arrays for the following member name
+        (<code>..key</code> or <code>.."key"</code>), array index
+        (<code>..[index]</code>), or wildcard (<code>..*</code> or
+        <code>..[*]</code>).
+      </td>
+      <td>
+        <p>
+          JSON:<br />
+          <code>JSON '{"class": {"students": [{"name": "Jane"}]}}'</code>
+        </p>
+        <p>
+          JSON path:<br />
+          <code>"$..name"</code>
+        </p>
+        <p>
+          JSON result:<br />
+          <code>"Jane"</code>
+        </p>
+      </td>
+    </tr>
+
   </tbody>
 </table>
+
+#### Wildcard and descendant operators 
+<a id="jsonpath_wildcards_and_descendant"></a>
+
+When a JSONPath contains a wildcard (`.*`, `[*]`) or recursive descendant (`..`)
+operator, the following rules apply:
+
++   **Supported functions and inputs**: The following functions support these
+    operators only for `JSON` inputs:
+    +   [`JSON_QUERY`][jsonpath-format-json-query]
+    +   [`JSON_VALUE`][jsonpath-format-json-value]
+    +   [`JSON_QUERY_ARRAY`][jsonpath-format-json-query-array]
+    +   [`JSON_VALUE_ARRAY`][jsonpath-format-json-value-array]
+    +   [`JSON_EXISTS`][jsonpath-format-json-exists]
+    +   [`JSON_EXISTS_ANY`][jsonpath-format-json-exists-any]
+    +   [`JSON_EXISTS_ALL`][jsonpath-format-json-exists-all]
++   **Unsupported uses**: Using these operators with any of the following
+    produces an error:
+    +   JSON-formatted `STRING` inputs
+    +   `JSON_EXTRACT*` functions
+    +   JSON mutator functions
++   **Multiple matches**: Each function evaluates candidate branches
+    independently and ignores branches that don't match. If a path chains
+    multiple `..` operators (for example, `$..a..b`), each traversal path counts
+    as a separate match, even if multiple paths reach the same value.
+    +   For extraction functions (`JSON_QUERY`, `JSON_VALUE`,
+        `JSON_QUERY_ARRAY`, `JSON_VALUE_ARRAY`), if a path matches zero values
+        or more than one value, the function returns SQL `NULL`. If a path
+        matches a single value, the function extracts and converts that value
+        according to its usual rules. For example, `JSON_VALUE` returns SQL
+        `NULL` if the matched value isn't a scalar.
+    +   For predicate functions (`JSON_EXISTS`, `JSON_EXISTS_ANY`,
+        `JSON_EXISTS_ALL`), a path exists if it matches one or more values
+        (including JSON `null`), and doesn't exist if it matches zero
+        values.
++   **Container type matching**: Every step in the path matches only its
+    corresponding container type:
+    +   `.key`, `."key"`, and `.*` match JSON object members only. To match the
+        literal key `*`, use `."*"` or `.."*"`.
+    +   `[index]` and `[*]` match JSON array elements only.
+
+[jsonpath-format-json-query]: #json_query
+
+[jsonpath-format-json-value]: #json_value
+
+[jsonpath-format-json-query-array]: #json_query_array
+
+[jsonpath-format-json-value-array]: #json_value_array
+
+[jsonpath-format-json-exists]: #json_exists
+
+[jsonpath-format-json-exists-any]: #json_exists_any
+
+[jsonpath-format-json-exists-all]: #json_exists_all
 

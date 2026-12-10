@@ -184,7 +184,10 @@ class EvaluationContext {
     return Value();
   }
 
-  // Makes the given 'array' accessible under 'table_name'.
+  // Makes the given `array` accessible under `table_name`.
+  // For lazy resolution tables (with GetColumnListMode()==LAZY), the struct
+  // fields of `array` must be in the column order returned by
+  // Table::ListLazyColumns().
   absl::Status AddTableAsArray(absl::string_view table_name,
                                bool is_value_table, Value array,
                                const LanguageOptions& language_options);

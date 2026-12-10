@@ -6498,8 +6498,6 @@ absl::Status Resolver::ResolveSelectDistinct(
       resolved_expr = select_column_state->resolved_computed_column->expr();
     }
     GOOGLESQL_RET_CHECK(resolved_expr != nullptr);
-    const ResolvedExpr* pre_group_by_expr =
-        GetPreGroupByResolvedExpr(select_column_state);
 
     ResolvedColumn distinct_column;
     const ResolvedComputedColumn* existing_computed_column =
@@ -6530,10 +6528,14 @@ absl::Status Resolver::ResolveSelectDistinct(
       distinct_column =
           ResolvedColumn(AllocateColumnId(), *query_alias, column.name_id(),
                          column.annotated_type());
-      // Add a computed column for the new post-DISTINCT column.
+      // Add a computed column for the new post-DISTINCT column. Its
+      // pre-group-by expression is never read, since AddAggregateScan() below
+      // releases the DISTINCT columns before ORDER BY is resolved, so pass
+      // none.
       const ResolvedComputedColumn* new_computed_column =
           query_resolution_info->AddGroupByComputedColumnIfNeeded(
-              distinct_column, MakeColumnRef(column), pre_group_by_expr,
+              distinct_column, MakeColumnRef(column),
+              /*pre_group_by_expr=*/nullptr,
               /*override_existing_column=*/false);
       if (new_computed_column != nullptr && ast_column_location != nullptr) {
         MaybeRecordParseLocation(
@@ -7819,7 +7821,7 @@ absl::Status Resolver::ResolveOrderingExprs(
         GOOGLESQL_ASSIGN_OR_RETURN(
             ResolvedColumn column,
             LookupUnpackColumn(column_name, unpack_expr->expression(),
-                               expr_resolution_info->name_scope));
+                               expr_resolution_info));
         std::unique_ptr<const ResolvedExpr> resolved_column_ref =
             MakeColumnRef(column);
         order_by_info->emplace_back(
@@ -7877,7 +7879,8 @@ absl::Status Resolver::HandleGroupBySelectColumn(
     const SelectColumnState* group_by_column_state,
     QueryResolutionInfo* query_resolution_info,
     std::unique_ptr<const ResolvedExpr>* resolved_expr,
-    const ResolvedExpr** pre_group_by_expr, ResolvedColumn* group_by_column) {
+    std::unique_ptr<const ResolvedExpr>* pre_group_by_expr,
+    ResolvedColumn* group_by_column) {
   GOOGLESQL_RET_CHECK(!query_resolution_info->IsPipeOp());
 
   // If this SELECT list column is already being grouped by then we should
@@ -7915,7 +7918,13 @@ absl::Status Resolver::HandleGroupBySelectColumn(
         select_column_state->resolved_expr->annotated_type());
   }
 
-  *pre_group_by_expr = GetPreGroupByResolvedExpr(select_column_state);
+  // The pre-group-by expression of this grouping column is the original SELECT
+  // list expression. Return a copy of it: the expression itself is owned by a
+  // column computed before the GROUP BY, stays in the SelectColumnState until
+  // the second pass, or is moved to <resolved_expr> as the grouping expression.
+  GOOGLESQL_ASSIGN_OR_RETURN(*pre_group_by_expr,
+                   ResolvedASTDeepCopyVisitor::Copy(
+                       GetPreGroupByResolvedExpr(select_column_state)));
 
   if (select_column_state->lateral_reference_state
           ->IsInvolvedInLateralReferences()) {
@@ -7989,7 +7998,8 @@ absl::Status Resolver::HandleGroupByExpression(
     const ASTExpression* ast_group_by_expr,
     QueryResolutionInfo* query_resolution_info, IdString alias,
     std::unique_ptr<const ResolvedExpr>* resolved_expr,
-    const ResolvedExpr** pre_group_by_expr, ResolvedColumn* group_by_column) {
+    std::unique_ptr<const ResolvedExpr>* pre_group_by_expr,
+    ResolvedColumn* group_by_column) {
   // We're grouping by an expression that was not a SELECT list alias
   // or ordinal.
   GOOGLESQL_RET_CHECK(resolved_expr != nullptr && (*resolved_expr) != nullptr);
@@ -8012,10 +8022,6 @@ absl::Status Resolver::HandleGroupByExpression(
   // GROUP BY, so we can re-use the same column and avoid an additional
   // expression evaluation.
   bool found_precomputed_expression = false;
-  // Expressions in select_list_columns_to_compute_before_aggregation are
-  // pre-group-by expressions, so we can set its value to pre_group_by_expr once
-  // a precomputed expression is found.
-  const ResolvedExpr* precomputed_expr = nullptr;
 
   SelectColumnState* precomputed_lateral_select_column_state = nullptr;
 
@@ -8041,7 +8047,6 @@ absl::Status Resolver::HandleGroupByExpression(
                          select_column->resolved_expr.get(), language()));
     if (is_same_expr) {
       *group_by_column = select_column->resolved_pre_group_by_select_column;
-      precomputed_expr = select_column->resolved_expr.get();
       found_precomputed_expression = true;
       // This column itself counts as a grouping column so it should be
       // pre-computed before grouping.
@@ -8064,15 +8069,17 @@ absl::Status Resolver::HandleGroupByExpression(
                                      computed_column->expr(), language()));
       if (is_same_expr) {
         *group_by_column = computed_column->column();
-        precomputed_expr = computed_column->expr();
         found_precomputed_expression = true;
         break;
       }
     }
   }
   if (found_precomputed_expression) {
+    // Precomputed expressions are pre-group-by expressions, and this GROUP BY
+    // expression is the same as the one found, so hand it over as the
+    // pre-group-by expression instead of dropping it.
+    *pre_group_by_expr = std::move(*resolved_expr);
     *resolved_expr = MakeColumnRef(*group_by_column);
-    *pre_group_by_expr = precomputed_expr;
   }
   const ResolvedComputedColumn* existing_computed_column =
       query_resolution_info->GetEquivalentGroupByComputedColumnOrNull(
@@ -8134,7 +8141,7 @@ absl::Status Resolver::AddSelectColumnToGroupByAllComputedColumn(
 
   // Resolve group by expression to a post group by column.
   std::unique_ptr<const ResolvedExpr> group_by_expr;
-  const ResolvedExpr* pre_group_by_expr = nullptr;
+  std::unique_ptr<const ResolvedExpr> pre_group_by_expr;
   ResolvedColumn group_by_column;
   GOOGLESQL_RETURN_IF_ERROR(HandleGroupBySelectColumn(
       select_column_state, query_resolution_info, &group_by_expr,
@@ -8152,7 +8159,7 @@ absl::Status Resolver::AddSelectColumnToGroupByAllComputedColumn(
   }
 
   query_resolution_info->AddGroupByComputedColumnIfNeeded(
-      group_by_column, std::move(group_by_expr), pre_group_by_expr,
+      group_by_column, std::move(group_by_expr), std::move(pre_group_by_expr),
       /*override_existing_column=*/false);
   return absl::OkStatus();
 }
@@ -8916,7 +8923,7 @@ absl::Status Resolver::GroupingItemResolver::Resolve() {
   GOOGLESQL_ASSIGN_OR_RETURN(IdString alias, ResolveColumnAlias());
 
   ResolvedColumn group_by_column;
-  const ResolvedExpr* pre_group_by_expr = nullptr;
+  std::unique_ptr<const ResolvedExpr> pre_group_by_expr;
 
   // This means the current group by column is a select column alias or an
   // ordinal.
@@ -8967,8 +8974,8 @@ absl::Status Resolver::GroupingItemResolver::Resolve() {
 
   const ResolvedComputedColumn* computed_column =
       query_resolution_info_->AddGroupByComputedColumnIfNeeded(
-          group_by_column, std::move(resolved_expr), pre_group_by_expr,
-          /*override_existing_column=*/false);
+          group_by_column, std::move(resolved_expr),
+          std::move(pre_group_by_expr), /*override_existing_column=*/false);
   if (from_grouping_set_) {
     column_list_->push_back(computed_column);
   }
@@ -9067,10 +9074,13 @@ absl::Status Resolver::GroupingItemResolver::ResolveExprOrOrdinal(
     const SelectColumnState** group_by_column_state) {
   *group_by_column_state = nullptr;
   if (unpacked_column_name_.has_value()) {
+    ExprResolutionInfo expr_resolution_info(
+        query_resolution_info_, from_clause_scope_,
+        ExprResolutionInfoOptions{.clause_name = "GROUP BY"});
     GOOGLESQL_ASSIGN_OR_RETURN(
         ResolvedColumn source_column,
         resolver_.LookupUnpackColumn(*unpacked_column_name_, ast_group_by_expr_,
-                                     from_clause_scope_));
+                                     &expr_resolution_info));
     *resolved_expr = resolver_.MakeColumnRef(source_column);
   } else {
     GOOGLESQL_RETURN_IF_ERROR(resolver_.ResolveScalarExpr(
@@ -9892,8 +9902,10 @@ absl::Status Resolver::ConvertScanToStruct(
     return MakeSqlErrorAt(ast_location)
            << "SELECT AS STRUCT cannot contain ROW-typed values";
   }
-  GOOGLESQL_RETURN_IF_ERROR(CreateStructFromNameList(
-      input_name_list, correlated_columns_set_list, &computed_column));
+  GOOGLESQL_RETURN_IF_ERROR(CreateStructFromNameList(input_name_list,
+                                           correlated_columns_set_list,
+                                           &computed_column))
+      .With(LocationOverride(ast_location));
 
   const ResolvedColumn& struct_column = computed_column->column();
   NameList* mutable_name_list;
@@ -12760,11 +12772,10 @@ absl::Status Resolver::ResolveTableExpression(
     case AST_GRAPH_TABLE_QUERY: {
       // In the future, if we support LATERAL on GRAPH_TABLE(), we would pass
       // `local_scope` instead of `external_scope` for the LATERAL case.
-      // GRAPH_TABLE() is a table subquery, hence `is_nested` is set to
-      // true.
+      // GRAPH_TABLE() is a TVF, not a standalone graph statement.
       const auto* graph_query = table_expr->GetAsOrDie<ASTGraphTableQuery>();
       return ResolveGraphTableQuery(graph_query, external_scope,
-                                    /*is_nested=*/true, output,
+                                    /*is_standalone_statement=*/false, output,
                                     output_name_list);
     }
     case AST_GROUP_ROWS: {
@@ -13759,8 +13770,10 @@ absl::StatusOr<ResolvedUnpivotInClause> Resolver::ResolveUnpivotInClause(
             std::vector<IdString> column_names,
             ResolveUnpackExpressionColumnNames(unpack_expr, info.get()));
         for (const IdString& col_name : column_names) {
-          GOOGLESQL_ASSIGN_OR_RETURN(ResolvedColumn resolved_column,
-                           LookupUnpackColumn(col_name, in_column_expr, scope));
+          GOOGLESQL_ASSIGN_OR_RETURN(
+              ResolvedColumn resolved_column,
+              LookupUnpackColumn(col_name, unpack_expr->expression(),
+                                 info.get()));
           // Unlike the path-expression branch below, which goes through
           // ResolveExpr and MakeColumnRef, LookupUnpackColumn does not record
           // column access. Record it here so column pruning keeps the column
@@ -15493,7 +15506,7 @@ absl::Status Resolver::ResolvePathExpressionAsFunctionTableArgument(
   // We do not expect to analyze a template function body until the function is
   // invoked and we have concrete argument types. If a template type is found
   // that could mean engine code is using an API incorrectly.
-  GOOGLESQL_RET_CHECK(!details->arg_type.IsTemplated())
+  GOOGLESQL_RET_CHECK(!details->arg_type.MakesFunctionTemplated())
       << "Function bodies cannot be resolved with templated argument types";
   const TVFRelation& tvf_relation =
       details->arg_type.options().relation_input_schema();
@@ -15590,9 +15603,9 @@ absl::Status Resolver::ResolveTableSubquery(
                                /*options=*/{}));
   GOOGLESQL_RET_CHECK(nullptr != subquery_name_list);
 
-  // A table subquery never preserves order, so we clear is_ordered on the
-  // final scan of the subquery, even if it was a ResolvedOrderByScan.
-  const_cast<ResolvedScan*>(resolved_subquery.get())->set_is_ordered(false);
+  // A table subquery never preserves order, so clear is_ordered on the final
+  // scan and any order-preserving pass-through chain beneath it.
+  ClearIsOrdered(const_cast<ResolvedScan*>(resolved_subquery.get()));
 
   if (table_ref->alias() == nullptr) {
     // For a table subquery without an alias, the NameList from the subquery
@@ -20305,7 +20318,7 @@ static bool IsColumnOfTableArgument(const ASTPathExpression& path_expr,
   }
   const FunctionArgumentInfo::ArgumentDetails* details =
       arguments->FindTableArg(path_expr.first_name()->GetAsIdString());
-  if (details == nullptr || details->arg_type.IsTemplated()) {
+  if (details == nullptr || details->arg_type.MakesFunctionTemplated()) {
     return false;
   }
   const TVFRelation& table =
@@ -20877,12 +20890,12 @@ absl::Status Resolver::CoerceQueryStatementResultToTypes(
 NOINLINE_PREVENT_HUGE_STACK_FRAMES
 absl::Status Resolver::ResolveGraphTableQuery(
     const ASTGraphTableQuery* ast_graph_table_query,
-    const NameScope* external_scope, bool is_nested,
+    const NameScope* external_scope, bool is_standalone_statement,
     std::unique_ptr<const ResolvedScan>* output,
     std::shared_ptr<const NameList>* output_name_list) {
   GraphTableQueryResolver graph_query_resolver(catalog_, this);
   GOOGLESQL_RETURN_IF_ERROR(graph_query_resolver.ResolveGraphTableQuery(
-      ast_graph_table_query, external_scope, is_nested, output,
+      ast_graph_table_query, external_scope, is_standalone_statement, output,
       output_name_list));
 
   for (const auto* op : ast_graph_table_query->postfix_operators()) {
@@ -20915,9 +20928,14 @@ absl::StatusOr<std::unique_ptr<const ResolvedScan>> Resolver::ResolveGqlQuery(
     const ASTGqlQuery* ast_gql_query, const NameScope* scope,
     std::shared_ptr<const NameList>* output_name_list) {
   std::unique_ptr<const ResolvedScan> output;
+  // Only the top-level `ASTGqlQuery` of a standalone graph statement permits
+  // Graph DML; braced subqueries and unbraced queries embedded in read-only
+  // statements (e.g., DDL, `EXPORT DATA`, or SQL TVF bodies) do not match
+  // `standalone_gql_query_`.
+  const bool is_standalone_statement = (ast_gql_query == standalone_gql_query_);
   GOOGLESQL_RETURN_IF_ERROR(ResolveGraphTableQuery(
       ast_gql_query->graph_table(), /*external_scope=*/scope,
-      ast_gql_query->is_subquery(), &output, output_name_list));
+      is_standalone_statement, &output, output_name_list));
   return output;
 }
 
@@ -21116,6 +21134,30 @@ absl::Status Resolver::ValidateMeasureSource(const ASTNode* ast_location,
   return absl::OkStatus();
 }
 
+namespace {
+
+// Returns the column names stored in a non-NULL COLUMN_LIST_SPEC value,
+// interned in `id_string_pool`.
+absl::StatusOr<std::vector<IdString>> GetColumnListSpecColumnNames(
+    const Value& column_list_spec_value, IdStringPool* id_string_pool) {
+  GOOGLESQL_RET_CHECK(column_list_spec_value.is_valid());
+  GOOGLESQL_RET_CHECK(column_list_spec_value.type()->IsColumnListSpec());
+  GOOGLESQL_RET_CHECK(!column_list_spec_value.is_null());
+  GOOGLESQL_ASSIGN_OR_RETURN(const std::vector<Value>& column_name_values,
+                   column_list_spec_value.column_list_spec_columns());
+  std::vector<IdString> column_names;
+  column_names.reserve(column_name_values.size());
+  for (const Value& column_name : column_name_values) {
+    GOOGLESQL_RET_CHECK(column_name.is_valid());
+    GOOGLESQL_RET_CHECK(!column_name.is_null());
+    GOOGLESQL_RET_CHECK(column_name.type()->IsString());
+    column_names.push_back(id_string_pool->Make(column_name.string_value()));
+  }
+  return column_names;
+}
+
+}  // namespace
+
 absl::StatusOr<std::vector<IdString>>
 Resolver::ResolveUnpackExpressionColumnNames(
     const ASTUnpackExpression* unpack_expression,
@@ -21134,7 +21176,8 @@ Resolver::ResolveUnpackExpressionColumnNames(
   }
 
   const ASTExpression* ast_expr = unpack_expression->expression();
-  if (ast_expr->node_kind() != AST_COLUMN_LIST_SPEC) {
+  if (ast_expr->node_kind() != AST_COLUMN_LIST_SPEC &&
+      ast_expr->node_kind() != AST_PATH_EXPRESSION) {
     return MakeSqlErrorAt(ast_expr)
            << "Operator ** requires an argument of type COLUMN_LIST_SPEC, but "
               "found "
@@ -21144,18 +21187,69 @@ Resolver::ResolveUnpackExpressionColumnNames(
   std::unique_ptr<const ResolvedExpr> resolved_expr;
   GOOGLESQL_RETURN_IF_ERROR(ResolveExpr(ast_expr, expr_resolution_info, &resolved_expr));
   GOOGLESQL_RET_CHECK_NE(resolved_expr, nullptr);
-  GOOGLESQL_RET_CHECK(resolved_expr->Is<ResolvedMakeColumnListSpec>());
+  if (!resolved_expr->type()->IsColumnListSpec()) {
+    return MakeSqlErrorAt(ast_expr)
+           << "Operator ** requires an argument of type COLUMN_LIST_SPEC, but "
+              "found "
+           << resolved_expr->type()->ShortTypeName(product_mode());
+  }
 
-  return ValidateAndExtractColumnListSpecColumnNames(
-      *ast_expr->GetAsOrDie<ASTColumnListSpec>()->column_names(),
-      *resolved_expr->GetAs<ResolvedMakeColumnListSpec>()->column_name_list());
+  // `COLUMNS(...)` is always folded into a literal at analysis time (see
+  // ResolveColumnListSpec), and a reference to a COLUMN_LIST_SPEC function
+  // argument inside a function body is inlined as a literal holding the
+  // call-site value (see MaybeResolvePathExpressionAsFunctionArgumentRef). This
+  // is the only place that needs to look inside the value, since UNPACK is what
+  // expands the column names.
+  //
+  // Any other COLUMN_LIST_SPEC-typed expression reachable through a path
+  // expression (e.g. a column of a subquery) does not carry its column names
+  // in the resolved tree, so it cannot be unpacked.
+  if (!resolved_expr->Is<ResolvedLiteral>()) {
+    return MakeSqlErrorAt(ast_expr)
+           << "Operator ** requires a COLUMN_LIST_SPEC value that is known at "
+              "analysis time";
+  }
+  const Value& column_list_spec_value =
+      resolved_expr->GetAs<ResolvedLiteral>()->value();
+  GOOGLESQL_RET_CHECK(column_list_spec_value.is_valid());
+  if (column_list_spec_value.is_null()) {
+    return MakeSqlErrorAt(ast_expr)
+           << "Operator ** requires a non-NULL COLUMN_LIST_SPEC argument";
+  }
+  return GetColumnListSpecColumnNames(column_list_spec_value, id_string_pool_);
 }
 
-// Looks up a column name from an unpack expression in the given scope.
-// Validates that it's not an internal alias and that it refers to a column
-// or field. Returns the ResolvedColumn if found and valid.
+namespace {
+// Returns whether `target` is a placeholder for the alias of an earlier SELECT
+// list item. Such placeholders have no ResolvedColumn and are added to the
+// SELECT list scope to support lateral references (see
+// AddSelectColumnAliasToScopeForLateralReferences).
+bool IsSelectListAliasPlaceholder(const NameTarget& target) {
+  return target.has_delayed_column_info() ||
+         target.logging_target_info().has_value();
+}
+}  // namespace
+
+// Looks up a column name from an unpack expression.
+//
+// The name is looked up as an explicit column reference would be, so it gets
+// the same target and the same errors for ambiguous names and for names that
+// exist but cannot be accessed (e.g. after GROUP BY or SELECT DISTINCT).
+// Unlike an explicit reference, `**` only sees the current relational frame,
+// like a star operator: there is no fallback to outer queries, SELECT list
+// aliases, function arguments or constants, so:
+//  - A name that exists only in an outer query is an error rather than a
+//    correlated reference.
+//  - A scalar value table (one without fields, e.g. `UNNEST([1, 2]) AS e`) is
+//    exposed as its single column, as it is in `SELECT *`. For a value table
+//    with fields, name lookup accepts the field names, but the value table
+//    column containing the field is returned rather than the field itself.
+//    TODO: Extract the field, as `SELECT *` does.
 absl::StatusOr<ResolvedColumn> Resolver::LookupUnpackColumn(
-    IdString column_name, const ASTNode* ast_location, const NameScope* scope) {
+    IdString column_name, const ASTNode* ast_location,
+    const ExprResolutionInfo* expr_resolution_info) {
+  GOOGLESQL_RET_CHECK_NE(expr_resolution_info, nullptr);
+  GOOGLESQL_RET_CHECK_NE(expr_resolution_info->name_scope, nullptr);
   if (IsInternalAlias(column_name)) {
     return MakeSqlErrorAt(ast_location)
            << "Column name provided to ** cannot be an internal alias "
@@ -21163,28 +21257,65 @@ absl::StatusOr<ResolvedColumn> Resolver::LookupUnpackColumn(
   }
 
   NameTarget target;
-  GOOGLESQL_ASSIGN_OR_RETURN(bool name_found, scope->LookupName(column_name, &target));
-  // Aliases of earlier SELECT list items are added to the SELECT list scope as
-  // column targets without a ResolvedColumn, to support lateral references
-  // (see AddSelectColumnAliasToScopeForLateralReferences). `**` expands
-  // columns of the FROM clause only, as `*` does, so such an alias is not
-  // visible to it; this matters for `**` nested in a SELECT list expression,
-  // e.g. in a window PARTITION BY, which is resolved in that scope.
-  if (name_found && target.IsColumn() && !target.column().IsInitialized()) {
-    name_found = false;
-  }
-  if (!name_found) {
+  CorrelatedColumnsSetList correlated_columns_sets;
+  GOOGLESQL_ASSIGN_OR_RETURN(bool name_found,
+                   expr_resolution_info->name_scope->LookupName(
+                       column_name, &target, &correlated_columns_sets));
+
+  // Aliases of earlier SELECT list items are in the scope as placeholders (see
+  // IsSelectListAliasPlaceholder), but `**` expands columns of the FROM clause
+  // only, as `*` does, so they are not visible to it. This matters for `**`
+  // nested in a SELECT list expression as well, e.g. in a window PARTITION BY.
+  // Such aliases are only added for names that do not exist in the FROM
+  // clause, so a placeholder means the name is not a FROM clause column. A
+  // placeholder shadows the outer queries, so a name that exists only there is
+  // also reported as not found.
+  if (!name_found || IsSelectListAliasPlaceholder(target)) {
     return MakeSqlErrorAt(ast_location)
-           << "Name " << column_name << " not found in the current scope";
+           << "Name " << ToIdentifierLiteral(column_name)
+           << " not found in the current scope";
+  }
+  if (!correlated_columns_sets.empty()) {
+    return MakeSqlErrorAt(ast_location)
+           << "Name " << ToIdentifierLiteral(column_name)
+           << " provided to ** refers to a column of an outer query; ** can "
+              "only expand columns of the current query";
   }
 
-  if (!(target.IsColumn() || target.IsFieldOf())) {
-    return MakeSqlErrorAt(ast_location)
-           << "Name " << column_name
-           << " provided to ** does not refer to a column or field";
-  }
+  switch (target.kind()) {
+    case NameTarget::EXPLICIT_COLUMN:
+    case NameTarget::IMPLICIT_COLUMN:
+      return target.column();
+    case NameTarget::FIELD_OF:
+      return target.column_containing_field();
+    case NameTarget::RANGE_VARIABLE: {
+      // A MATCH_RECOGNIZE pattern variable is not a value table.
+      if (target.is_pattern_variable()) {
+        break;
+      }
 
-  return target.IsColumn() ? target.column() : target.column_containing_field();
+      // SELECT * shows a value table without fields as a single column named
+      // by its alias, so ** can pick that column by the same name.
+      const NameList& scan_columns = *target.scan_columns();
+      if (scan_columns.is_value_table() && scan_columns.num_columns() == 1 &&
+          !scan_columns.column(0).column().type()->HasAnyFields()) {
+        return scan_columns.column(0).column();
+      }
+      break;
+    }
+    case NameTarget::AMBIGUOUS:
+      return MakeSqlErrorAt(ast_location)
+             << "Column name " << ToIdentifierLiteral(column_name)
+             << " is ambiguous";
+    case NameTarget::ACCESS_ERROR:
+      // Same error as an explicit reference to this name would get.
+      return NameScope::MakeNameAccessError(
+          ast_location, column_name, target, expr_resolution_info->clause_name,
+          expr_resolution_info->NameAccessProblemString());
+  }
+  return MakeSqlErrorAt(ast_location)
+         << "Name " << ToIdentifierLiteral(column_name)
+         << " provided to ** does not refer to a column or field";
 }
 
 absl::Status Resolver::ResolveUnpackExpressionInSelectList(
@@ -21251,7 +21382,7 @@ absl::Status Resolver::ResolveUnpackExpressionInSelectList(
   for (IdString column_name : column_names) {
     GOOGLESQL_ASSIGN_OR_RETURN(ResolvedColumn column,
                      LookupUnpackColumn(column_name, unpack_expression_arg,
-                                        from_scan_scope));
+                                        &expr_resolution_info));
     std::unique_ptr<const ResolvedExpr> column_ref = MakeColumnRef(column);
 
     query_resolution_info->select_column_state_list()->AddSelectColumn(

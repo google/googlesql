@@ -1,0 +1,1924 @@
+[load_proto_files=googlesql/testdata/test_schema.proto,googlesql/testdata/test_proto3.proto]
+[load_proto_names=googlesql_test.EmptyMessage,googlesql_test.KitchenSinkPB,googlesql_test.MessageWithNulls,googlesql_test.NullableInt,googlesql_test.OneofProto,googlesql_test.Proto3MessageWithNulls,googlesql_test.Proto3TestExtraPB,googlesql_test.TestAbPB,googlesql_test.TestExtraPB]
+[load_enum_names=googlesql_test.TestEnum]
+[default required_features=VARIANT_TYPE]
+
+[name=variant_dot_struct_basic]
+WITH t AS (
+  SELECT CAST(
+    STRUCT(1 AS a, 'hello' AS b, true AS c, CAST(1.5 AS FLOAT64) AS d)
+    AS VARIANT) AS v
+)
+SELECT
+  v.a,
+  VARIANT_TYPE(v.a) AS a_type,
+  CAST(v.a AS INT64) AS a_val,
+  v.b,
+  VARIANT_TYPE(v.b) AS b_type,
+  CAST(v.b AS STRING) AS b_val,
+  v.c,
+  VARIANT_TYPE(v.c) AS c_type,
+  CAST(v.c AS BOOL) AS c_val,
+  v.d,
+  VARIANT_TYPE(v.d) AS d_type,
+  CAST(v.d AS FLOAT64) AS d_val
+FROM t;
+--
+ARRAY<STRUCT<a VARIANT,
+             a_type STRING,
+             a_val INT64,
+             b VARIANT,
+             b_type STRING,
+             b_val STRING,
+             c VARIANT,
+             c_type STRING,
+             c_val BOOL,
+             d VARIANT,
+             d_type STRING,
+             d_val DOUBLE>>
+[{1,
+  "INT64",
+  1,
+  "hello",
+  "STRING",
+  "hello",
+  true,
+  "BOOL",
+  true,
+  1.5,
+  "DOUBLE",
+  1.5}]
+==
+
+[name=variant_dot_struct_nested_and_chained]
+WITH t AS (
+  SELECT CAST(
+    STRUCT(
+      STRUCT(STRUCT(42 AS c) AS b) AS a,
+      [10, 20] AS arr)
+    AS VARIANT) AS v
+)
+SELECT
+  v.a,
+  VARIANT_TYPE(v.a) AS a_type,
+  v.a.b,
+  v.a.b.c,
+  CAST(v.a.b.c AS INT64) AS c_val,
+  v.arr,
+  VARIANT_TYPE(v.arr) AS arr_type,
+  v.a.missing.c AS miss,
+  v.arr.c AS arr_prefix,
+  v.a.b.c.d AS scalar_prefix
+FROM t;
+--
+ARRAY<STRUCT<
+        a VARIANT,
+        a_type STRING,
+        b VARIANT,
+        c VARIANT,
+        c_val INT64,
+        arr VARIANT,
+        arr_type STRING,
+        miss VARIANT,
+        arr_prefix VARIANT,
+        scalar_prefix VARIANT
+      >>
+[{{"b": {"c": 42}},
+  "OBJECT",
+  {"c": 42},
+  42,
+  42,
+  [10, 20],
+  "ARRAY",
+  NULL,
+  NULL,
+  NULL}]
+==
+
+[name=variant_dot_struct_nested_variant]
+WITH t AS (
+  SELECT CAST(
+    STRUCT(CAST(STRUCT(99 AS k) AS VARIANT) AS inner_v)
+    AS VARIANT) AS obj
+)
+SELECT
+  obj.inner_v,
+  VARIANT_TYPE(obj.inner_v) AS inner_type,
+  obj.inner_v.k,
+  VARIANT_TYPE(obj.inner_v.k) AS k_type,
+  CAST(obj.inner_v.k AS INT64) AS k_val,
+  obj.inner_v.missing AS miss
+FROM t;
+--
+ARRAY<STRUCT<inner_v VARIANT,
+             inner_type STRING,
+             k VARIANT,
+             k_type STRING,
+             k_val INT64,
+             miss VARIANT>>[{{"k": 99}, "OBJECT", 99, "INT64", 99, NULL}]
+==
+
+[name=variant_dot_sql_struct_with_variant_field]
+WITH
+  raw AS (
+    SELECT
+      STRUCT(10 AS k) AS s1,
+      STRUCT(1 AS k, 2 AS K) AS s2
+  ),
+  t AS (
+    SELECT
+      STRUCT(CAST(s1 AS VARIANT) AS v) AS s,
+      STRUCT(CAST(s2 AS VARIANT) AS v) AS s_both,
+      CAST(NULL AS STRUCT<v VARIANT>) AS s_null
+    FROM raw
+  )
+SELECT
+  s.v.k AS lower_k,
+  CAST(s.v.k AS INT64) AS lower_k_val,
+  s.V.k AS upper_s_lower_k,
+  CAST(s.V.k AS INT64) AS upper_s_lower_k_val,
+  s.v.K AS miss_upper_k,
+  s_both.V.k AS both_lower_k,
+  s_both.V.K AS both_upper_k,
+  s_null.v.k AS null_struct_k
+FROM t;
+--
+ARRAY<STRUCT<
+        lower_k VARIANT,
+        lower_k_val INT64,
+        upper_s_lower_k VARIANT,
+        upper_s_lower_k_val INT64,
+        miss_upper_k VARIANT,
+        both_lower_k VARIANT,
+        both_upper_k VARIANT,
+        null_struct_k VARIANT
+      >>[{10, 10, 10, 10, NULL, 1, 2, NULL}]
+==
+
+[name=variant_dot_struct_missing_and_null_field]
+WITH t AS (
+  SELECT CAST(STRUCT(1 AS a, CAST(NULL AS INT64) AS n) AS VARIANT) AS v
+)
+SELECT
+  v.a,
+  v.n,
+  v.missing,
+  v.n IS NULL AS n_is_sql_null,
+  IS_VARIANT_NULL(v.n) AS n_is_var_null,
+  v.missing IS NULL AS miss_is_sql_null,
+  IS_VARIANT_NULL(v.missing) AS miss_is_var_null,
+  v.n.sub AS chain_on_var_null
+FROM t;
+--
+ARRAY<STRUCT<
+        a VARIANT,
+        n VARIANT,
+        missing VARIANT,
+        n_is_sql_null BOOL,
+        n_is_var_null BOOL,
+        miss_is_sql_null BOOL,
+        miss_is_var_null BOOL,
+        chain_on_var_null VARIANT
+      >>[{1, null, NULL, false, true, true, false, NULL}]
+==
+
+[name=variant_dot_struct_null_variant_field]
+WITH t AS (
+  SELECT CAST(
+    STRUCT(CAST(NULL AS VARIANT) AS nv, CAST(1 AS VARIANT) AS v)
+    AS VARIANT) AS obj
+)
+SELECT
+  obj.nv,
+  obj.nv IS NULL AS nv_is_sql_null,
+  IS_VARIANT_NULL(obj.nv) AS nv_is_var_null,
+  obj.v,
+  CAST(obj.v AS INT64) AS v_val,
+  obj.missing IS NULL AS miss_is_sql_null,
+  IS_VARIANT_NULL(obj.missing) AS miss_is_var_null
+FROM t;
+--
+ARRAY<STRUCT<
+        nv VARIANT,
+        nv_is_sql_null BOOL,
+        nv_is_var_null BOOL,
+        v VARIANT,
+        v_val INT64,
+        miss_is_sql_null BOOL,
+        miss_is_var_null BOOL
+      >>[{null, false, true, 1, 1, true, false}]
+==
+
+[name=variant_dot_struct_duplicate_keys]
+WITH t AS (
+  SELECT
+    CAST(STRUCT(1 AS a, 2 AS a, 'first' AS b, 'second' AS b) AS VARIANT) AS v1,
+    CAST(STRUCT(CAST(NULL AS INT64) AS a, 2 AS a) AS VARIANT) AS v2
+)
+SELECT
+  v1.a AS a1,
+  CAST(v1.a AS INT64) AS a1_val,
+  v1.b AS b1,
+  CAST(v1.b AS STRING) AS b1_val,
+  v2.a AS a2,
+  v2.a IS NULL AS a2_is_sql_null,
+  IS_VARIANT_NULL(v2.a) AS a2_is_var_null
+FROM t;
+--
+ARRAY<STRUCT<a1 VARIANT,
+             a1_val INT64,
+             b1 VARIANT,
+             b1_val STRING,
+             a2 VARIANT,
+             a2_is_sql_null BOOL,
+             a2_is_var_null BOOL>>[
+  {1, 1, "first", "first", null, false, true}
+]
+==
+
+[name=variant_dot_struct_case_sensitive]
+WITH t AS (
+  SELECT CAST(STRUCT(1 AS a, 2 AS A, 3 AS Ab) AS VARIANT) AS v
+)
+SELECT
+  v.a,
+  CAST(v.a AS INT64) AS a_val,
+  v.A,
+  CAST(v.A AS INT64) AS upper_a_val,
+  v.Ab,
+  CAST(v.Ab AS INT64) AS ab_val,
+  v.ab,
+  v.AB
+FROM t;
+--
+ARRAY<STRUCT<a VARIANT,
+             a_val INT64,
+             A VARIANT,
+             upper_a_val INT64,
+             Ab VARIANT,
+             ab_val INT64,
+             ab VARIANT,
+             AB VARIANT>>[{1, 1, 2, 2, 3, 3, NULL, NULL}]
+==
+
+[name=variant_dot_struct_backticked_keywords]
+WITH
+  raw AS (
+    SELECT
+      STRUCT(
+        1 AS `select`,
+        'x' AS `from`,
+        true AS `null`,
+        5 AS `NULL`,
+        4 AS `group`) AS s
+  ),
+  t AS (
+    SELECT CAST(s AS VARIANT) AS v
+    FROM raw
+  )
+SELECT
+  v.`select`,
+  CAST(v.`select` AS INT64) AS sel_val,
+  v.`from`,
+  CAST(v.`from` AS STRING) AS from_val,
+  v.`null`,
+  CAST(v.`null` AS BOOL) AS null_val,
+  v.NULL AS unquoted_null,
+  CAST(v.NULL AS INT64) AS unquoted_null_val,
+  v.`group`
+FROM t;
+--
+ARRAY<STRUCT<
+        select VARIANT,
+        sel_val INT64,
+        from VARIANT,
+        from_val STRING,
+        null VARIANT,
+        null_val BOOL,
+        unquoted_null VARIANT,
+        unquoted_null_val INT64,
+        group VARIANT
+      >>[{1, 1, "x", "x", true, true, 5, 5, 4}]
+==
+
+[name=variant_dot_unicode_field_names]
+WITH
+  raw AS (
+    SELECT STRUCT(1 AS `café`, 'hi' AS `שלום`) AS s
+  ),
+  t AS (
+    SELECT CAST(s AS VARIANT) AS v
+    FROM raw
+  )
+SELECT
+  v.`café` AS cafe,
+  CAST(v.`café` AS INT64) AS cafe_val,
+  v.`שלום` AS shalom,
+  CAST(v.`שלום` AS STRING) AS shalom_val,
+  v.`CAFÉ` AS upper_cafe_miss
+FROM t;
+--
+ARRAY<STRUCT<
+        cafe VARIANT,
+        cafe_val INT64,
+        shalom VARIANT,
+        shalom_val STRING,
+        upper_cafe_miss VARIANT
+      >>[{1, 1, "hi", "hi", NULL}]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE]
+[name=variant_dot_unicode_field_names_json]
+WITH t AS (
+  SELECT CAST(JSON '{"café": 1, "\u00e9": 2, "שלום": "hi"}' AS VARIANT) AS v
+)
+SELECT
+  v.`café` AS cafe,
+  v.`é` AS escaped_e,
+  v.`שלום` AS shalom,
+  v.`CAFÉ` AS upper_cafe_miss
+FROM t;
+--
+ARRAY<STRUCT<
+        cafe VARIANT,
+        escaped_e VARIANT,
+        shalom VARIANT,
+        upper_cafe_miss VARIANT
+      >>[{1, 2, "hi", NULL}]
+==
+
+[required_features=VARIANT_TYPE,MAP_TYPE]
+[name=variant_dot_unicode_field_names_map]
+WITH t AS (
+  SELECT CAST(MAP_FROM_ARRAY([('café', 1), ('שלום', 2)]) AS VARIANT) AS v
+)
+SELECT
+  v.`café` AS cafe,
+  v.`שלום` AS shalom,
+  v.`CAFÉ` AS upper_cafe_miss
+FROM t;
+--
+ARRAY<STRUCT<
+        cafe VARIANT,
+        shalom VARIANT,
+        upper_cafe_miss VARIANT
+      >>[{1, 2, NULL}]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE]
+[name=variant_dot_json_basic]
+WITH t AS (
+  SELECT CAST(
+    JSON '{"a": 1, "b": "foo", "c": true, "d": 1.5, "arr": [1, 2]}'
+    AS VARIANT) AS v
+)
+SELECT
+  v.a,
+  VARIANT_TYPE(v.a) AS a_type,
+  CAST(v.a AS INT64) AS a_val,
+  v.b,
+  VARIANT_TYPE(v.b) AS b_type,
+  CAST(v.b AS STRING) AS b_val,
+  v.c,
+  VARIANT_TYPE(v.c) AS c_type,
+  CAST(v.c AS BOOL) AS c_val,
+  v.d,
+  VARIANT_TYPE(v.d) AS d_type,
+  CAST(v.d AS FLOAT64) AS d_val,
+  v.arr,
+  VARIANT_TYPE(v.arr) AS arr_type
+FROM t;
+--
+ARRAY<STRUCT<a VARIANT,
+             a_type STRING,
+             a_val INT64,
+             b VARIANT,
+             b_type STRING,
+             b_val STRING,
+             c VARIANT,
+             c_type STRING,
+             c_val BOOL,
+             d VARIANT,
+             d_type STRING,
+             d_val DOUBLE,
+             arr VARIANT,
+             arr_type STRING>>
+[{1,
+  "INT64",
+  1,
+  "foo",
+  "STRING",
+  "foo",
+  true,
+  "BOOL",
+  true,
+  1.5,
+  "DOUBLE",
+  1.5,
+  [1, 2],
+  "ARRAY"}]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE]
+[name=variant_dot_json_numeric_edges]
+WITH t AS (
+  SELECT CAST(
+    JSON '{"u64": 18446744073709551615, "i64_min": -9223372036854775808, "nzero": -0.0}'
+    AS VARIANT) AS v
+)
+SELECT
+  v.u64,
+  VARIANT_TYPE(v.u64) AS u64_type,
+  v.i64_min,
+  VARIANT_TYPE(v.i64_min) AS i64_min_type,
+  v.nzero,
+  VARIANT_TYPE(v.nzero) AS nzero_type
+FROM t;
+--
+ARRAY<STRUCT<u64 VARIANT,
+             u64_type STRING,
+             i64_min VARIANT,
+             i64_min_type STRING,
+             nzero VARIANT,
+             nzero_type STRING>>[
+  {18446744073709551615, "UINT64", -9223372036854775808, "INT64", -0, "DOUBLE"}
+]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE]
+[name=variant_dot_json_empty_object]
+WITH t AS (
+  SELECT CAST(JSON '{}' AS VARIANT) AS v
+)
+SELECT
+  v.a,
+  v.a IS NULL AS a_is_sql_null,
+  IS_VARIANT_NULL(v.a) AS a_is_var_null
+FROM t;
+--
+ARRAY<STRUCT<a VARIANT, a_is_sql_null BOOL, a_is_var_null BOOL>>[
+  {NULL, true, false}
+]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE]
+[name=variant_dot_json_chained]
+WITH t AS (
+  SELECT CAST(
+    JSON '{"a": {"b": {"c": {"d": 99}}}}'
+    AS VARIANT) AS v
+)
+SELECT
+  v.a.b,
+  VARIANT_TYPE(v.a.b) AS b_type,
+  v.a.b.c.d,
+  CAST(v.a.b.c.d AS INT64) AS d_val,
+  v.a.missing.c AS miss
+FROM t;
+--
+ARRAY<STRUCT<b VARIANT, b_type STRING, d VARIANT, d_val INT64, miss VARIANT>>[
+  {{"c": {"d": 99}}, "OBJECT", 99, 99, NULL}
+]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE]
+[name=variant_dot_json_missing_and_null_field]
+WITH t AS (
+  SELECT CAST(JSON '{"a": 1, "n": null}' AS VARIANT) AS v
+)
+SELECT
+  v.a,
+  v.n,
+  v.missing,
+  v.n IS NULL AS n_is_sql_null,
+  IS_VARIANT_NULL(v.n) AS n_is_var_null,
+  v.missing IS NULL AS miss_is_sql_null,
+  IS_VARIANT_NULL(v.missing) AS miss_is_var_null,
+  v.n.sub AS chain_on_var_null
+FROM t;
+--
+ARRAY<STRUCT<
+        a VARIANT,
+        n VARIANT,
+        missing VARIANT,
+        n_is_sql_null BOOL,
+        n_is_var_null BOOL,
+        miss_is_sql_null BOOL,
+        miss_is_var_null BOOL,
+        chain_on_var_null VARIANT
+      >>[{1, null, NULL, false, true, true, false, NULL}]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE]
+[name=variant_dot_json_case_sensitive]
+WITH t AS (
+  SELECT CAST(JSON '{"a": 1, "A": 2}' AS VARIANT) AS v
+)
+SELECT
+  v.a,
+  CAST(v.a AS INT64) AS a_val,
+  v.A,
+  CAST(v.A AS INT64) AS upper_a_val,
+  v.b
+FROM t;
+--
+ARRAY<STRUCT<a VARIANT, a_val INT64, A VARIANT, upper_a_val INT64, b VARIANT>>[
+  {1, 1, 2, 2, NULL}
+]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE]
+[name=variant_dot_json_backticked_special_chars]
+WITH t AS (
+  SELECT CAST(
+    JSON '{"a.b": 1, "foo bar": 2, "a-b": 3, "select": 4, '
+      '\"a\\\"\\\\foo\\t@! \'bar\": {"b.c": [10, 20]}}'
+    AS VARIANT) AS v
+)
+SELECT
+  v.`a.b`,
+  v.`foo bar`,
+  v.`a-b`,
+  v.`select`,
+  v.`a\"\\foo\t@! \'bar`.`b.c`
+FROM t;
+--
+ARRAY<STRUCT<a.b VARIANT, foo bar VARIANT, a-b VARIANT, select VARIANT, b.c VARIANT>>[
+  {1, 2, 3, 4, [10, 20]}
+]
+==
+
+[required_features=VARIANT_TYPE,MAP_TYPE]
+[name=variant_dot_map_basic]
+WITH t AS (
+  SELECT CAST(MAP_FROM_ARRAY([('a', 1), ('b', 2)]) AS VARIANT) AS v
+)
+SELECT
+  v.a,
+  VARIANT_TYPE(v.a) AS a_type,
+  CAST(v.a AS INT64) AS a_val,
+  v.b,
+  CAST(v.b AS INT64) AS b_val,
+  v.missing
+FROM t;
+--
+ARRAY<STRUCT<a VARIANT,
+             a_type STRING,
+             a_val INT64,
+             b VARIANT,
+             b_val INT64,
+             missing VARIANT>>[{1, "INT64", 1, 2, 2, NULL}]
+==
+
+[required_features=VARIANT_TYPE,MAP_TYPE]
+[name=variant_dot_map_nested_and_chained]
+WITH t AS (
+  SELECT CAST(
+    MAP_FROM_ARRAY([
+      ('outer', MAP_FROM_ARRAY([('inner', 7)])),
+      ('empty', MAP_FROM_ARRAY(CAST([] AS ARRAY<STRUCT<STRING, INT64>>)))
+    ]) AS VARIANT) AS v
+)
+SELECT
+  v.`outer`.inner,
+  CAST(v.`outer`.inner AS INT64) AS inner_val,
+  v.empty.inner AS miss_inner,
+  v.missing.inner AS miss
+FROM t;
+--
+ARRAY<STRUCT<inner VARIANT, inner_val INT64, miss_inner VARIANT, miss VARIANT>>[
+  {7, 7, NULL, NULL}
+]
+==
+
+[required_features=VARIANT_TYPE,MAP_TYPE]
+[name=variant_dot_map_null_key_and_null_value]
+WITH t AS (
+  SELECT
+    CAST(
+      MAP_FROM_ARRAY([
+        (CAST(NULL AS STRING), 99),
+        ('n', CAST(NULL AS INT64)),
+        ('a', 1)
+      ]) AS VARIANT) AS v,
+    CAST(
+      MAP_FROM_ARRAY([
+        ('nv', CAST(NULL AS VARIANT)),
+        ('val', CAST(42 AS VARIANT))
+      ]) AS VARIANT) AS v_var
+)
+SELECT
+  v.a,
+  v.n,
+  v.n IS NULL AS n_is_sql_null,
+  IS_VARIANT_NULL(v.n) AS n_is_var_null,
+  v.missing IS NULL AS miss_is_sql_null,
+  IS_VARIANT_NULL(v.missing) AS miss_is_var_null,
+  v_var.nv,
+  v_var.nv IS NULL AS nv_is_sql_null,
+  IS_VARIANT_NULL(v_var.nv) AS nv_is_var_null,
+  v_var.val,
+  CAST(v_var.val AS INT64) AS val_i64
+FROM t;
+--
+ARRAY<STRUCT<
+        a VARIANT,
+        n VARIANT,
+        n_is_sql_null BOOL,
+        n_is_var_null BOOL,
+        miss_is_sql_null BOOL,
+        miss_is_var_null BOOL,
+        nv VARIANT,
+        nv_is_sql_null BOOL,
+        nv_is_var_null BOOL,
+        val VARIANT,
+        val_i64 INT64
+      >>[{1, null, false, true, true, false, null, false, true, 42, 42}]
+==
+
+[required_features=VARIANT_TYPE,MAP_TYPE]
+[name=variant_dot_map_case_sensitive_and_special_chars]
+WITH t AS (
+  SELECT CAST(
+    MAP_FROM_ARRAY([
+      ('a', 1), ('A', 2), ('a.b', 3), ('select', 4), ('foo bar', 5)
+    ]) AS VARIANT) AS v
+)
+SELECT v.a, v.A, v.`a.b`, v.`select`, v.`foo bar`, v.b
+FROM t;
+--
+ARRAY<STRUCT<a VARIANT,
+             A VARIANT,
+             a.b VARIANT,
+             select VARIANT,
+             foo bar VARIANT,
+             b VARIANT>>[{1, 2, 3, 4, 5, NULL}]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE,MAP_TYPE]
+[name=variant_dot_mixed_nested_containers]
+WITH t AS (
+  SELECT CAST(
+    STRUCT(
+      JSON '{"k": "from_json"}' AS j,
+      MAP_FROM_ARRAY([('s', STRUCT(123 AS x))]) AS m
+    ) AS VARIANT) AS v
+)
+SELECT
+  v.j.k,
+  CAST(v.j.k AS STRING) AS k_val,
+  v.m.s.x,
+  CAST(v.m.s.x AS INT64) AS x_val,
+  v.m.missing.x AS miss
+FROM t;
+--
+ARRAY<STRUCT<k VARIANT, k_val STRING, x VARIANT, x_val INT64, miss VARIANT>>[
+  {"from_json", "from_json", 123, 123, NULL}
+]
+==
+
+[name=variant_dot_proto2_set_and_defaults]
+WITH t AS (
+  SELECT
+    CAST(CAST('a: 10' AS `googlesql_test.TestAbPB`) AS VARIANT) AS v_ab,
+    CAST(CAST('' AS `googlesql_test.EmptyMessage`) AS VARIANT) AS v_empty
+)
+SELECT
+  v_ab.a,
+  VARIANT_TYPE(v_ab.a) AS a_type,
+  CAST(v_ab.a AS INT32) AS a_val,
+  v_ab.b,
+  VARIANT_TYPE(v_ab.b) AS b_type,
+  CAST(v_ab.b AS STRING) AS b_val,
+  v_ab.A AS case_miss,
+  v_ab.missing,
+  v_empty.a AS empty_miss
+FROM t;
+--
+ARRAY<STRUCT<a VARIANT,
+             a_type STRING,
+             a_val INT32,
+             b VARIANT,
+             b_type STRING,
+             b_val STRING,
+             case_miss VARIANT,
+             missing VARIANT,
+             empty_miss VARIANT>>[
+  {10, "INT32", 10, "", "STRING", "", NULL, NULL, NULL}
+]
+==
+
+[name=variant_dot_proto2_use_defaults_false]
+WITH t AS (
+  SELECT
+    CAST(CAST('' AS `googlesql_test.NullableInt`) AS VARIANT) AS v_unset,
+    CAST(CAST('value: 42' AS `googlesql_test.NullableInt`) AS VARIANT) AS v_set,
+    CAST(CAST('' AS `googlesql_test.MessageWithNulls`) AS VARIANT) AS v_nulls
+)
+SELECT
+  v_unset.value AS unset_val,
+  v_unset.value IS NULL AS unset_is_sql_null,
+  IS_VARIANT_NULL(v_unset.value) AS unset_is_var_null,
+  v_set.value AS set_val,
+  VARIANT_TYPE(v_set.value) AS set_type,
+  CAST(v_set.value AS INT32) AS set_i32,
+  v_nulls.i1,
+  IS_VARIANT_NULL(v_nulls.i1) AS i1_is_var_null,
+  v_nulls.i2,
+  IS_VARIANT_NULL(v_nulls.i2) AS i2_is_var_null,
+  v_nulls.i3,
+  VARIANT_TYPE(v_nulls.i3) AS i3_type,
+  v_nulls.i4,
+  v_nulls.missing IS NULL AS miss_is_sql_null,
+  IS_VARIANT_NULL(v_nulls.missing) AS miss_is_var_null
+FROM t;
+--
+ARRAY<STRUCT<
+        unset_val VARIANT,
+        unset_is_sql_null BOOL,
+        unset_is_var_null BOOL,
+        set_val VARIANT,
+        set_type STRING,
+        set_i32 INT32,
+        i1 VARIANT,
+        i1_is_var_null BOOL,
+        i2 VARIANT,
+        i2_is_var_null BOOL,
+        i3 VARIANT,
+        i3_type STRING,
+        i4 VARIANT,
+        miss_is_sql_null BOOL,
+        miss_is_var_null BOOL
+      >>
+[{null,
+  false,
+  true,
+  42,
+  "INT32",
+  42,
+  null,
+  true,
+  null,
+  true,
+  0,
+  "INT64",
+  6,
+  true,
+  false}]
+==
+
+[name=variant_dot_proto2_repeated_and_kitchen_sink]
+WITH t AS (
+  SELECT
+    CAST(
+      CAST('int32_val1: 5 str_value: "x" str_value: "y"'
+        AS `googlesql_test.TestExtraPB`)
+      AS VARIANT) AS v_extra,
+    CAST(
+      CAST(
+        '''
+          int64_key_1: 11 int64_key_2: 22
+          date: 19737 date_decimal: 0 timestamp_micros: 1000000
+        '''
+        AS `googlesql_test.KitchenSinkPB`)
+      AS VARIANT) AS v_ks
+)
+SELECT
+  v_extra.int32_val1,
+  VARIANT_TYPE(v_extra.int32_val1) AS extra_i32_type,
+  v_extra.str_value,
+  VARIANT_TYPE(v_extra.str_value) AS str_val_type,
+  v_ks.int64_key_1,
+  VARIANT_TYPE(v_ks.int64_key_1) AS k1_type,
+  v_ks.int32_val,
+  VARIANT_TYPE(v_ks.int32_val) AS i32_type,
+  v_ks.string_val,
+  v_ks.date,
+  VARIANT_TYPE(v_ks.date) AS date_type,
+  CAST(v_ks.date AS DATE) AS date_val,
+  v_ks.date_decimal,
+  v_ks.date_decimal IS NULL AS dec_is_sql_null,
+  IS_VARIANT_NULL(v_ks.date_decimal) AS dec_is_var_null,
+  v_ks.timestamp_micros,
+  VARIANT_TYPE(v_ks.timestamp_micros) AS ts_type,
+  CAST(v_ks.timestamp_micros AS TIMESTAMP) AS ts_val,
+  v_ks.repeated_string_val,
+  VARIANT_TYPE(v_ks.repeated_string_val) AS rep_str_type,
+  v_ks.missing
+FROM t;
+--
+ARRAY<STRUCT<
+        int32_val1 VARIANT,
+        extra_i32_type STRING,
+        str_value VARIANT,
+        str_val_type STRING,
+        int64_key_1 VARIANT,
+        k1_type STRING,
+        int32_val VARIANT,
+        i32_type STRING,
+        string_val VARIANT,
+        date VARIANT,
+        date_type STRING,
+        date_val DATE,
+        date_decimal VARIANT,
+        dec_is_sql_null BOOL,
+        dec_is_var_null BOOL,
+        timestamp_micros VARIANT,
+        ts_type STRING,
+        ts_val TIMESTAMP,
+        repeated_string_val VARIANT,
+        rep_str_type STRING,
+        missing VARIANT
+      >>
+[{
+   5,
+   "INT32",
+   ["x", "y"],
+   "ARRAY",
+   11,
+   "INT64",
+   77,
+   "INT32",
+   "default_name",
+   2024-01-15,
+   "DATE",
+   2024-01-15,
+   null,
+   false,
+   true,
+   1970-01-01 00:00:01+00,
+   "TIMESTAMP",
+   1970-01-01 00:00:01+00,
+   [],
+   "ARRAY",
+   NULL
+ }]
+==
+
+[name=variant_dot_proto3_fields]
+WITH t AS (
+  SELECT
+    CAST(
+      CAST('int32_val1: 7 str_value: "p3"'
+        AS `googlesql_test.Proto3TestExtraPB`)
+      AS VARIANT) AS v_p3,
+    CAST(
+      CAST('' AS `googlesql_test.Proto3TestExtraPB`)
+      AS VARIANT) AS v_p3_unset,
+    CAST(
+      CAST('' AS `googlesql_test.Proto3MessageWithNulls`)
+      AS VARIANT) AS v_p3_nulls
+)
+SELECT
+  v_p3.int32_val1,
+  VARIANT_TYPE(v_p3.int32_val1) AS i32_type,
+  v_p3.int32_val2,
+  v_p3.str_value,
+  VARIANT_TYPE(v_p3.str_value) AS str_type,
+  v_p3_unset.str_value AS unset_rep,
+  VARIANT_TYPE(v_p3_unset.str_value) AS unset_rep_type,
+  v_p3.missing,
+  v_p3_nulls.i1,
+  v_p3_nulls.i1 IS NULL AS i1_is_sql_null,
+  IS_VARIANT_NULL(v_p3_nulls.i1) AS i1_is_var_null,
+  v_p3_nulls.i2
+FROM t;
+--
+ARRAY<STRUCT<
+        int32_val1 VARIANT,
+        i32_type STRING,
+        int32_val2 VARIANT,
+        str_value VARIANT,
+        str_type STRING,
+        unset_rep VARIANT,
+        unset_rep_type STRING,
+        missing VARIANT,
+        i1 VARIANT,
+        i1_is_sql_null BOOL,
+        i1_is_var_null BOOL,
+        i2 VARIANT
+      >>[
+  {7, "INT32", 0, ["p3"], "ARRAY", [], "ARRAY", NULL, null, false, true, 0}
+]
+==
+
+[name=variant_dot_null_and_variant_null_receivers]
+WITH t AS (
+  SELECT
+    CAST(NULL AS VARIANT) AS sql_null,
+    CAST(CAST(NULL AS STRUCT<a INT64>) AS VARIANT) AS null_struct,
+    CAST(STRUCT(CAST(NULL AS INT64) AS a) AS VARIANT).a AS var_null
+)
+SELECT
+  sql_null.a AS s1,
+  sql_null.a.b AS s2,
+  null_struct.a AS s3,
+  var_null.a AS s4,
+  var_null.a.b AS s5,
+  var_null.a IS NULL AS v_is_sql_null,
+  IS_VARIANT_NULL(var_null.a) AS v_is_var_null
+FROM t;
+--
+ARRAY<STRUCT<s1 VARIANT,
+             s2 VARIANT,
+             s3 VARIANT,
+             s4 VARIANT,
+             s5 VARIANT,
+             v_is_sql_null BOOL,
+             v_is_var_null BOOL>>[{NULL, NULL, NULL, NULL, NULL, true, false}]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE]
+[name=variant_dot_json_null_and_variant_null_receivers]
+WITH t AS (
+  SELECT
+    CAST(CAST(NULL AS JSON) AS VARIANT) AS null_json,
+    CAST(JSON 'null' AS VARIANT) AS var_null
+)
+SELECT
+  null_json.a AS s1,
+  var_null.a AS s2,
+  var_null.a.b AS s3,
+  var_null.a IS NULL AS v_is_sql_null,
+  IS_VARIANT_NULL(var_null.a) AS v_is_var_null
+FROM t;
+--
+ARRAY<STRUCT<s1 VARIANT,
+             s2 VARIANT,
+             s3 VARIANT,
+             v_is_sql_null BOOL,
+             v_is_var_null BOOL>>[{NULL, NULL, NULL, true, false}]
+==
+
+[name=variant_dot_proto_null_receiver]
+WITH t AS (
+  SELECT CAST(CAST(NULL AS `googlesql_test.TestAbPB`) AS VARIANT) AS v
+)
+SELECT v.a
+FROM t;
+--
+ARRAY<STRUCT<a VARIANT>>[{NULL}]
+==
+
+[name=variant_dot_non_object_primitives]
+WITH t AS (
+  SELECT
+    CAST(42 AS VARIANT) AS vi,
+    CAST('abc' AS VARIANT) AS vs,
+    CAST(true AS VARIANT) AS vb,
+    CAST(CAST(1.5 AS FLOAT64) AS VARIANT) AS vf
+)
+SELECT vi.a AS i, vs.a AS s, vb.a AS b, vf.a AS f
+FROM t;
+--
+ARRAY<STRUCT<i VARIANT, s VARIANT, b VARIANT, f VARIANT>>[
+  {NULL, NULL, NULL, NULL}
+]
+==
+
+[name=variant_dot_non_object_arrays]
+WITH t AS (
+  SELECT
+    CAST([1, 2] AS VARIANT) AS v_arr,
+    CAST([STRUCT(1 AS a)] AS VARIANT) AS v_struct_arr,
+    CAST(CAST([] AS ARRAY<INT64>) AS VARIANT) AS v_empty_arr
+)
+SELECT
+  v_arr.a AS sql_arr,
+  v_struct_arr.a AS sql_struct_arr,
+  v_empty_arr.a AS empty_arr
+FROM t;
+--
+ARRAY<STRUCT<
+        sql_arr VARIANT,
+        sql_struct_arr VARIANT,
+        empty_arr VARIANT
+      >>[{NULL, NULL, NULL}]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE]
+[name=variant_dot_json_non_object_receivers]
+WITH t AS (
+  SELECT
+    CAST(JSON '1' AS VARIANT) AS v_ji,
+    CAST(JSON '"abc"' AS VARIANT) AS v_js,
+    CAST(JSON 'true' AS VARIANT) AS v_jb,
+    CAST(JSON '[1, 2]' AS VARIANT) AS v_jarr,
+    CAST(JSON '[{"a": 1}]' AS VARIANT) AS v_jobj_arr,
+    CAST(JSON '[]' AS VARIANT) AS v_jempty_arr
+)
+SELECT
+  v_ji.a AS ji,
+  v_js.a AS js,
+  v_jb.a AS jb,
+  v_jarr.a AS json_arr,
+  v_jobj_arr.a AS json_obj_arr,
+  v_jempty_arr.a AS json_empty_arr
+FROM t;
+--
+ARRAY<STRUCT<
+        ji VARIANT,
+        js VARIANT,
+        jb VARIANT,
+        json_arr VARIANT,
+        json_obj_arr VARIANT,
+        json_empty_arr VARIANT
+      >>[{NULL, NULL, NULL, NULL, NULL, NULL}]
+==
+
+[required_features=VARIANT_TYPE,MAP_TYPE]
+[name=variant_dot_non_object_non_string_map]
+WITH t AS (
+  SELECT
+    CAST(MAP_FROM_ARRAY([(1, 'a')]) AS VARIANT) AS v_int_map,
+    CAST(MAP_FROM_ARRAY([(true, 'b')]) AS VARIANT) AS v_bool_map,
+    CAST(
+      MAP_FROM_ARRAY(CAST([] AS ARRAY<STRUCT<STRING, INT64>>))
+      AS VARIANT) AS v_empty_map
+)
+SELECT
+  v_int_map.a AS int_map,
+  v_bool_map.a AS bool_map,
+  v_empty_map.a AS empty_map
+FROM t;
+--
+ARRAY<STRUCT<int_map VARIANT, bool_map VARIANT, empty_map VARIANT>>[
+  {NULL, NULL, NULL}
+]
+==
+
+[name=variant_dot_where_clause]
+WITH t AS (
+  SELECT 1 AS id, CAST(STRUCT('keep' AS tag, 10 AS n) AS VARIANT) AS v
+  UNION ALL
+  SELECT 2, CAST(STRUCT('drop' AS tag, 20 AS n) AS VARIANT)
+  UNION ALL
+  SELECT 3, CAST(STRUCT(CAST(NULL AS STRING) AS tag, 30 AS n) AS VARIANT)
+  UNION ALL
+  SELECT 4, CAST(STRUCT(40 AS n) AS VARIANT)
+  UNION ALL
+  SELECT 5, CAST(NULL AS VARIANT)
+)
+SELECT id, CAST(v.n AS INT64) AS n
+FROM t
+WHERE CAST(v.tag AS STRING) = 'keep' OR IS_VARIANT_NULL(v.tag)
+ORDER BY id;
+--
+ARRAY<STRUCT<id INT64, n INT64>>[known order:{1, 10}, {3, 30}]
+==
+
+[name=variant_dot_group_by_having_order_by]
+WITH t AS (
+  SELECT CAST(STRUCT('a' AS k, 3 AS n) AS VARIANT) AS v
+  UNION ALL
+  SELECT CAST(STRUCT('a' AS k, 4 AS n) AS VARIANT)
+  UNION ALL
+  SELECT CAST(STRUCT('b' AS k, 2 AS n) AS VARIANT)
+  UNION ALL
+  SELECT CAST(STRUCT('c' AS k, 10 AS n) AS VARIANT)
+)
+SELECT
+  CAST(v.k AS STRING) AS k,
+  SUM(CAST(v.n AS INT64)) AS total
+FROM t
+GROUP BY CAST(v.k AS STRING)
+HAVING SUM(CAST(v.n AS INT64)) > 5
+ORDER BY k;
+--
+ARRAY<STRUCT<k STRING, total INT64>>[known order:{"a", 7}, {"c", 10}]
+==
+
+[name=variant_dot_distinct_and_order_by]
+WITH t AS (
+  SELECT CAST(STRUCT('b' AS k) AS VARIANT) AS v
+  UNION ALL
+  SELECT CAST(STRUCT('a' AS k) AS VARIANT)
+  UNION ALL
+  SELECT CAST(STRUCT('a' AS k) AS VARIANT)
+  UNION ALL
+  SELECT CAST(STRUCT(CAST(NULL AS STRING) AS k) AS VARIANT)
+  UNION ALL
+  SELECT CAST(STRUCT(1 AS other) AS VARIANT)
+)
+SELECT DISTINCT CAST(v.k AS STRING) AS k
+FROM t
+ORDER BY k;
+--
+ARRAY<STRUCT<k STRING>>[known order:{NULL}, {"a"}, {"b"}]
+==
+
+[name=variant_dot_unnest_array]
+SELECT pos, elem.a AS a, CAST(elem.a AS INT64) AS a_val
+FROM UNNEST(ARRAY<VARIANT>[
+  CAST(STRUCT(10 AS a) AS VARIANT),
+  CAST(STRUCT(20 AS b) AS VARIANT),
+  CAST(STRUCT(30 AS a) AS VARIANT)
+]) AS elem WITH OFFSET AS pos
+ORDER BY pos;
+--
+ARRAY<STRUCT<pos INT64, a VARIANT, a_val INT64>>[known order:
+  {0, 10, 10},
+  {1, NULL, NULL},
+  {2, 30, 30}
+]
+==
+
+[name=variant_dot_join_on_extracted_field]
+WITH
+  t1 AS (
+    SELECT CAST(STRUCT(1 AS id, 'alice' AS name) AS VARIANT) AS v
+    UNION ALL
+    SELECT CAST(STRUCT(2 AS id, 'bob' AS name) AS VARIANT)
+  ),
+  t2 AS (
+    SELECT CAST(STRUCT(2 AS id, 200 AS score) AS VARIANT) AS v
+    UNION ALL
+    SELECT CAST(STRUCT(3 AS id, 300 AS score) AS VARIANT)
+  )
+SELECT
+  CAST(t1.v.id AS INT64) AS id,
+  CAST(t1.v.name AS STRING) AS name,
+  CAST(t2.v.score AS INT64) AS score
+FROM t1
+JOIN t2
+  ON CAST(t1.v.id AS INT64) = CAST(t2.v.id AS INT64);
+--
+ARRAY<STRUCT<id INT64, name STRING, score INT64>>[{2, "bob", 200}]
+==
+
+[name=variant_dot_multi_row_mixed_types]
+WITH t AS (
+  SELECT 1 AS id, CAST(STRUCT(10 AS a, 'x' AS b) AS VARIANT) AS v
+  UNION ALL
+  SELECT 2, CAST(STRUCT('only_a' AS a) AS VARIANT)
+  UNION ALL
+  SELECT 3, CAST(99 AS VARIANT)
+  UNION ALL
+  SELECT 4, CAST(NULL AS VARIANT)
+)
+SELECT id, v.a, VARIANT_TYPE(v.a) AS a_type, v.b
+FROM t
+ORDER BY id;
+--
+ARRAY<STRUCT<id INT64, a VARIANT, a_type STRING, b VARIANT>>[known order:
+  {1, 10, "INT64", "x"},
+  {2, "only_a", "STRING", NULL},
+  {3, NULL, NULL, NULL},
+  {4, NULL, NULL, NULL}
+]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE,MAP_TYPE]
+[name=variant_dot_multi_row_mixed_object_backing]
+WITH
+  raw AS (
+    SELECT
+      STRUCT(10 AS a, 's' AS b) AS s,
+      JSON '{"a": 20, "b": "j"}' AS j,
+      MAP_FROM_ARRAY([('a', 30)]) AS m
+  ),
+  t AS (
+    SELECT 1 AS id, CAST(s AS VARIANT) AS v FROM raw
+    UNION ALL
+    SELECT 2, CAST(j AS VARIANT) FROM raw
+    UNION ALL
+    SELECT 3, CAST(m AS VARIANT) FROM raw
+  )
+SELECT
+  id,
+  v.a,
+  VARIANT_TYPE(v.a) AS a_type,
+  CAST(v.a AS INT64) AS a_val,
+  v.b,
+  CAST(v.b AS STRING) AS b_val
+FROM t
+ORDER BY id;
+--
+ARRAY<STRUCT<id INT64,
+             a VARIANT,
+             a_type STRING,
+             a_val INT64,
+             b VARIANT,
+             b_val STRING>>
+[known order:
+  {1, 10, "INT64", 10, "s", "s"},
+  {2, 20, "INT64", 20, "j", "j"},
+  {3, 30, "INT64", 30, NULL, NULL}
+]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE,MAP_TYPE]
+[name=variant_dot_multi_row_mixed_object_backing_proto]
+WITH
+  raw AS (
+    SELECT
+      STRUCT(10 AS a, 's' AS b) AS s,
+      JSON '{"a": 20, "b": "j"}' AS j,
+      MAP_FROM_ARRAY([('a', 30)]) AS m,
+      CAST('a: 40 b: "p"' AS `googlesql_test.TestAbPB`) AS p
+  ),
+  t AS (
+    SELECT 1 AS id, CAST(s AS VARIANT) AS v FROM raw
+    UNION ALL
+    SELECT 2, CAST(j AS VARIANT) FROM raw
+    UNION ALL
+    SELECT 3, CAST(m AS VARIANT) FROM raw
+    UNION ALL
+    SELECT 4, CAST(p AS VARIANT) FROM raw
+  )
+SELECT
+  id,
+  v.a,
+  VARIANT_TYPE(v.a) AS a_type,
+  CAST(v.a AS INT64) AS a_val,
+  v.b,
+  CAST(v.b AS STRING) AS b_val
+FROM t
+ORDER BY id;
+--
+ARRAY<STRUCT<id INT64,
+             a VARIANT,
+             a_type STRING,
+             a_val INT64,
+             b VARIANT,
+             b_val STRING>>
+[known order:
+  {1, 10, "INT64", 10, "s", "s"},
+  {2, 20, "INT64", 20, "j", "j"},
+  {3, 30, "INT64", 30, NULL, NULL},
+  {4, 40, "INT32", 40, "p", "p"}
+]
+==
+
+[name=variant_dot_coalesce_missing_vs_variant_null]
+WITH t AS (
+  SELECT CAST(
+    STRUCT(CAST(NULL AS INT64) AS n, 'fallback' AS fallback)
+    AS VARIANT) AS v
+)
+SELECT
+  COALESCE(v.missing, v.fallback) AS coalesce_missing,
+  COALESCE(v.n, v.fallback) AS coalesce_var_null,
+  COALESCE(v.n, v.fallback) IS NULL AS coalesce_var_null_is_sql_null,
+  IS_VARIANT_NULL(COALESCE(v.n, v.fallback)) AS coalesce_var_null_is_var_null,
+  IFNULL(v.missing, v.fallback) AS ifnull_missing,
+  IFNULL(v.n, v.fallback) AS ifnull_var_null,
+  IFNULL(v.n, v.fallback) IS NULL AS ifnull_var_null_is_sql_null,
+  IS_VARIANT_NULL(IFNULL(v.n, v.fallback)) AS ifnull_var_null_is_var_null
+FROM t;
+--
+ARRAY<STRUCT<
+        coalesce_missing VARIANT,
+        coalesce_var_null VARIANT,
+        coalesce_var_null_is_sql_null BOOL,
+        coalesce_var_null_is_var_null BOOL,
+        ifnull_missing VARIANT,
+        ifnull_var_null VARIANT,
+        ifnull_var_null_is_sql_null BOOL,
+        ifnull_var_null_is_var_null BOOL
+      >>[{"fallback", null, false, true, "fallback", null, false, true}]
+==
+
+[name=variant_dot_struct_unnamed_fields]
+WITH t AS (
+  SELECT CAST(STRUCT(1, 'ok' AS a) AS VARIANT) AS v
+)
+SELECT
+  v.a,
+  VARIANT_TYPE(v.a) AS a_type,
+  CAST(v.a AS STRING) AS a_val,
+  v.missing,
+  v.missing IS NULL AS missing_is_sql_null
+FROM t;
+--
+ARRAY<STRUCT<
+        a VARIANT,
+        a_type STRING,
+        a_val STRING,
+        missing VARIANT,
+        missing_is_sql_null BOOL
+      >>[{"ok", "STRING", "ok", NULL, true}]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE]
+[name=variant_dot_json_duplicate_keys]
+WITH t AS (
+  SELECT
+    CAST(JSON '{"a": 1, "a": 2}' AS VARIANT) AS v1,
+    CAST(JSON '{"a": null, "a": 2}' AS VARIANT) AS v2
+)
+SELECT
+  v1.a AS a1,
+  CAST(v1.a AS INT64) AS a1_val,
+  v2.a AS a2,
+  v2.a IS NULL AS a2_is_sql_null,
+  IS_VARIANT_NULL(v2.a) AS a2_is_var_null
+FROM t;
+--
+ARRAY<STRUCT<a1 VARIANT,
+             a1_val INT64,
+             a2 VARIANT,
+             a2_is_sql_null BOOL,
+             a2_is_var_null BOOL>>[{1, 1, null, false, true}]
+==
+
+[name=variant_dot_non_object_null_array]
+WITH t AS (
+  SELECT CAST(NULL AS ARRAY<INT64>) AS arr
+)
+SELECT (CAST(arr AS VARIANT)).a AS null_arr
+FROM t;
+--
+ARRAY<STRUCT<null_arr VARIANT>>[{NULL}]
+==
+
+[required_features=VARIANT_TYPE,MAP_TYPE]
+[name=variant_dot_non_object_null_map]
+WITH t AS (
+  SELECT CAST(NULL AS MAP<STRING, INT64>) AS m
+)
+SELECT (CAST(m AS VARIANT)).a AS null_map
+FROM t;
+--
+ARRAY<STRUCT<null_map VARIANT>>[{NULL}]
+==
+
+[name=variant_dot_core_scalar_types]
+WITH t AS (
+  SELECT
+    b'abc' AS b,
+    DATE '2024-01-15' AS d,
+    TIMESTAMP '2024-01-15 10:20:30 UTC' AS ts,
+    CAST('NaN' AS FLOAT64) AS f_nan,
+    CAST('Infinity' AS FLOAT64) AS f_inf
+)
+SELECT
+  (CAST(b AS VARIANT)).a AS non_obj_b,
+  (CAST(d AS VARIANT)).a AS non_obj_d,
+  (CAST(ts AS VARIANT)).a AS non_obj_ts,
+  (CAST(f_nan AS VARIANT)).a AS non_obj_nan,
+  (CAST(f_inf AS VARIANT)).a AS non_obj_inf,
+  (CAST(
+    STRUCT(b AS b, d AS d, ts AS ts, f_nan AS f_nan, f_inf AS f_inf)
+    AS VARIANT)).b AS s_b,
+  VARIANT_TYPE((CAST(STRUCT(b AS b) AS VARIANT)).b) AS s_b_type,
+  CAST((CAST(STRUCT(b AS b) AS VARIANT)).b AS BYTES) AS s_b_val,
+  (CAST(STRUCT(d AS d) AS VARIANT)).d AS s_d,
+  VARIANT_TYPE((CAST(STRUCT(d AS d) AS VARIANT)).d) AS s_d_type,
+  CAST((CAST(STRUCT(d AS d) AS VARIANT)).d AS DATE) AS s_d_val,
+  (CAST(STRUCT(ts AS ts) AS VARIANT)).ts AS s_ts,
+  VARIANT_TYPE((CAST(STRUCT(ts AS ts) AS VARIANT)).ts) AS s_ts_type,
+  CAST((CAST(STRUCT(ts AS ts) AS VARIANT)).ts AS TIMESTAMP) AS s_ts_val,
+  VARIANT_TYPE((CAST(STRUCT(f_nan AS f_nan) AS VARIANT)).f_nan) AS s_nan_type,
+  IS_NAN(
+    CAST((CAST(STRUCT(f_nan AS f_nan) AS VARIANT)).f_nan AS FLOAT64)
+  ) AS s_nan_val,
+  IS_INF(
+    CAST((CAST(STRUCT(f_inf AS f_inf) AS VARIANT)).f_inf AS FLOAT64)
+  ) AS s_inf_val
+FROM t;
+--
+ARRAY<STRUCT<non_obj_b VARIANT,
+             non_obj_d VARIANT,
+             non_obj_ts VARIANT,
+             non_obj_nan VARIANT,
+             non_obj_inf VARIANT,
+             s_b VARIANT,
+             s_b_type STRING,
+             s_b_val BYTES,
+             s_d VARIANT,
+             s_d_type STRING,
+             s_d_val DATE,
+             s_ts VARIANT,
+             s_ts_type STRING,
+             s_ts_val TIMESTAMP,
+             s_nan_type STRING,
+             s_nan_val BOOL,
+             s_inf_val BOOL>>
+[{
+   NULL,
+   NULL,
+   NULL,
+   NULL,
+   NULL,
+   b"abc",
+   "BYTES",
+   b"abc",
+   2024-01-15,
+   "DATE",
+   2024-01-15,
+   2024-01-15 10:20:30+00,
+   "TIMESTAMP",
+   2024-01-15 10:20:30+00,
+   "DOUBLE",
+   true,
+   true
+ }]
+==
+
+[required_features=VARIANT_TYPE,CIVIL_TIME]
+[name=variant_dot_civil_time_types]
+WITH t AS (
+  SELECT
+    TIME '10:20:30' AS tm,
+    DATETIME '2024-01-15 10:20:30' AS dt
+)
+SELECT
+  (CAST(tm AS VARIANT)).a AS non_obj_tm,
+  (CAST(dt AS VARIANT)).a AS non_obj_dt,
+  (CAST(STRUCT(tm AS tm) AS VARIANT)).tm AS s_tm,
+  VARIANT_TYPE((CAST(STRUCT(tm AS tm) AS VARIANT)).tm) AS s_tm_type,
+  CAST((CAST(STRUCT(tm AS tm) AS VARIANT)).tm AS TIME) AS s_tm_val,
+  (CAST(STRUCT(dt AS dt) AS VARIANT)).dt AS s_dt,
+  VARIANT_TYPE((CAST(STRUCT(dt AS dt) AS VARIANT)).dt) AS s_dt_type,
+  CAST((CAST(STRUCT(dt AS dt) AS VARIANT)).dt AS DATETIME) AS s_dt_val
+FROM t;
+--
+ARRAY<STRUCT<non_obj_tm VARIANT,
+             non_obj_dt VARIANT,
+             s_tm VARIANT,
+             s_tm_type STRING,
+             s_tm_val TIME,
+             s_dt VARIANT,
+             s_dt_type STRING,
+             s_dt_val DATETIME>>
+[{NULL,
+  NULL,
+  10:20:30,
+  "TIME",
+  10:20:30,
+  2024-01-15 10:20:30,
+  "DATETIME",
+  2024-01-15 10:20:30}]
+==
+
+[required_features=VARIANT_TYPE]
+[forbidden_features=DISABLE_FLOAT32]
+[name=variant_dot_float32_type]
+WITH t AS (
+  SELECT CAST(1.5 AS FLOAT32) AS f32
+)
+SELECT
+  (CAST(f32 AS VARIANT)).a AS non_obj_f32,
+  (CAST(STRUCT(f32 AS f32) AS VARIANT)).f32 AS s_f32,
+  VARIANT_TYPE((CAST(STRUCT(f32 AS f32) AS VARIANT)).f32) AS s_f32_type,
+  CAST((CAST(STRUCT(f32 AS f32) AS VARIANT)).f32 AS FLOAT32) AS s_f32_val
+FROM t;
+--
+ARRAY<STRUCT<non_obj_f32 VARIANT, s_f32 VARIANT, s_f32_type STRING, s_f32_val FLOAT>>[
+  {NULL, 1.5, "FLOAT", 1.5}
+]
+==
+
+[required_features=VARIANT_TYPE,NUMERIC_TYPE]
+[name=variant_dot_numeric_type]
+WITH t AS (
+  SELECT NUMERIC '123.45' AS num
+)
+SELECT
+  (CAST(num AS VARIANT)).a AS non_obj_num,
+  (CAST(STRUCT(num AS num) AS VARIANT)).num AS s_num,
+  VARIANT_TYPE((CAST(STRUCT(num AS num) AS VARIANT)).num) AS s_num_type,
+  CAST((CAST(STRUCT(num AS num) AS VARIANT)).num AS NUMERIC) AS s_num_val
+FROM t;
+--
+ARRAY<STRUCT<non_obj_num VARIANT,
+             s_num VARIANT,
+             s_num_type STRING,
+             s_num_val NUMERIC>>[{NULL, 123.45, "NUMERIC", 123.45}]
+==
+
+[required_features=VARIANT_TYPE,BIGNUMERIC_TYPE]
+[name=variant_dot_bignumeric_type]
+WITH t AS (
+  SELECT BIGNUMERIC '12345678901234567890.12345' AS bnum
+)
+SELECT
+  (CAST(bnum AS VARIANT)).a AS non_obj_bnum,
+  (CAST(STRUCT(bnum AS bnum) AS VARIANT)).bnum AS s_bnum,
+  VARIANT_TYPE((CAST(STRUCT(bnum AS bnum) AS VARIANT)).bnum) AS s_bnum_type,
+  CAST((CAST(STRUCT(bnum AS bnum) AS VARIANT)).bnum AS BIGNUMERIC) AS s_bnum_val
+FROM t;
+--
+ARRAY<STRUCT<
+        non_obj_bnum VARIANT,
+        s_bnum VARIANT,
+        s_bnum_type STRING,
+        s_bnum_val BIGNUMERIC
+      >>
+[{
+   NULL,
+   12345678901234567890.12345,
+   "BIGNUMERIC",
+   12345678901234567890.12345
+ }]
+==
+
+[required_features=VARIANT_TYPE,INTERVAL_TYPE]
+[name=variant_dot_interval_type]
+WITH t AS (
+  SELECT INTERVAL 1 YEAR AS iv
+)
+SELECT
+  (CAST(iv AS VARIANT)).a AS non_obj_iv,
+  (CAST(STRUCT(iv AS iv) AS VARIANT)).iv AS s_iv,
+  VARIANT_TYPE((CAST(STRUCT(iv AS iv) AS VARIANT)).iv) AS s_iv_type,
+  CAST((CAST(STRUCT(iv AS iv) AS VARIANT)).iv AS INTERVAL) AS s_iv_val
+FROM t;
+--
+ARRAY<STRUCT<non_obj_iv VARIANT, s_iv VARIANT, s_iv_type STRING, s_iv_val INTERVAL>>[
+  {NULL, 1-0 0 0:0:0, "INTERVAL", 1-0 0 0:0:0}
+]
+==
+
+[required_features=VARIANT_TYPE,GEOGRAPHY]
+[name=variant_dot_geography_type]
+WITH t AS (
+  SELECT ST_GEOGPOINT(1, 2) AS geo
+)
+SELECT
+  (CAST(geo AS VARIANT)).a AS non_obj_geo,
+  (CAST(STRUCT(geo AS geo) AS VARIANT)).geo AS s_geo,
+  VARIANT_TYPE((CAST(STRUCT(geo AS geo) AS VARIANT)).geo) AS s_geo_type,
+  ST_ASTEXT(
+    CAST((CAST(STRUCT(geo AS geo) AS VARIANT)).geo AS GEOGRAPHY)
+  ) AS s_geo_val
+FROM t;
+--
+ARRAY<STRUCT<non_obj_geo VARIANT,
+             s_geo VARIANT,
+             s_geo_type STRING,
+             s_geo_val STRING>>[{NULL, POINT(1 2), "GEOGRAPHY", "POINT(1 2)"}]
+
+NOTE: Reference implementation reports non-determinism.
+==
+
+[required_features=VARIANT_TYPE,UUID_TYPE]
+[name=variant_dot_uuid_type]
+WITH t AS (
+  SELECT CAST('00000000-0000-0000-0000-000000000001' AS UUID) AS u
+)
+SELECT
+  (CAST(u AS VARIANT)).a AS non_obj_uuid,
+  (CAST(STRUCT(u AS u) AS VARIANT)).u AS s_uuid,
+  VARIANT_TYPE((CAST(STRUCT(u AS u) AS VARIANT)).u) AS s_uuid_type,
+  CAST((CAST(STRUCT(u AS u) AS VARIANT)).u AS UUID) AS s_uuid_val
+FROM t;
+--
+ARRAY<STRUCT<non_obj_uuid VARIANT,
+             s_uuid VARIANT,
+             s_uuid_type STRING,
+             s_uuid_val UUID>>
+[{
+   NULL,
+   00000000-0000-0000-0000-000000000001,
+   "UUID",
+   00000000-0000-0000-0000-000000000001
+ }]
+==
+
+[required_features=VARIANT_TYPE,RANGE_TYPE]
+[name=variant_dot_range_type]
+WITH t AS (
+  SELECT RANGE(DATE '2024-01-01', DATE '2024-01-10') AS r
+)
+SELECT
+  (CAST(r AS VARIANT)).a AS non_obj_range,
+  (CAST(STRUCT(r AS r) AS VARIANT)).r AS s_range,
+  VARIANT_TYPE((CAST(STRUCT(r AS r) AS VARIANT)).r) AS s_range_type,
+  CAST((CAST(STRUCT(r AS r) AS VARIANT)).r AS RANGE<DATE>) AS s_range_val
+FROM t;
+--
+ARRAY<STRUCT<
+        non_obj_range VARIANT,
+        s_range VARIANT,
+        s_range_type STRING,
+        s_range_val RANGE<DATE>
+      >>
+[{
+   NULL,
+   [2024-01-01, 2024-01-10),
+   "RANGE<DATE>",
+   [2024-01-01, 2024-01-10)
+ }]
+==
+
+[name=variant_dot_internal_int_types]
+WITH t AS (
+  SELECT
+    CAST(-1 AS INT32) AS i32,
+    CAST(2 AS UINT32) AS u32,
+    CAST(3 AS UINT64) AS u64
+)
+SELECT
+  (CAST(i32 AS VARIANT)).a AS non_obj_i32,
+  (CAST(u32 AS VARIANT)).a AS non_obj_u32,
+  (CAST(u64 AS VARIANT)).a AS non_obj_u64,
+  (CAST(STRUCT(i32 AS i32) AS VARIANT)).i32 AS s_i32,
+  VARIANT_TYPE((CAST(STRUCT(i32 AS i32) AS VARIANT)).i32) AS s_i32_type,
+  CAST((CAST(STRUCT(i32 AS i32) AS VARIANT)).i32 AS INT32) AS s_i32_val,
+  (CAST(STRUCT(u32 AS u32) AS VARIANT)).u32 AS s_u32,
+  VARIANT_TYPE((CAST(STRUCT(u32 AS u32) AS VARIANT)).u32) AS s_u32_type,
+  CAST((CAST(STRUCT(u32 AS u32) AS VARIANT)).u32 AS UINT32) AS s_u32_val,
+  (CAST(STRUCT(u64 AS u64) AS VARIANT)).u64 AS s_u64,
+  VARIANT_TYPE((CAST(STRUCT(u64 AS u64) AS VARIANT)).u64) AS s_u64_type,
+  CAST((CAST(STRUCT(u64 AS u64) AS VARIANT)).u64 AS UINT64) AS s_u64_val
+FROM t;
+--
+ARRAY<STRUCT<non_obj_i32 VARIANT,
+             non_obj_u32 VARIANT,
+             non_obj_u64 VARIANT,
+             s_i32 VARIANT,
+             s_i32_type STRING,
+             s_i32_val INT32,
+             s_u32 VARIANT,
+             s_u32_type STRING,
+             s_u32_val UINT32,
+             s_u64 VARIANT,
+             s_u64_type STRING,
+             s_u64_val UINT64>>[
+  {NULL, NULL, NULL, -1, "INT32", -1, 2, "UINT32", 2, 3, "UINT64", 3}
+]
+==
+
+[name=variant_dot_internal_enum_type]
+WITH t AS (
+  SELECT CAST(1 AS `googlesql_test.TestEnum`) AS e
+)
+SELECT
+  (CAST(e AS VARIANT)).a AS non_obj_enum,
+  (CAST(STRUCT(e AS e) AS VARIANT)).e AS s_enum,
+  VARIANT_TYPE((CAST(STRUCT(e AS e) AS VARIANT)).e) AS s_enum_type,
+  CAST(
+    (CAST(STRUCT(e AS e) AS VARIANT)).e AS `googlesql_test.TestEnum`
+  ) AS s_enum_val
+FROM t;
+--
+ARRAY<STRUCT<
+        non_obj_enum VARIANT,
+        s_enum VARIANT,
+        s_enum_type STRING,
+        s_enum_val ENUM<googlesql_test.TestEnum>
+      >>
+[{
+   NULL,
+   TESTENUM1,
+   "`googlesql_test.TestEnum`",
+   TESTENUM1
+ }]
+==
+
+[name=variant_dot_struct_only_anonymous_fields]
+WITH t AS (
+  SELECT CAST(STRUCT(1, 'two', CAST(NULL AS INT64)) AS VARIANT) AS v
+)
+SELECT
+  v.a,
+  v.a IS NULL AS a_is_sql_null,
+  IS_VARIANT_NULL(v.a) AS a_is_var_null
+FROM t;
+--
+ARRAY<STRUCT<a VARIANT, a_is_sql_null BOOL, a_is_var_null BOOL>>[
+  {NULL, true, false}
+]
+==
+
+[name=variant_dot_case_missing_vs_variant_null]
+WITH t AS (
+  SELECT CAST(STRUCT(1 AS a, CAST(NULL AS INT64) AS n) AS VARIANT) AS v
+)
+SELECT
+  CASE
+    WHEN v.missing IS NULL THEN 'sql_null'
+    WHEN IS_VARIANT_NULL(v.missing) THEN 'var_null'
+    ELSE 'value'
+  END AS miss_branch,
+  CASE
+    WHEN v.n IS NULL THEN 'sql_null'
+    WHEN IS_VARIANT_NULL(v.n) THEN 'var_null'
+    ELSE 'value'
+  END AS null_branch,
+  CASE
+    WHEN v.a IS NULL THEN 'sql_null'
+    WHEN IS_VARIANT_NULL(v.a) THEN 'var_null'
+    ELSE 'value'
+  END AS val_branch
+FROM t;
+--
+ARRAY<STRUCT<miss_branch STRING, null_branch STRING, val_branch STRING>>[
+  {"sql_null", "var_null", "value"}
+]
+==
+
+[name=variant_dot_float64_edge_values]
+WITH t AS (
+  SELECT
+    CAST(
+      STRUCT(
+        CAST('-Infinity' AS FLOAT64) AS neg_inf,
+        CAST(-0.0 AS FLOAT64) AS neg_zero
+      ) AS VARIANT) AS v,
+    CAST(CAST('-Infinity' AS FLOAT64) AS VARIANT) AS non_obj_neg_inf,
+    CAST(CAST(-0.0 AS FLOAT64) AS VARIANT) AS non_obj_neg_zero
+)
+SELECT
+  non_obj_neg_inf.a AS non_obj_ninf,
+  non_obj_neg_zero.a AS non_obj_nzero,
+  IS_INF(CAST(v.neg_inf AS FLOAT64)) AS is_inf_val,
+  CAST(v.neg_inf AS FLOAT64) < 0 AS is_neg_inf,
+  CAST(v.neg_zero AS FLOAT64) = 0.0 AS is_zero,
+  IEEE_DIVIDE(1.0, CAST(v.neg_zero AS FLOAT64)) < 0 AS is_neg_zero
+FROM t;
+--
+ARRAY<STRUCT<
+        non_obj_ninf VARIANT,
+        non_obj_nzero VARIANT,
+        is_inf_val BOOL,
+        is_neg_inf BOOL,
+        is_zero BOOL,
+        is_neg_zero BOOL
+      >>[{NULL, NULL, true, true, true, true}]
+==
+
+[required_features=VARIANT_TYPE,TIMESTAMP_NANOS]
+[name=variant_dot_timestamp_nanos_type]
+WITH t AS (
+  SELECT TIMESTAMP '2024-01-15 10:20:30.123456789 UTC' AS ts
+)
+SELECT
+  (CAST(ts AS VARIANT)).a AS non_obj_ts,
+  (CAST(STRUCT(ts AS ts) AS VARIANT)).ts AS s_ts,
+  VARIANT_TYPE((CAST(STRUCT(ts AS ts) AS VARIANT)).ts) AS s_ts_type,
+  CAST((CAST(STRUCT(ts AS ts) AS VARIANT)).ts AS TIMESTAMP) AS s_ts_val
+FROM t;
+--
+ARRAY<STRUCT<non_obj_ts VARIANT, s_ts VARIANT, s_ts_type STRING, s_ts_val TIMESTAMP>>[
+  {
+    NULL,
+    2024-01-15 10:20:30.123456789+00,
+    "TIMESTAMP",
+    2024-01-15 10:20:30.123456789+00
+  }
+]
+==
+
+[required_features=VARIANT_TYPE,TIMESTAMP_PICOS]
+[name=variant_dot_timestamp_picos_type]
+WITH t AS (
+  SELECT TIMESTAMP '2024-01-15 10:20:30.123456789123 UTC' AS ts
+)
+SELECT
+  (CAST(ts AS VARIANT)).a AS non_obj_ts,
+  (CAST(STRUCT(ts AS ts) AS VARIANT)).ts AS s_ts,
+  VARIANT_TYPE((CAST(STRUCT(ts AS ts) AS VARIANT)).ts) AS s_ts_type,
+  CAST((CAST(STRUCT(ts AS ts) AS VARIANT)).ts AS TIMESTAMP) AS s_ts_val
+FROM t;
+--
+ARRAY<STRUCT<non_obj_ts VARIANT, s_ts VARIANT, s_ts_type STRING, s_ts_val TIMESTAMP>>[
+  {
+    NULL,
+    2024-01-15 10:20:30.123456789123+00,
+    "TIMESTAMP",
+    2024-01-15 10:20:30.123456789123+00
+  }
+]
+==
+
+[required_features=VARIANT_TYPE,CIVIL_TIME,TIMESTAMP_NANOS]
+[name=variant_dot_civil_time_nanos_types]
+WITH t AS (
+  SELECT
+    TIME '10:20:30.123456789' AS tm,
+    DATETIME '2024-01-15 10:20:30.123456789' AS dt
+)
+SELECT
+  (CAST(STRUCT(tm AS tm) AS VARIANT)).tm AS s_tm,
+  VARIANT_TYPE((CAST(STRUCT(tm AS tm) AS VARIANT)).tm) AS s_tm_type,
+  CAST((CAST(STRUCT(tm AS tm) AS VARIANT)).tm AS TIME) AS s_tm_val,
+  (CAST(STRUCT(dt AS dt) AS VARIANT)).dt AS s_dt,
+  VARIANT_TYPE((CAST(STRUCT(dt AS dt) AS VARIANT)).dt) AS s_dt_type,
+  CAST((CAST(STRUCT(dt AS dt) AS VARIANT)).dt AS DATETIME) AS s_dt_val
+FROM t;
+--
+ARRAY<STRUCT<s_tm VARIANT,
+             s_tm_type STRING,
+             s_tm_val TIME,
+             s_dt VARIANT,
+             s_dt_type STRING,
+             s_dt_val DATETIME>>
+[{
+   10:20:30.123456789,
+   "TIME",
+   10:20:30.123456789,
+   2024-01-15 10:20:30.123456789,
+   "DATETIME",
+   2024-01-15 10:20:30.123456789
+ }]
+==
+
+[name=variant_dot_proto2_oneof_fields]
+WITH t AS (
+  SELECT
+    CAST(
+      CAST('non_oneof: 9 int32_one_of: 7'
+        AS `googlesql_test.OneofProto`)
+      AS VARIANT) AS v_oneof,
+    CAST(
+      CAST('' AS `googlesql_test.OneofProto`)
+      AS VARIANT) AS v_empty_oneof
+)
+SELECT
+  v_oneof.non_oneof AS oneof_base,
+  v_oneof.int32_one_of AS set_arm,
+  VARIANT_TYPE(v_oneof.int32_one_of) AS set_arm_type,
+  CAST(v_oneof.int32_one_of AS INT32) AS set_arm_val,
+  v_oneof.string_one_of AS unset_str_arm,
+  v_oneof.bool_one_of AS unset_bool_arm,
+  v_empty_oneof.int32_one_of AS empty_int_arm,
+  v_oneof.missing AS miss
+FROM t;
+--
+ARRAY<STRUCT<
+        oneof_base VARIANT,
+        set_arm VARIANT,
+        set_arm_type STRING,
+        set_arm_val INT32,
+        unset_str_arm VARIANT,
+        unset_bool_arm VARIANT,
+        empty_int_arm VARIANT,
+        miss VARIANT
+      >>[{9, 7, "INT32", 7, "", false, 0, NULL}]
+==
+
+[required_features=VARIANT_TYPE,JSON_TYPE,MAP_TYPE]
+[name=variant_dot_deep_mixed_containers]
+WITH
+  raw AS (
+    SELECT
+      MAP_FROM_ARRAY([
+        ('k', STRUCT(
+          JSON '{"x": {"y": 42}}' AS j,
+          MAP_FROM_ARRAY([('v', CAST(STRUCT('ok' AS s) AS VARIANT))]) AS mv)),
+        ('empty', CAST(NULL AS STRUCT<j JSON, mv MAP<STRING, VARIANT>>))
+      ]) AS m
+  ),
+  t AS (
+    SELECT CAST(STRUCT(m AS m) AS VARIANT) AS v
+    FROM raw
+  )
+SELECT
+  v.m.k.j.x.y AS json_leaf,
+  CAST(v.m.k.j.x.y AS INT64) AS json_leaf_val,
+  v.m.k.mv.v.s AS var_leaf,
+  CAST(v.m.k.mv.v.s AS STRING) AS var_leaf_val,
+  v.m.empty AS null_entry,
+  IS_VARIANT_NULL(v.m.empty) AS null_entry_is_var_null,
+  v.m.empty.j.x AS chain_null_entry,
+  v.m.missing.j.x AS chain_missing_entry
+FROM t;
+--
+ARRAY<STRUCT<
+        json_leaf VARIANT,
+        json_leaf_val INT64,
+        var_leaf VARIANT,
+        var_leaf_val STRING,
+        null_entry VARIANT,
+        null_entry_is_var_null BOOL,
+        chain_null_entry VARIANT,
+        chain_missing_entry VARIANT
+      >>[{42, 42, "ok", "ok", null, true, NULL, NULL}]
+==
+
+[required_features=VARIANT_TYPE,MAP_TYPE]
+[name=variant_dot_deep_mixed_containers_proto]
+WITH
+  raw AS (
+    SELECT
+      MAP_FROM_ARRAY([
+        ('pb', CAST('a: 99 b: "pb"' AS `googlesql_test.TestAbPB`)),
+        ('empty', CAST(NULL AS `googlesql_test.TestAbPB`))
+      ]) AS mp
+  ),
+  t AS (
+    SELECT CAST(STRUCT(mp AS mp) AS VARIANT) AS v
+    FROM raw
+  )
+SELECT
+  v.mp.pb.a AS proto_leaf_a,
+  CAST(v.mp.pb.a AS INT32) AS proto_leaf_a_val,
+  v.mp.pb.b AS proto_leaf_b,
+  v.mp.empty AS null_pb,
+  IS_VARIANT_NULL(v.mp.empty) AS null_pb_is_var_null,
+  v.mp.empty.a AS chain_null_pb,
+  v.mp.missing.a AS chain_missing_pb
+FROM t;
+--
+ARRAY<STRUCT<
+        proto_leaf_a VARIANT,
+        proto_leaf_a_val INT32,
+        proto_leaf_b VARIANT,
+        null_pb VARIANT,
+        null_pb_is_var_null BOOL,
+        chain_null_pb VARIANT,
+        chain_missing_pb VARIANT
+      >>[{99, 99, "pb", null, true, NULL, NULL}]

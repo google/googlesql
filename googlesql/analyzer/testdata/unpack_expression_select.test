@@ -972,7 +972,7 @@ FROM
 # Unpack a nested field from the proto value column
 SELECT **COLUMNS(['value.b']) FROM TestBcPBValueProtoTable v
 --
-ERROR: Name value.b not found in the current scope [at 1:10]
+ERROR: Name `value.b` not found in the current scope [at 1:10]
 SELECT **COLUMNS(['value.b']) FROM TestBcPBValueProtoTable v
          ^
 
@@ -981,7 +981,7 @@ SELECT **COLUMNS(['value.b']) FROM TestBcPBValueProtoTable v
 [sql_builder_target_syntax_mode=pipe]
 FROM TestBcPBValueProtoTable AS v |> SELECT **COLUMNS(['value.b'])
 --
-ERROR: Name value.b not found in the current scope [at 1:47]
+ERROR: Name `value.b` not found in the current scope [at 1:47]
 FROM TestBcPBValueProtoTable AS v |> SELECT **COLUMNS(['value.b'])
                                               ^
 ==
@@ -1116,6 +1116,30 @@ ALTERNATION GROUP: COLUMNS([])
 ERROR: Unpack expression (**) must have a FROM clause [at 1:16]
 SELECT 1 AS b, **COLUMNS([]);
                ^
+==
+
+# Aliases of earlier SELECT list items are not visible to `**`, as for `*`,
+# whether the alias is unique or duplicated, and whichever representation the
+# alias has in the SELECT list scope (with or without lateral column
+# references). The name must come from the FROM clause.
+[language_features=MAXIMUM,+COLUMN_LIST_SPEC,{{-|+}}LATERAL_COLUMN_REFERENCES]
+SELECT 1 AS a, {{|2 AS a,}} **COLUMNS(['a']) FROM KeyValue
+--
+ALTERNATION GROUPS:
+    -,
+    +,
+--
+ERROR: Name a not found in the current scope [at 1:19]
+SELECT 1 AS a,  **COLUMNS(['a']) FROM KeyValue
+                  ^
+--
+ALTERNATION GROUPS:
+    -,2 AS a,
+    +,2 AS a,
+--
+ERROR: Name a not found in the current scope [at 1:26]
+SELECT 1 AS a, 2 AS a, **COLUMNS(['a']) FROM KeyValue
+                         ^
 ==
 
 # Argument is not a constant array of strings - non-array type
@@ -1302,6 +1326,36 @@ SELECT **COLUMNS(['NonExistent']) FROM KeyValue
          ^
 ==
 
+# A named constant is not a column, so ** does not resolve it, unlike an
+# explicit reference.
+SELECT {{**COLUMNS(['TestConstantInt64'])|TestConstantInt64}} FROM KeyValue
+--
+ALTERNATION GROUP: **COLUMNS(['TestConstantInt64'])
+--
+ERROR: Name TestConstantInt64 not found in the current scope [at 1:10]
+SELECT **COLUMNS(['TestConstantInt64']) FROM KeyValue
+         ^
+--
+ALTERNATION GROUP: TestConstantInt64
+--
+QueryStmt
++-output_column_list=
+| +-$query.TestConstantInt64#3 AS TestConstantInt64 [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.TestConstantInt64#3]
+    +-expr_list=
+    | +-TestConstantInt64#3 := Constant(TestConstantInt64, type=INT64, value=1)
+    +-input_scan=
+      +-TableScan(table=KeyValue)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  TestConstantInt64 AS TestConstantInt64
+FROM
+  KeyValue;
+==
+
 [sql_builder_target_syntax_mode=pipe]
 FROM KeyValue |> SELECT **COLUMNS(['NonExistent'])
 --
@@ -1333,6 +1387,434 @@ FROM KeyValue;
 ERROR: ** expression cannot be aliased [at 1:27]
 SELECT **COLUMNS(['Key']) as a
                           ^
+==
+
+################################################################################
+#
+# Name resolution: ** resolves against the current relational frame only
+#
+################################################################################
+
+# A name that exists only in an outer query is not a correlated reference; it
+# is an error, unlike an explicit column reference.
+SELECT (SELECT {{**COLUMNS(['Key'])|Key}} FROM (SELECT 1 AS x)) FROM KeyValue
+--
+ALTERNATION GROUP: **COLUMNS(['Key'])
+--
+ERROR: Name Key provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 1:18]
+SELECT (SELECT **COLUMNS(['Key']) FROM (SELECT 1 AS x)) FROM KeyValue
+                 ^
+--
+ALTERNATION GROUP: Key
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#5 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#5]
+    +-expr_list=
+    | +-$col1#5 :=
+    |   +-SubqueryExpr
+    |     +-type=INT64
+    |     +-subquery_type=SCALAR
+    |     +-parameter_list=
+    |     | +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    |     +-subquery=
+    |       +-ProjectScan
+    |         +-column_list=[$expr_subquery.Key#4]
+    |         +-expr_list=
+    |         | +-Key#4 := ColumnRef(type=INT64, column=KeyValue.Key#1, is_correlated=TRUE)
+    |         +-input_scan=
+    |           +-ProjectScan
+    |             +-column_list=[$subquery1.x#3]
+    |             +-expr_list=
+    |             | +-x#3 := Literal(type=INT64, value=1)
+    |             +-input_scan=
+    |               +-SingleRowScan
+    +-input_scan=
+      +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  (
+    SELECT
+      keyvalue_2.a_1 AS a_6
+    FROM
+      (
+        SELECT
+          1 AS a_4
+      ) AS projectscan_5
+  ) AS a_3
+FROM
+  (
+    SELECT
+      KeyValue.Key AS a_1
+    FROM
+      KeyValue
+  ) AS keyvalue_2;
+==
+
+# The same from a FROM-clause LATERAL subquery, a lambda argument, and a WITH
+# expression alias.
+SELECT *
+FROM KeyValue kv, LATERAL (SELECT **COLUMNS(['Key']) FROM (SELECT 1 AS x))
+--
+ERROR: Name Key provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 2:37]
+FROM KeyValue kv, LATERAL (SELECT **COLUMNS(['Key']) FROM (SELECT 1 AS x))
+                                    ^
+==
+
+SELECT ARRAY_TRANSFORM(
+  [1], e -> (SELECT **COLUMNS(['e']) FROM (SELECT 1 AS y)))
+--
+ERROR: No matching signature for function ARRAY_TRANSFORM
+  Argument types: ARRAY<INT64>, LAMBDA
+  Signature: ARRAY_TRANSFORM(ARRAY<T1>, FUNCTION<T1->T2>)
+    Argument 2: failed to resolve lambda body, error: Name e provided to ** refers to a column of an outer query; ** can only expand columns of the current query
+  Signature: ARRAY_TRANSFORM(ARRAY<T1>, FUNCTION<(T1, INT64)->T2>)
+    Argument 2: lambda requires 2 arguments but 1 is provided [at 1:8]
+SELECT ARRAY_TRANSFORM(
+       ^
+==
+
+SELECT WITH(a AS 1, (SELECT **COLUMNS(['a']) FROM (SELECT 1 AS y)))
+--
+ERROR: Name a provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 1:31]
+SELECT WITH(a AS 1, (SELECT **COLUMNS(['a']) FROM (SELECT 1 AS y)))
+                              ^
+==
+
+# A name that is ambiguous in an outer query is also an outer query error, not
+# an ambiguity error: duplicate outer columns, duplicate outer value table
+# fields, and an outer column colliding with an outer value table field.
+SELECT (SELECT **COLUMNS(['Key']) FROM (SELECT 1 AS x))
+FROM KeyValue a, KeyValue b
+--
+ERROR: Name Key provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 1:18]
+SELECT (SELECT **COLUMNS(['Key']) FROM (SELECT 1 AS x))
+                 ^
+==
+
+SELECT (SELECT **COLUMNS(['a']) FROM (SELECT 1 AS x))
+FROM TestStructValueTable s1, TestStructValueTable s2
+--
+ERROR: Name a provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 1:18]
+SELECT (SELECT **COLUMNS(['a']) FROM (SELECT 1 AS x))
+                 ^
+==
+
+SELECT (SELECT **COLUMNS(['a']) FROM (SELECT 1 AS x))
+FROM TestStructValueTable s, (SELECT 1 AS a)
+--
+ERROR: Name a provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 1:18]
+SELECT (SELECT **COLUMNS(['a']) FROM (SELECT 1 AS x))
+                 ^
+==
+
+# A local column shadows an outer one.
+SELECT (SELECT **COLUMNS(['Key']) FROM (SELECT 'local' AS Key)) FROM KeyValue
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#4 AS `$col1` [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#4]
+    +-expr_list=
+    | +-$col1#4 :=
+    |   +-SubqueryExpr
+    |     +-type=STRING
+    |     +-subquery_type=SCALAR
+    |     +-subquery=
+    |       +-ProjectScan
+    |         +-column_list=[$subquery1.Key#3]
+    |         +-input_scan=
+    |           +-ProjectScan
+    |             +-column_list=[$subquery1.Key#3]
+    |             +-expr_list=
+    |             | +-Key#3 := Literal(type=STRING, value="local")
+    |             +-input_scan=
+    |               +-SingleRowScan
+    +-input_scan=
+      +-TableScan(table=KeyValue)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  (
+    SELECT
+      "local" AS a_2
+  ) AS a_1
+FROM
+  KeyValue;
+==
+
+# An alias placeholder of an outer query (added for lateral references) shadows
+# the queries further out like one of the current query does, whether or not
+# one of them has the name.
+[language_features=MAXIMUM,+COLUMN_LIST_SPEC,{{-|+}}LATERAL_COLUMN_REFERENCES]
+SELECT (
+  SELECT 1 AS Key, (SELECT **COLUMNS(['Key']) FROM (SELECT 1 AS x))
+  FROM (SELECT 1 AS y))
+FROM {{KeyValue|(SELECT 1 AS z)}}
+--
+ERROR: Name Key not found in the current scope [at 2:30]
+  SELECT 1 AS Key, (SELECT **COLUMNS(['Key']) FROM (SELECT 1 AS x))
+                             ^
+==
+
+# Names are looked up as an explicit reference would look them up, so a range
+# variable takes precedence over a same-named column: `e` is the UNNEST element
+# rather than ambiguous, and `t` is the table alias rather than the column a.t.
+# SELECT * does no lookup and would produce both columns in the first case and
+# the column a.t in the second.
+SELECT {{**COLUMNS(['e'])|e}} FROM (SELECT 10 AS e) t, UNNEST([1, 2]) AS e
+--
+QueryStmt
++-output_column_list=
+| +-$array.e#2 AS e [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$array.e#2]
+    +-input_scan=
+      +-ArrayScan
+        +-column_list=[t.e#1, $array.e#2]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[t.e#1]
+        |   +-expr_list=
+        |   | +-e#1 := Literal(type=INT64, value=10)
+        |   +-input_scan=
+        |     +-SingleRowScan
+        +-array_expr_list=
+        | +-Literal(type=ARRAY<INT64>, value=[1, 2])
+        +-element_column_list=[$array.e#2]
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  a_3 AS e
+FROM
+  (
+    SELECT
+      10 AS a_1
+  ) AS projectscan_2
+  JOIN
+  UNNEST(ARRAY< INT64 >[1, 2] AS a_3);
+==
+
+SELECT {{**COLUMNS(['t'])|t}} FROM (SELECT 10 AS t) a, (SELECT 20 AS x) t
+--
+ALTERNATION GROUP: **COLUMNS(['t'])
+--
+ERROR: Name t provided to ** does not refer to a column or field [at 1:10]
+SELECT **COLUMNS(['t']) FROM (SELECT 10 AS t) a, (SELECT 20 AS x) t
+         ^
+--
+ALTERNATION GROUP: t
+--
+QueryStmt
++-output_column_list=
+| +-$query.t#4 AS t [STRUCT<x INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.t#4]
+    +-expr_list=
+    | +-t#4 :=
+    |   +-MakeStruct
+    |     +-type=STRUCT<x INT64>
+    |     +-field_list=
+    |       +-ColumnRef(type=INT64, column=t.x#2)
+    +-input_scan=
+      +-JoinScan
+        +-column_list=[a.t#1, t.x#2]
+        +-left_scan=
+        | +-ProjectScan
+        |   +-column_list=[a.t#1]
+        |   +-expr_list=
+        |   | +-t#1 := Literal(type=INT64, value=10)
+        |   +-input_scan=
+        |     +-SingleRowScan
+        +-right_scan=
+          +-ProjectScan
+            +-column_list=[t.x#2]
+            +-expr_list=
+            | +-x#2 := Literal(type=INT64, value=20)
+            +-input_scan=
+              +-SingleRowScan
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  STRUCT< x INT64 > (projectscan_4.a_3) AS t
+FROM
+  (
+    SELECT
+      10 AS a_1
+  ) AS projectscan_2
+  CROSS JOIN
+  (
+    SELECT
+      20 AS a_3
+  ) AS projectscan_4;
+==
+
+# An ambiguous name gets the same error as an explicit reference.
+SELECT {{**COLUMNS(['Key'])|Key}} FROM KeyValue a, KeyValue b
+--
+ALTERNATION GROUP: **COLUMNS(['Key'])
+--
+ERROR: Column name Key is ambiguous [at 1:10]
+SELECT **COLUMNS(['Key']) FROM KeyValue a, KeyValue b
+         ^
+--
+ALTERNATION GROUP: Key
+--
+ERROR: Column name Key is ambiguous [at 1:8]
+SELECT Key FROM KeyValue a, KeyValue b
+       ^
+==
+
+# Names that exist but are not visible after SELECT DISTINCT or GROUP BY get
+# the same errors as explicit references.
+SELECT DISTINCT Key FROM KeyValue ORDER BY {{**COLUMNS(['Value'])|Value}}
+--
+ALTERNATION GROUP: **COLUMNS(['Value'])
+--
+ERROR: ORDER BY clause expression references column Value which is not visible after SELECT DISTINCT [at 1:46]
+SELECT DISTINCT Key FROM KeyValue ORDER BY **COLUMNS(['Value'])
+                                             ^
+--
+ALTERNATION GROUP: Value
+--
+ERROR: ORDER BY clause expression references column Value which is not visible after SELECT DISTINCT [at 1:44]
+SELECT DISTINCT Key FROM KeyValue ORDER BY Value
+                                           ^
+==
+
+SELECT Key FROM KeyValue GROUP BY Key ORDER BY {{**COLUMNS(['Value'])|Value}}
+--
+ALTERNATION GROUP: **COLUMNS(['Value'])
+--
+ERROR: ORDER BY clause expression references column Value which is neither grouped nor aggregated [at 1:50]
+SELECT Key FROM KeyValue GROUP BY Key ORDER BY **COLUMNS(['Value'])
+                                                 ^
+--
+ALTERNATION GROUP: Value
+--
+ERROR: ORDER BY clause expression references column Value which is neither grouped nor aggregated [at 1:48]
+SELECT Key FROM KeyValue GROUP BY Key ORDER BY Value
+                                               ^
+==
+
+# The same applies to a table alias that is no longer visible: the access
+# error wins over the generic "does not refer to a column or field".
+SELECT DISTINCT Key FROM KeyValue kv ORDER BY {{**COLUMNS(['kv'])|kv}}
+--
+ALTERNATION GROUP: **COLUMNS(['kv'])
+--
+ERROR: ORDER BY clause expression references table alias kv which is not visible after SELECT DISTINCT [at 1:49]
+SELECT DISTINCT Key FROM KeyValue kv ORDER BY **COLUMNS(['kv'])
+                                                ^
+--
+ALTERNATION GROUP: kv
+--
+ERROR: ORDER BY clause expression references table alias kv which is not visible after SELECT DISTINCT [at 1:47]
+SELECT DISTINCT Key FROM KeyValue kv ORDER BY kv
+                                              ^
+==
+
+# Names in error messages are quoted as identifiers.
+SELECT **COLUMNS(['Key ']) FROM KeyValue
+--
+ERROR: Name `Key ` not found in the current scope [at 1:10]
+SELECT **COLUMNS(['Key ']) FROM KeyValue
+         ^
+==
+
+# Internal aliases cannot be named, even if a column with that name exists.
+SELECT **COLUMNS(['$col1']) FROM (SELECT 1)
+--
+ERROR: Column name provided to ** cannot be an internal alias `$col1` [at 1:10]
+SELECT **COLUMNS(['$col1']) FROM (SELECT 1)
+         ^
+==
+
+# A value table without fields is a single column named by its alias in
+# SELECT *, so ** can pick it by that name. The WITH OFFSET column works the
+# same way.
+SELECT **COLUMNS(['e', 'o']) FROM UNNEST([1, 2]) AS e WITH OFFSET AS o
+--
+QueryStmt
++-output_column_list=
+| +-$array.e#1 AS e [INT64]
+| +-$array_offset.o#2 AS o [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$array.e#1, $array_offset.o#2]
+    +-input_scan=
+      +-ArrayScan
+        +-column_list=[$array.e#1, $array_offset.o#2]
+        +-array_expr_list=
+        | +-Literal(type=ARRAY<INT64>, value=[1, 2])
+        +-element_column_list=[$array.e#1]
+        +-array_offset_column=
+          +-ColumnHolder(column=$array_offset.o#2)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  a_1 AS e,
+  a_2 AS o
+FROM
+  UNNEST(ARRAY< INT64 >[1, 2] AS a_1) WITH OFFSET AS a_2;
+==
+
+FROM UNNEST([1, 2]) AS e
+|> SELECT **COLUMNS(['e'])
+--
+QueryStmt
++-output_column_list=
+| +-$array.e#1 AS e [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$array.e#1]
+    +-input_scan=
+      +-ArrayScan
+        +-column_list=[$array.e#1]
+        +-array_expr_list=
+        | +-Literal(type=ARRAY<INT64>, value=[1, 2])
+        +-element_column_list=[$array.e#1]
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  a_1 AS e
+FROM
+  UNNEST(ARRAY< INT64 >[1, 2] AS a_1);
+==
+
+SELECT **COLUMNS(['Int64ValueTable']) FROM Int64ValueTable
+--
+QueryStmt
++-output_column_list=
+| +-Int64ValueTable.IntValue#1 AS Int64ValueTable [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[Int64ValueTable.IntValue#1]
+    +-input_scan=
+      +-TableScan(column_list=[Int64ValueTable.IntValue#1], table=Int64ValueTable, column_index_list=[0])
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  Int64ValueTable AS Int64ValueTable
+FROM
+  Int64ValueTable;
+==
+
+# A value table with fields exposes its fields, not the container, as in
+# SELECT *.
+SELECT **COLUMNS(['v']) FROM TestStructValueTable v
+--
+ERROR: Name v provided to ** does not refer to a column or field [at 1:10]
+SELECT **COLUMNS(['v']) FROM TestStructValueTable v
+         ^
 ==
 
 # CREATE MODEL TRANSFORM list

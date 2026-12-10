@@ -1,0 +1,1397 @@
+[default language_features=MAXIMUM,+COLUMN_LIST_SPEC]
+[default use_constant_evaluator]
+[default java]
+[default run_deserializer]
+
+[prepare_database=db1]
+# 1. Fixed relation input + explicit return schema
+CREATE TABLE FUNCTION tvf_fixed_explicit(
+    t TABLE<x INT64, y STRING>, cols COLUMN_LIST_SPEC)
+  RETURNS TABLE<x INT64> AS
+    SELECT **cols FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_fixed_explicit, argument_name_list=[t, cols], signature=(TABLE<x INT64, y STRING> t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> TABLE<x INT64>, has_explicit_return_schema=TRUE, language="SQL", code="SELECT **cols FROM t")
+==
+
+################################################################################
+# Positive test cases
+################################################################################
+
+# Call fixed relation + explicit return schema TVF with CTE
+[default use_database=db1]
+WITH t AS (SELECT 1 AS x, "a" AS y)
+SELECT * FROM tvf_fixed_explicit(TABLE t, COLUMNS(['x']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_fixed_explicit.x#5 AS x [INT64]
++-query=
+  +-WithScan
+    +-column_list=[tvf_fixed_explicit.x#5]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="t"
+    |   +-with_subquery=
+    |     +-ProjectScan
+    |       +-column_list=t.[x#1, y#2]
+    |       +-expr_list=
+    |       | +-x#1 := Literal(type=INT64, value=1)
+    |       | +-y#2 := Literal(type=STRING, value="a")
+    |       +-input_scan=
+    |         +-SingleRowScan
+    +-query=
+      +-ProjectScan
+        +-column_list=[tvf_fixed_explicit.x#5]
+        +-input_scan=
+          +-TVFScan
+            +-column_list=[tvf_fixed_explicit.x#5]
+            +-tvf=tvf_fixed_explicit
+            +-signature=(TABLE<x INT64, y STRING>, literal COLUMN_LIST_SPEC) -> TABLE<x INT64>
+            +-argument_list=
+            | +-FunctionArgument
+            | | +-scan=
+            | | | +-WithRefScan(column_list=t.[x#3, y#4], node_source="table_clause", with_query_name="t")
+            | | +-argument_column_list=t.[x#3, y#4]
+            | +-FunctionArgument
+            |   +-expr=
+            |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["x"]), preserve_in_literal_remover=TRUE)
+            +-column_index_list=[0]
+            +-function_call_signature=(TABLE<x INT64, y STRING> t, COLUMN_LIST_SPEC cols) -> TABLE<x INT64>
+
+With Templated SQL TVF signature:
+  tvf_fixed_explicit(TABLE<x INT64, y STRING>, literal COLUMN_LIST_SPEC) -> TABLE<x INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.x#1 AS x [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[t.x#1]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=[t.x#1], name="t")
+==
+
+# 2. Templated relation input (ANY TABLE) + inferred return schema + DEFAULT
+# value
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_any_inferred(
+    t ANY TABLE,
+    Cols COLUMN_LIST_SPEC DEFAULT COLUMNS(['Key'])) AS
+  SELECT **cols FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_any_inferred, argument_name_list=[t, Cols], signature=(ANY TABLE t, optional COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true, default_value: COLUMNS(["Key"])} Cols) -> ANY TABLE, language="SQL", code="SELECT **cols FROM t")
+==
+
+# Call ANY TABLE + inferred return schema TVF unpacking multiple columns
+WITH t AS (SELECT 1 AS x, "a" AS y, TRUE AS z)
+SELECT * FROM tvf_any_inferred(TABLE t, COLUMNS(['y', 'x']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_any_inferred.y#7 AS y [STRING]
+| +-tvf_any_inferred.x#8 AS x [INT64]
++-query=
+  +-WithScan
+    +-column_list=tvf_any_inferred.[y#7, x#8]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="t"
+    |   +-with_subquery=
+    |     +-ProjectScan
+    |       +-column_list=t.[x#1, y#2, z#3]
+    |       +-expr_list=
+    |       | +-x#1 := Literal(type=INT64, value=1)
+    |       | +-y#2 := Literal(type=STRING, value="a")
+    |       | +-z#3 := Literal(type=BOOL, value=true)
+    |       +-input_scan=
+    |         +-SingleRowScan
+    +-query=
+      +-ProjectScan
+        +-column_list=tvf_any_inferred.[y#7, x#8]
+        +-input_scan=
+          +-TVFScan
+            +-column_list=tvf_any_inferred.[y#7, x#8]
+            +-tvf=tvf_any_inferred
+            +-signature=(TABLE<x INT64, y STRING, z BOOL>, literal COLUMN_LIST_SPEC) -> TABLE<y STRING, x INT64>
+            +-argument_list=
+            | +-FunctionArgument
+            | | +-scan=
+            | | | +-WithRefScan(column_list=t.[x#4, y#5, z#6], node_source="table_clause", with_query_name="t")
+            | | +-argument_column_list=t.[x#4, y#5, z#6]
+            | +-FunctionArgument
+            |   +-expr=
+            |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["y", "x"]), preserve_in_literal_remover=TRUE)
+            +-column_index_list=[0, 1]
+            +-function_call_signature=(ANY TABLE t, optional(1) COLUMN_LIST_SPEC Cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_any_inferred(TABLE<x INT64, y STRING, z BOOL>, literal COLUMN_LIST_SPEC) -> TABLE<y STRING, x INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.y#2 AS y [STRING]
+| +-t.x#1 AS x [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=t.[y#2, x#1]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=t.[x#1, y#2], name="t")
+==
+
+# Call ANY TABLE + inferred return schema TVF on catalog table KeyValue
+SELECT * FROM tvf_any_inferred(TABLE KeyValue, COLUMNS(['Key', 'Value']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_any_inferred.Key#3 AS Key [INT64]
+| +-tvf_any_inferred.Value#4 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_any_inferred.[Key#3, Value#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_any_inferred.[Key#3, Value#4]
+        +-tvf=tvf_any_inferred
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64, Value STRING>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key", "Value"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE t, optional(1) COLUMN_LIST_SPEC Cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_any_inferred(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64, Value STRING>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Key#1 AS Key [INT64]
+| +-t.Value#2 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=t.[Key#1, Value#2]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=t.[Key#1, Value#2], name="t")
+==
+
+# 3. Templated relation input (ANY TABLE) + explicit return schema
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_any_explicit(
+    t ANY TABLE, cols COLUMN_LIST_SPEC)
+  RETURNS TABLE<Key INT64> AS
+    SELECT **cols FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_any_explicit, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> TABLE<Key INT64>, has_explicit_return_schema=TRUE, language="SQL", code="SELECT **cols FROM t")
+==
+
+# Call ANY TABLE + explicit return schema TVF on KeyValue
+SELECT * FROM tvf_any_explicit(TABLE KeyValue, COLUMNS(['Key']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_any_explicit.Key#3 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_any_explicit.Key#3]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_any_explicit.Key#3]
+        +-tvf=tvf_any_explicit
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE t, COLUMN_LIST_SPEC cols) -> TABLE<Key INT64>
+
+With Templated SQL TVF signature:
+  tvf_any_explicit(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Key#1 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[t.Key#1]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=[t.Key#1], name="t")
+==
+
+# 4. Multiple COLUMN_LIST_SPEC arguments on a single table
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_multi_cols(
+    t ANY TABLE, cols1 COLUMN_LIST_SPEC, cols2 COLUMN_LIST_SPEC) AS
+  SELECT **cols1, **cols2 FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_multi_cols, argument_name_list=[t, cols1, cols2], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols1, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols2) -> ANY TABLE, language="SQL", code="SELECT **cols1, **cols2 FROM t")
+==
+
+# Call TVF with multiple COLUMN_LIST_SPEC parameters on a single table
+WITH t AS (SELECT 1 AS a, 2 AS b, 3 AS c)
+SELECT * FROM tvf_multi_cols(TABLE t, COLUMNS(['a']), COLUMNS(['c', 'b']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_multi_cols.a#7 AS a [INT64]
+| +-tvf_multi_cols.c#8 AS c [INT64]
+| +-tvf_multi_cols.b#9 AS b [INT64]
++-query=
+  +-WithScan
+    +-column_list=tvf_multi_cols.[a#7, c#8, b#9]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="t"
+    |   +-with_subquery=
+    |     +-ProjectScan
+    |       +-column_list=t.[a#1, b#2, c#3]
+    |       +-expr_list=
+    |       | +-a#1 := Literal(type=INT64, value=1)
+    |       | +-b#2 := Literal(type=INT64, value=2)
+    |       | +-c#3 := Literal(type=INT64, value=3)
+    |       +-input_scan=
+    |         +-SingleRowScan
+    +-query=
+      +-ProjectScan
+        +-column_list=tvf_multi_cols.[a#7, c#8, b#9]
+        +-input_scan=
+          +-TVFScan
+            +-column_list=tvf_multi_cols.[a#7, c#8, b#9]
+            +-tvf=tvf_multi_cols
+            +-signature=(TABLE<a INT64, b INT64, c INT64>, literal COLUMN_LIST_SPEC, literal COLUMN_LIST_SPEC) -> TABLE<a INT64, c INT64, b INT64>
+            +-argument_list=
+            | +-FunctionArgument
+            | | +-scan=
+            | | | +-WithRefScan(column_list=t.[a#4, b#5, c#6], node_source="table_clause", with_query_name="t")
+            | | +-argument_column_list=t.[a#4, b#5, c#6]
+            | +-FunctionArgument
+            | | +-expr=
+            | |   +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["a"]), preserve_in_literal_remover=TRUE)
+            | +-FunctionArgument
+            |   +-expr=
+            |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["c", "b"]), preserve_in_literal_remover=TRUE)
+            +-column_index_list=[0, 1, 2]
+            +-function_call_signature=(ANY TABLE t, COLUMN_LIST_SPEC cols1, COLUMN_LIST_SPEC cols2) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_multi_cols(TABLE<a INT64, b INT64, c INT64>, literal COLUMN_LIST_SPEC, literal COLUMN_LIST_SPEC) -> TABLE<a INT64, c INT64, b INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.a#1 AS a [INT64]
+| +-t.c#3 AS c [INT64]
+| +-t.b#2 AS b [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=t.[a#1, c#3, b#2]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=t.[a#1, b#2, c#3], name="t")
+==
+
+# Passing an empty column list COLUMNS([])
+SELECT * FROM tvf_multi_cols(TABLE KeyValue, COLUMNS(['Key']), COLUMNS([]));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_multi_cols.Key#3 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_multi_cols.Key#3]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_multi_cols.Key#3]
+        +-tvf=tvf_multi_cols
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        | | +-expr=
+        | |   +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key"]), preserve_in_literal_remover=TRUE)
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS([]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE t, COLUMN_LIST_SPEC cols1, COLUMN_LIST_SPEC cols2) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_multi_cols(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Key#1 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[t.Key#1]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=[t.Key#1], name="t")
+==
+
+# Call TVF using pipe CALL operator
+FROM KeyValue
+|> CALL tvf_any_inferred(COLUMNS(['Key']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_any_inferred.Key#3 AS Key [INT64]
++-query=
+  +-TVFScan
+    +-column_list=[tvf_any_inferred.Key#3]
+    +-tvf=tvf_any_inferred
+    +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+    +-argument_list=
+    | +-FunctionArgument
+    | | +-scan=
+    | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+    | +-FunctionArgument
+    |   +-expr=
+    |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key"]), preserve_in_literal_remover=TRUE)
+    +-column_index_list=[0]
+    +-function_call_signature=(ANY TABLE t, optional(1) COLUMN_LIST_SPEC Cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_any_inferred(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Key#1 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[t.Key#1]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=[t.Key#1], name="t")
+==
+
+# Call TVF with default COLUMN_LIST_SPEC argument (omitting argument)
+SELECT * FROM tvf_any_inferred(TABLE KeyValue);
+--
+QueryStmt
++-output_column_list=
+| +-tvf_any_inferred.Key#3 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_any_inferred.Key#3]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_any_inferred.Key#3]
+        +-tvf=tvf_any_inferred
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE t, optional(1) COLUMN_LIST_SPEC Cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_any_inferred(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Key#1 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[t.Key#1]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=[t.Key#1], name="t")
+==
+
+# Call TVF with default COLUMN_LIST_SPEC argument (overriding default)
+SELECT * FROM tvf_any_inferred(TABLE KeyValue, COLUMNS(['Value']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_any_inferred.Value#3 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_any_inferred.Value#3]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_any_inferred.Value#3]
+        +-tvf=tvf_any_inferred
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Value"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE t, optional(1) COLUMN_LIST_SPEC Cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_any_inferred(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Value#2 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[t.Value#2]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=[t.Value#2], name="t")
+==
+
+# 5. Nested TVF forwarding COLUMN_LIST_SPEC parameter
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_outer_forwarding(
+    t ANY TABLE, cols COLUMN_LIST_SPEC) AS
+  SELECT * FROM tvf_any_inferred(TABLE t, cols);
+--
+CreateTableFunctionStmt(name_path=tvf_outer_forwarding, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> ANY TABLE, language="SQL", code="SELECT * FROM tvf_any_inferred(TABLE t, cols)")
+==
+
+# Call outer TVF that forwards its COLUMN_LIST_SPEC parameter to an inner TVF
+SELECT * FROM tvf_outer_forwarding(TABLE KeyValue, COLUMNS(['Key', 'Value']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_outer_forwarding.Key#3 AS Key [INT64]
+| +-tvf_outer_forwarding.Value#4 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_outer_forwarding.[Key#3, Value#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_outer_forwarding.[Key#3, Value#4]
+        +-tvf=tvf_outer_forwarding
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64, Value STRING>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key", "Value"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE t, COLUMN_LIST_SPEC cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_outer_forwarding(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64, Value STRING>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-tvf_any_inferred.Key#3 AS Key [INT64]
+| +-tvf_any_inferred.Value#4 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_any_inferred.[Key#3, Value#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_any_inferred.[Key#3, Value#4]
+        +-tvf=tvf_any_inferred
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64, Value STRING>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-RelationArgumentScan(column_list=t.[Key#1, Value#2], node_source="table_clause", name="t")
+        | | +-argument_column_list=t.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key", "Value"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE t, optional(1) COLUMN_LIST_SPEC Cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_any_inferred(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64, Value STRING>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Key#1 AS Key [INT64]
+| +-t.Value#2 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=t.[Key#1, Value#2]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=t.[Key#1, Value#2], name="t")
+==
+
+# Case-insensitive parameter reference and case-insensitive column name in
+# COLUMNS
+SELECT * FROM tvf_any_inferred(TABLE KeyValue, COLUMNS(['key']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_any_inferred.key#3 AS key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_any_inferred.key#3]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_any_inferred.key#3]
+        +-tvf=tvf_any_inferred
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<key INT64>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["key"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE t, optional(1) COLUMN_LIST_SPEC Cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_any_inferred(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<key INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Key#1 AS key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[t.Key#1]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=[t.Key#1], name="t")
+==
+
+# Named arguments
+SELECT * FROM tvf_any_inferred(t => TABLE KeyValue, Cols => COLUMNS(['Key']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_any_inferred.Key#3 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_any_inferred.Key#3]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_any_inferred.Key#3]
+        +-tvf=tvf_any_inferred
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE t, optional(1) COLUMN_LIST_SPEC Cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_any_inferred(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Key#1 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[t.Key#1]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=[t.Key#1], name="t")
+==
+
+# 7. COLUMN_LIST_SPEC parameter referenced from nested scopes of the TVF body:
+# subqueries, CTEs, lambda bodies and nested TVF calls inside them.
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_cols_in_from_subquery(
+    t ANY TABLE, cols COLUMN_LIST_SPEC) AS
+  SELECT * FROM (SELECT **cols FROM t);
+--
+CreateTableFunctionStmt(name_path=tvf_cols_in_from_subquery, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> ANY TABLE, language="SQL", code="SELECT * FROM (SELECT **cols FROM t)")
+==
+
+# `**cols` inside a subquery in the FROM clause
+SELECT * FROM tvf_cols_in_from_subquery(TABLE KeyValue, COLUMNS(['Value']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_cols_in_from_subquery.Value#3 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_cols_in_from_subquery.Value#3]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_cols_in_from_subquery.Value#3]
+        +-tvf=tvf_cols_in_from_subquery
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Value"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE t, COLUMN_LIST_SPEC cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_cols_in_from_subquery(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Value#2 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[t.Value#2]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[t.Value#2]
+        +-input_scan=
+          +-RelationArgumentScan(column_list=[t.Value#2], name="t")
+==
+
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_cols_in_expr_subqueries(
+    t ANY TABLE, cols COLUMN_LIST_SPEC) AS
+  SELECT
+    EXISTS(SELECT **cols FROM t) AS has_rows,
+    (SELECT COUNT(*) FROM t AS t2 GROUP BY **cols LIMIT 1) AS group_size
+  FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_cols_in_expr_subqueries, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> ANY TABLE, language="SQL", code="SELECT\n    EXISTS(SELECT **cols FROM t) AS has_rows,\n    (SELECT COUNT(*) FROM t AS t2 GROUP BY **cols LIMIT 1) AS group_size\n  FROM t")
+==
+
+# `**cols` inside expression subqueries: an EXISTS subquery and a scalar
+# subquery that groups by the unpacked columns of its own FROM clause.
+SELECT * FROM tvf_cols_in_expr_subqueries(TABLE KeyValue, COLUMNS(['Key']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_cols_in_expr_subqueries.has_rows#3 AS has_rows [BOOL]
+| +-tvf_cols_in_expr_subqueries.group_size#4 AS group_size [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_cols_in_expr_subqueries.[has_rows#3, group_size#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_cols_in_expr_subqueries.[has_rows#3, group_size#4]
+        +-tvf=tvf_cols_in_expr_subqueries
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<has_rows BOOL, group_size INT64>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE t, COLUMN_LIST_SPEC cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_cols_in_expr_subqueries(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<has_rows BOOL, group_size INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-$query.has_rows#9 AS has_rows [BOOL]
+| +-$query.group_size#10 AS group_size [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[has_rows#9, group_size#10]
+    +-expr_list=
+    | +-has_rows#9 :=
+    | | +-SubqueryExpr
+    | |   +-type=BOOL
+    | |   +-subquery_type=EXISTS
+    | |   +-subquery=
+    | |     +-ProjectScan
+    | |       +-column_list=[t.Key#3]
+    | |       +-input_scan=
+    | |         +-RelationArgumentScan(column_list=[t.Key#3], name="t")
+    | +-group_size#10 :=
+    |   +-SubqueryExpr
+    |     +-type=INT64
+    |     +-subquery_type=SCALAR
+    |     +-subquery=
+    |       +-LimitOffsetScan
+    |         +-column_list=[$aggregate.$agg1#7]
+    |         +-input_scan=
+    |         | +-ProjectScan
+    |         |   +-column_list=[$aggregate.$agg1#7]
+    |         |   +-input_scan=
+    |         |     +-AggregateScan
+    |         |       +-column_list=[$aggregate.$agg1#7]
+    |         |       +-input_scan=
+    |         |       | +-RelationArgumentScan(column_list=[t.Key#5], name="t")
+    |         |       +-group_by_list=
+    |         |       | +-Key#8 := ColumnRef(type=INT64, column=t.Key#5)
+    |         |       +-aggregate_list=
+    |         |         +-$agg1#7 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+    |         +-limit=
+    |           +-Literal(type=INT64, value=1)
+    +-input_scan=
+      +-RelationArgumentScan(name="t")
+==
+
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_cols_in_cte(
+    t ANY TABLE, cols COLUMN_LIST_SPEC) AS
+  WITH c AS (SELECT **cols FROM t)
+  SELECT * FROM c;
+--
+CreateTableFunctionStmt(name_path=tvf_cols_in_cte, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> ANY TABLE, language="SQL", code="WITH c AS (SELECT **cols FROM t)\n  SELECT * FROM c")
+==
+
+# `**cols` inside a CTE of the body
+SELECT * FROM tvf_cols_in_cte(TABLE KeyValue, COLUMNS(['Key']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_cols_in_cte.Key#3 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_cols_in_cte.Key#3]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_cols_in_cte.Key#3]
+        +-tvf=tvf_cols_in_cte
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE t, COLUMN_LIST_SPEC cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_cols_in_cte(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-c.Key#3 AS Key [INT64]
++-query=
+  +-WithScan
+    +-column_list=[c.Key#3]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="c"
+    |   +-with_subquery=
+    |     +-ProjectScan
+    |       +-column_list=[t.Key#1]
+    |       +-input_scan=
+    |         +-RelationArgumentScan(column_list=[t.Key#1], name="t")
+    +-query=
+      +-ProjectScan
+        +-column_list=[c.Key#3]
+        +-input_scan=
+          +-WithRefScan(column_list=[c.Key#3], with_query_name="c")
+==
+
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_cols_in_lambda(
+    t ANY TABLE, cols COLUMN_LIST_SPEC) AS
+  SELECT ARRAY_FILTER([1, 2], e -> EXISTS(SELECT **cols FROM t)) AS filtered
+  FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_cols_in_lambda, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> ANY TABLE, language="SQL", code="SELECT ARRAY_FILTER([1, 2], e -> EXISTS(SELECT **cols FROM t)) AS filtered\n  FROM t")
+==
+
+# `**cols` inside a subquery in a lambda body
+SELECT * FROM tvf_cols_in_lambda(TABLE KeyValue, COLUMNS(['Key']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_cols_in_lambda.filtered#3 AS filtered [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_cols_in_lambda.filtered#3]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_cols_in_lambda.filtered#3]
+        +-tvf=tvf_cols_in_lambda
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<filtered ARRAY<INT64>>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE t, COLUMN_LIST_SPEC cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_cols_in_lambda(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<filtered ARRAY<INT64>>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-$query.filtered#6 AS filtered [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.filtered#6]
+    +-expr_list=
+    | +-filtered#6 :=
+    |   +-FunctionCall(GoogleSQL:array_filter(ARRAY<INT64> array_to_filter, FUNCTION<INT64->BOOL> condition) -> ARRAY<INT64>)
+    |     +-FunctionArgument
+    |     | +-expr=
+    |     |   +-Literal(type=ARRAY<INT64>, value=[1, 2])
+    |     +-FunctionArgument
+    |       +-inline_lambda=
+    |         +-InlineLambda
+    |           +-argument_list=[$lambda_arg.e#3]
+    |           +-body=
+    |             +-SubqueryExpr
+    |               +-type=BOOL
+    |               +-subquery_type=EXISTS
+    |               +-subquery=
+    |                 +-ProjectScan
+    |                   +-column_list=[t.Key#4]
+    |                   +-input_scan=
+    |                     +-RelationArgumentScan(column_list=[t.Key#4], name="t")
+    +-input_scan=
+      +-RelationArgumentScan(name="t")
+==
+
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_cols_forwarded_from_nested_scopes(
+    t ANY TABLE, cols COLUMN_LIST_SPEC) AS
+  WITH c AS (SELECT * FROM tvf_any_inferred(TABLE t, cols))
+  SELECT * FROM (SELECT * FROM c);
+--
+CreateTableFunctionStmt(name_path=tvf_cols_forwarded_from_nested_scopes, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> ANY TABLE, language="SQL", code="WITH c AS (SELECT * FROM tvf_any_inferred(TABLE t, cols))\n  SELECT * FROM (SELECT * FROM c)")
+==
+
+# The parameter is forwarded to a nested TVF call from inside a CTE
+SELECT * FROM tvf_cols_forwarded_from_nested_scopes(
+    TABLE KeyValue, COLUMNS(['Value']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_cols_forwarded_from_nested_scopes.Value#3 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_cols_forwarded_from_nested_scopes.Value#3]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_cols_forwarded_from_nested_scopes.Value#3]
+        +-tvf=tvf_cols_forwarded_from_nested_scopes
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Value"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE t, COLUMN_LIST_SPEC cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_cols_forwarded_from_nested_scopes(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-c.Value#4 AS Value [STRING]
++-query=
+  +-WithScan
+    +-column_list=[c.Value#4]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="c"
+    |   +-with_subquery=
+    |     +-ProjectScan
+    |       +-column_list=[tvf_any_inferred.Value#3]
+    |       +-input_scan=
+    |         +-TVFScan
+    |           +-column_list=[tvf_any_inferred.Value#3]
+    |           +-tvf=tvf_any_inferred
+    |           +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING>
+    |           +-argument_list=
+    |           | +-FunctionArgument
+    |           | | +-scan=
+    |           | | | +-RelationArgumentScan(column_list=t.[Key#1, Value#2], node_source="table_clause", name="t")
+    |           | | +-argument_column_list=t.[Key#1, Value#2]
+    |           | +-FunctionArgument
+    |           |   +-expr=
+    |           |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Value"]), preserve_in_literal_remover=TRUE)
+    |           +-column_index_list=[0]
+    |           +-function_call_signature=(ANY TABLE t, optional(1) COLUMN_LIST_SPEC Cols) -> ANY TABLE
+    +-query=
+      +-ProjectScan
+        +-column_list=[c.Value#4]
+        +-input_scan=
+          +-ProjectScan
+            +-column_list=[c.Value#4]
+            +-input_scan=
+              +-WithRefScan(column_list=[c.Value#4], with_query_name="c")
+
+With Templated SQL TVF signature:
+  tvf_any_inferred(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Value#2 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[t.Value#2]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=[t.Value#2], name="t")
+==
+
+# 8. COLUMN_LIST_SPEC parameter unpacked in other clauses of the body:
+# SELECT * EXCEPT, window PARTITION BY and ORDER BY.
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_cols_in_clauses(
+    t ANY TABLE, cols COLUMN_LIST_SPEC) AS
+  SELECT * EXCEPT (**cols), ROW_NUMBER() OVER (PARTITION BY **cols) AS rn
+  FROM t
+  ORDER BY **cols;
+--
+CreateTableFunctionStmt(name_path=tvf_cols_in_clauses, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> ANY TABLE, language="SQL", code="SELECT * EXCEPT (**cols), ROW_NUMBER() OVER (PARTITION BY **cols) AS rn\n  FROM t\n  ORDER BY **cols")
+==
+
+SELECT * FROM tvf_cols_in_clauses(TABLE KeyValue, COLUMNS(['Key']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_cols_in_clauses.Value#3 AS Value [STRING]
+| +-tvf_cols_in_clauses.rn#4 AS rn [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_cols_in_clauses.[Value#3, rn#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_cols_in_clauses.[Value#3, rn#4]
+        +-tvf=tvf_cols_in_clauses
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING, rn INT64>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE t, COLUMN_LIST_SPEC cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_cols_in_clauses(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Value STRING, rn INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Value#2 AS Value [STRING]
+| +-$analytic.rn#4 AS rn [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[t.Value#2, $analytic.rn#4]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-AnalyticScan
+    |   +-column_list=[t.Key#1, t.Value#2, $analytic.rn#4]
+    |   +-input_scan=
+    |   | +-RelationArgumentScan(column_list=t.[Key#1, Value#2], name="t")
+    |   +-function_group_list=
+    |     +-AnalyticFunctionGroup
+    |       +-partition_by=
+    |       | +-WindowPartitioning
+    |       |   +-partition_by_list=
+    |       |     +-ColumnRef(type=INT64, column=t.Key#1)
+    |       +-analytic_function_list=
+    |         +-rn#4 := AnalyticFunctionCall(GoogleSQL:row_number() -> INT64)
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=t.Key#1)
+==
+
+################################################################################
+# Negative test cases
+################################################################################
+
+# Feature disabled at call site
+[language_features=MAXIMUM,-COLUMN_LIST_SPEC]
+SELECT * FROM tvf_any_inferred(TABLE KeyValue, COLUMNS(['Key']));
+--
+ERROR: Column list spec is not supported [at 1:48]
+SELECT * FROM tvf_any_inferred(TABLE KeyValue, COLUMNS(['Key']));
+                                               ^
+==
+
+# Omitting a DEFAULT COLUMN_LIST_SPEC argument when the feature is disabled at
+# the call site.
+[language_features=MAXIMUM,-COLUMN_LIST_SPEC]
+SELECT * FROM tvf_any_inferred(TABLE KeyValue);
+--
+ERROR: Invalid table-valued function tvf_any_inferred [at 1:15]
+SELECT * FROM tvf_any_inferred(TABLE KeyValue);
+              ^
+Analysis of table-valued function tvf_any_inferred failed [at 1:8]
+SELECT **cols FROM t
+       ^
+Unpack expression (**) is not supported [at 1:8]
+SELECT **cols FROM t
+       ^
+==
+
+# Passing a non-COLUMN_LIST_SPEC argument (ARRAY<STRING>, NULL)
+SELECT * FROM tvf_any_inferred(TABLE KeyValue, ['Key']);
+--
+ERROR: No matching signature for tvf_any_inferred
+  Argument types: TABLE<Key INT64, Value STRING>, ARRAY<STRING>
+  Signature: TVF_ANY_INFERRED(t => TABLE, [Cols => COLUMN_LIST_SPEC])
+    Argument 2: Unable to coerce type ARRAY<STRING> to expected type COLUMN_LIST_SPEC [at 1:15]
+SELECT * FROM tvf_any_inferred(TABLE KeyValue, ['Key']);
+              ^
+==
+
+SELECT * FROM tvf_any_inferred(TABLE KeyValue, NULL);
+--
+ERROR: Argument 2 to table-valued function TVF_ANY_INFERRED must be non-NULL [at 1:48]
+SELECT * FROM tvf_any_inferred(TABLE KeyValue, NULL);
+                                               ^
+==
+
+# A COLUMN_LIST_SPEC value can also be passed through an ANY TYPE parameter.
+# A COLUMN_LIST_SPEC parameter must be non-NULL, so a NULL COLUMN_LIST_SPEC
+# value can reach ** only this way.
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_any_type_unpack(t ANY TABLE, cols ANY TYPE) AS
+  SELECT **cols FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_any_type_unpack, argument_name_list=[t, cols], signature=(ANY TABLE t, ANY TYPE cols) -> ANY TABLE, language="SQL", code="SELECT **cols FROM t")
+==
+
+SELECT * FROM tvf_any_type_unpack(TABLE KeyValue, COLUMNS(['Key']));
+--
+QueryStmt
++-output_column_list=
+| +-tvf_any_type_unpack.Key#3 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_any_type_unpack.Key#3]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_any_type_unpack.Key#3]
+        +-tvf=tvf_any_type_unpack
+        +-signature=(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Literal(type=COLUMN_LIST_SPEC, value=COLUMNS(["Key"]), preserve_in_literal_remover=TRUE)
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE t, COLUMN_LIST_SPEC cols) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  tvf_any_type_unpack(TABLE<Key INT64, Value STRING>, literal COLUMN_LIST_SPEC) -> TABLE<Key INT64>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-t.Key#1 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[t.Key#1]
+    +-input_scan=
+      +-RelationArgumentScan(column_list=[t.Key#1], name="t")
+==
+
+SELECT *
+FROM tvf_any_type_unpack(TABLE KeyValue, CAST(NULL AS COLUMN_LIST_SPEC));
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 2:55]
+FROM tvf_any_type_unpack(TABLE KeyValue, CAST(NULL AS COLUMN_LIST_SPEC));
+                                                      ^
+==
+
+# A NULL COLUMN_LIST_SPEC value keeps its type inside the body: it is not an
+# untyped NULL that would coerce to INT64.
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_any_type_cast(t ANY TABLE, cols ANY TYPE) AS
+  SELECT CAST(cols AS INT64) AS c FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_any_type_cast, argument_name_list=[t, cols], signature=(ANY TABLE t, ANY TYPE cols) -> ANY TABLE, language="SQL", code="SELECT CAST(cols AS INT64) AS c FROM t")
+==
+
+SELECT *
+FROM tvf_any_type_cast(TABLE KeyValue, CAST(NULL AS COLUMN_LIST_SPEC));
+--
+ERROR: Type COLUMN_LIST_SPEC is not allowed here [at 2:53]
+FROM tvf_any_type_cast(TABLE KeyValue, CAST(NULL AS COLUMN_LIST_SPEC));
+                                                    ^
+==
+
+# Invalid COLUMNS(...) argument at the TVF call site
+SELECT * FROM tvf_any_inferred(TABLE KeyValue, COLUMNS([123]));
+--
+ERROR: Column list spec array element must be a string [at 1:56]
+SELECT * FROM tvf_any_inferred(TABLE KeyValue, COLUMNS([123]));
+                                                       ^
+==
+
+# Unpacked column in COLUMNS(...) does not exist in the input table
+SELECT * FROM tvf_any_inferred(TABLE KeyValue, COLUMNS(['NonExistentCol']));
+--
+ERROR: Invalid table-valued function tvf_any_inferred [at 1:15]
+SELECT * FROM tvf_any_inferred(TABLE KeyValue, COLUMNS(['NonExistentCol']));
+              ^
+Analysis of table-valued function tvf_any_inferred failed [at 1:10]
+SELECT **cols FROM t
+         ^
+Name NonExistentCol not found in the current scope [at 1:10]
+SELECT **cols FROM t
+         ^
+==
+
+# Shadowing: table `t` has a column named `cols` (INT64), which shadows the TVF
+# parameter `Cols` (COLUMN_LIST_SPEC) inside `SELECT **cols FROM t`.
+WITH t AS (SELECT 1 AS cols, "a" AS x)
+SELECT * FROM tvf_any_inferred(TABLE t, COLUMNS(['x']));
+--
+ERROR: Invalid table-valued function tvf_any_inferred [at 2:15]
+SELECT * FROM tvf_any_inferred(TABLE t, COLUMNS(['x']));
+              ^
+Analysis of table-valued function tvf_any_inferred failed [at 1:10]
+SELECT **cols FROM t
+         ^
+Operator ** requires an argument of type COLUMN_LIST_SPEC, but found INT64 [at 1:10]
+SELECT **cols FROM t
+         ^
+==
+
+# 6. Invalid TVF body unpacking a non-COLUMN_LIST_SPEC scalar parameter
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_invalid_unpack_scalar(
+    t ANY TABLE, s STRING) AS
+  SELECT **s FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_invalid_unpack_scalar, argument_name_list=[t, s], signature=(ANY TABLE t, STRING s) -> ANY TABLE, language="SQL", code="SELECT **s FROM t")
+==
+
+# Unpacking a non-COLUMN_LIST_SPEC scalar parameter inside TVF body
+SELECT * FROM tvf_invalid_unpack_scalar(TABLE KeyValue, 'Key');
+--
+ERROR: Invalid table-valued function tvf_invalid_unpack_scalar [at 1:15]
+SELECT * FROM tvf_invalid_unpack_scalar(TABLE KeyValue, 'Key');
+              ^
+Analysis of table-valued function tvf_invalid_unpack_scalar failed [at 1:10]
+SELECT **s FROM t
+         ^
+Operator ** requires an argument of type COLUMN_LIST_SPEC, but found STRING [at 1:10]
+SELECT **s FROM t
+         ^
+==
+
+# The operand of ** must be COLUMNS(...) or a name.
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_invalid_unpack_array(t ANY TABLE) AS
+  SELECT **['Key'] FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_invalid_unpack_array, argument_name_list=[t], signature=(ANY TABLE t) -> ANY TABLE, language="SQL", code="SELECT **['Key'] FROM t")
+==
+
+SELECT * FROM tvf_invalid_unpack_array(TABLE KeyValue);
+--
+ERROR: Invalid table-valued function tvf_invalid_unpack_array [at 1:15]
+SELECT * FROM tvf_invalid_unpack_array(TABLE KeyValue);
+              ^
+Analysis of table-valued function tvf_invalid_unpack_array failed [at 1:10]
+SELECT **['Key'] FROM t
+         ^
+Operator ** requires an argument of type COLUMN_LIST_SPEC, but found ArrayConstructor [at 1:10]
+SELECT **['Key'] FROM t
+         ^
+==
+
+# A COLUMN_LIST_SPEC parameter has no fields.
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_invalid_unpack_field(
+    t ANY TABLE, cols COLUMN_LIST_SPEC) AS
+  SELECT **cols.x FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_invalid_unpack_field, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> ANY TABLE, language="SQL", code="SELECT **cols.x FROM t")
+==
+
+SELECT * FROM tvf_invalid_unpack_field(TABLE KeyValue, COLUMNS(['Key']));
+--
+ERROR: Invalid table-valued function tvf_invalid_unpack_field [at 1:15]
+SELECT * FROM tvf_invalid_unpack_field(TABLE KeyValue, COLUMNS(['Key']));
+              ^
+Analysis of table-valued function tvf_invalid_unpack_field failed [at 1:15]
+SELECT **cols.x FROM t
+              ^
+Cannot access field x on a value with type COLUMN_LIST_SPEC [at 1:15]
+SELECT **cols.x FROM t
+              ^
+==
+
+# A COLUMN_LIST_SPEC parameter cannot be passed on to a scalar or aggregate SQL
+# function, whose body would not have its value.
+[prepare_database=db1]
+CREATE FUNCTION f_any(x ANY TYPE) AS (x IS NULL);
+--
+CreateFunctionStmt(name_path=f_any, return_type=STRUCT<>, argument_name_list=[x], signature=(ANY TYPE x) -> ANY TYPE, language="SQL", code="x IS NULL")
+==
+
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_cols_to_udf(t ANY TABLE, cols COLUMN_LIST_SPEC) AS
+  SELECT f_any(cols) AS n FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_cols_to_udf, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> ANY TABLE, language="SQL", code="SELECT f_any(cols) AS n FROM t")
+==
+
+SELECT * FROM tvf_cols_to_udf(TABLE KeyValue, COLUMNS(['Key']));
+--
+ERROR: Invalid table-valued function tvf_cols_to_udf [at 1:15]
+SELECT * FROM tvf_cols_to_udf(TABLE KeyValue, COLUMNS(['Key']));
+              ^
+Analysis of table-valued function tvf_cols_to_udf failed [at 1:8]
+SELECT f_any(cols) AS n FROM t
+       ^
+Invalid function f_any [at 1:8]
+SELECT f_any(cols) AS n FROM t
+       ^
+Analysis of function Templated_SQL_Function:f_any failed:
+Argument x has type COLUMN_LIST_SPEC, which is only allowed as a direct parameter of a SQL table-valued function
+==
+
+# A lambda argument named like the COLUMN_LIST_SPEC parameter shadows it inside
+# the lambda body.
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_cols_shadowed_by_lambda_arg(
+    t ANY TABLE, cols COLUMN_LIST_SPEC) AS
+  SELECT ARRAY_FILTER([1, 2], cols -> EXISTS(SELECT **cols FROM t)) AS filtered
+  FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_cols_shadowed_by_lambda_arg, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> ANY TABLE, language="SQL", code="SELECT ARRAY_FILTER([1, 2], cols -> EXISTS(SELECT **cols FROM t)) AS filtered\n  FROM t")
+==
+
+SELECT * FROM tvf_cols_shadowed_by_lambda_arg(TABLE KeyValue, COLUMNS(['Key']));
+--
+ERROR: Invalid table-valued function tvf_cols_shadowed_by_lambda_arg [at 1:15]
+SELECT * FROM tvf_cols_shadowed_by_lambda_arg(TABLE KeyValue, COLUMNS(['Key']));
+              ^
+Analysis of table-valued function tvf_cols_shadowed_by_lambda_arg failed [at 1:8]
+SELECT ARRAY_FILTER([1, 2], cols -> EXISTS(SELECT **cols FROM t)) AS filtered
+       ^
+No matching signature for function ARRAY_FILTER
+  Argument types: ARRAY<INT64>, LAMBDA
+  Signature: ARRAY_FILTER(ARRAY<T1>, FUNCTION<T1->BOOL>)
+    Argument 2: failed to resolve lambda body, error: Operator ** requires an argument of type COLUMN_LIST_SPEC, but found INT64
+  Signature: ARRAY_FILTER(ARRAY<T1>, FUNCTION<(T1, INT64)->BOOL>)
+    Argument 2: lambda requires 2 arguments but 1 is provided [at 1:8]
+SELECT ARRAY_FILTER([1, 2], cols -> EXISTS(SELECT **cols FROM t)) AS filtered
+       ^
+==
+
+# `**cols` inside a subquery resolves against that subquery's own FROM clause;
+# columns of the enclosing query are not visible to it.
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_cols_outer_frame(
+    t ANY TABLE, cols COLUMN_LIST_SPEC) AS
+  SELECT (SELECT COUNT(*) FROM (SELECT 1 AS other) GROUP BY **cols) AS c
+  FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_cols_outer_frame, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> ANY TABLE, language="SQL", code="SELECT (SELECT COUNT(*) FROM (SELECT 1 AS other) GROUP BY **cols) AS c\n  FROM t")
+==
+
+SELECT * FROM tvf_cols_outer_frame(TABLE KeyValue, COLUMNS(['Key']));
+--
+ERROR: Invalid table-valued function tvf_cols_outer_frame [at 1:15]
+SELECT * FROM tvf_cols_outer_frame(TABLE KeyValue, COLUMNS(['Key']));
+              ^
+Analysis of table-valued function tvf_cols_outer_frame failed [at 1:61]
+SELECT (SELECT COUNT(*) FROM (SELECT 1 AS other) GROUP BY **cols) AS c
+                                                            ^
+Name Key provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 1:61]
+SELECT (SELECT COUNT(*) FROM (SELECT 1 AS other) GROUP BY **cols) AS c
+                                                            ^
+==
+
+################################################################################
+# Non-literal COLUMN_LIST_SPEC values
+################################################################################
+
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_nested_struct_field(
+    t ANY TABLE, cols COLUMN_LIST_SPEC)
+AS SELECT * FROM tvf_any_inferred(TABLE t, STRUCT(cols AS c).c);
+--
+CreateTableFunctionStmt(name_path=tvf_nested_struct_field, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> ANY TABLE, language="SQL", code="SELECT * FROM tvf_any_inferred(TABLE t, STRUCT(cols AS c).c)")
+==
+
+SELECT * FROM tvf_nested_struct_field(TABLE KeyValue, COLUMNS(['Key']))
+--
+ERROR: Invalid table-valued function tvf_nested_struct_field [at 1:15]
+SELECT * FROM tvf_nested_struct_field(TABLE KeyValue, COLUMNS(['Key']))
+              ^
+Analysis of table-valued function tvf_nested_struct_field failed [at 1:41]
+SELECT * FROM tvf_any_inferred(TABLE t, STRUCT(cols AS c).c)
+                                        ^
+COLUMN_LIST_SPEC cannot be nested in another type [at 1:41]
+SELECT * FROM tvf_any_inferred(TABLE t, STRUCT(cols AS c).c)
+                                        ^
+==
+
+# Likewise, ** cannot expand a COLUMN_LIST_SPEC column, whose value is not
+# available at analysis time.
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_unpack_column(t ANY TABLE, cols COLUMN_LIST_SPEC)
+AS SELECT **c FROM (SELECT cols AS c, * FROM t);
+--
+CreateTableFunctionStmt(name_path=tvf_unpack_column, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> ANY TABLE, language="SQL", code="SELECT **c FROM (SELECT cols AS c, * FROM t)")
+==
+
+SELECT * FROM tvf_unpack_column(TABLE KeyValue, COLUMNS(['Key']))
+--
+ERROR: Invalid table-valued function tvf_unpack_column [at 1:15]
+SELECT * FROM tvf_unpack_column(TABLE KeyValue, COLUMNS(['Key']))
+              ^
+Analysis of table-valued function tvf_unpack_column failed [at 1:10]
+SELECT **c FROM (SELECT cols AS c, * FROM t)
+         ^
+Operator ** requires a COLUMN_LIST_SPEC value that is known at analysis time [at 1:10]
+SELECT **c FROM (SELECT cols AS c, * FROM t)
+         ^
+==
+
+# A COLUMN_LIST_SPEC value has no runtime representation, so an argument of
+# that type must be known at analysis time even if the body never unpacks it.
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_any_type_no_unpack(t ANY TABLE, x ANY TYPE) AS
+  SELECT x IS NULL AS n FROM t;
+--
+CreateTableFunctionStmt(name_path=tvf_any_type_no_unpack, argument_name_list=[t, x], signature=(ANY TABLE t, ANY TYPE x) -> ANY TABLE, language="SQL", code="SELECT x IS NULL AS n FROM t")
+==
+
+[prepare_database=db1]
+CREATE TABLE FUNCTION tvf_subquery_arg(t ANY TABLE, cols COLUMN_LIST_SPEC) AS
+  SELECT * FROM tvf_any_type_no_unpack(TABLE t, (SELECT cols));
+--
+CreateTableFunctionStmt(name_path=tvf_subquery_arg, argument_name_list=[t, cols], signature=(ANY TABLE t, COLUMN_LIST_SPEC {must_be_analysis_constant: true, must_be_non_null: true} cols) -> ANY TABLE, language="SQL", code="SELECT * FROM tvf_any_type_no_unpack(TABLE t, (SELECT cols))")
+==
+
+SELECT * FROM tvf_subquery_arg(TABLE KeyValue, COLUMNS(['Key']))
+--
+ERROR: Invalid table-valued function tvf_subquery_arg [at 1:15]
+SELECT * FROM tvf_subquery_arg(TABLE KeyValue, COLUMNS(['Key']))
+              ^
+Analysis of table-valued function tvf_subquery_arg failed [at 1:15]
+SELECT * FROM tvf_any_type_no_unpack(TABLE t, (SELECT cols))
+              ^
+Invalid table-valued function tvf_any_type_no_unpack [at 1:15]
+SELECT * FROM tvf_any_type_no_unpack(TABLE t, (SELECT cols))
+              ^
+Analysis of table-valued function tvf_any_type_no_unpack failed:
+Argument x of type COLUMN_LIST_SPEC must have a value that is known at analysis time

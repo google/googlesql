@@ -2049,7 +2049,6 @@ QueryStmt
     |         +-input_scan=
     |           +-OrderByScan
     |             +-column_list=[$groupby.key#4, $expr_subquery.$col2#6]
-    |             +-is_ordered=TRUE
     |             +-input_scan=
     |             | +-ProjectScan
     |             |   +-column_list=[$groupby.key#4, $expr_subquery.$col2#6, $orderby.$orderbycol1#7]
@@ -2245,7 +2244,6 @@ QueryStmt
     |         +-input_scan=
     |           +-OrderByScan
     |             +-column_list=[$groupby.x#6, $aggregate.$agg1#4, $aggregate.$agg2#5, $expr_subquery.key#7, $expr_subquery.value#8]
-    |             +-is_ordered=TRUE
     |             +-input_scan=
     |             | +-ProjectScan
     |             |   +-column_list=[$groupby.x#6, $aggregate.$agg1#4, $aggregate.$agg2#5, $expr_subquery.key#7, $expr_subquery.value#8]

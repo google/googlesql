@@ -274,6 +274,27 @@ const Type* TypeFactory::MakeSimpleType(TypeKind kind) {
   return type;
 }
 
+namespace {
+
+// COLUMN_LIST_SPEC cannot be a component of another type for now: nothing
+// consumes a container of column lists, and the only consumers of a
+// COLUMN_LIST_SPEC value (table-valued functions and `**`) take it directly.
+// Every factory method that builds a type from component types (ARRAY, STRUCT,
+// MAP, MEASURE, graph element and declarative types) must call this on each
+// component. RANGE and graph path types only accept a fixed set of component
+// types that already excludes COLUMN_LIST_SPEC. Rejecting a direct
+// COLUMN_LIST_SPEC component is enough to also rule out deeper nesting, since
+// the intermediate type can never be constructed.
+absl::Status ValidateComponentTypeIsNotColumnListSpec(const Type* type) {
+  if (type->IsColumnListSpec()) {
+    return ::googlesql_base::InvalidArgumentErrorBuilder()
+           << "COLUMN_LIST_SPEC cannot be nested in another type";
+  }
+  return absl::OkStatus();
+}
+
+}  // namespace
+
 absl::StatusOr<const ArrayType*> TypeFactory::MakeArrayType(
     const Type* element_type) {
   return MakeArrayType(element_type, /*allow_array_of_array=*/false);
@@ -288,6 +309,7 @@ absl::StatusOr<const ArrayType*> TypeFactory::MakeArrayType(
     return ::googlesql_base::InvalidArgumentErrorBuilder()
            << "Array of array types are not supported";
   }
+  GOOGLESQL_RETURN_IF_ERROR(ValidateComponentTypeIsNotColumnListSpec(element_type));
   GOOGLESQL_RET_CHECK(!element_type->IsRow()) << "Array of RowType is not supported";
 
   const int depth_limit = nesting_depth_limit();
@@ -348,6 +370,7 @@ absl::Status TypeFactory::MakeStructTypeFromVector(
     }
     GOOGLESQL_RET_CHECK(!field.type->IsRow())
         << "Struct type cannot contain RowType fields";
+    GOOGLESQL_RETURN_IF_ERROR(ValidateComponentTypeIsNotColumnListSpec(field.type));
   }
 
   // Only add dependencies if validations passed and we will create the type.
@@ -480,6 +503,8 @@ static absl::Status ValidateDeclarativeTypeDescriptor(
 absl::StatusOr<const Type*> TypeFactory::MakeDeclarativeType(
     DeclarativeTypeDescriptor descriptor) {
   GOOGLESQL_RETURN_IF_ERROR(ValidateDeclarativeTypeDescriptor(descriptor));
+  GOOGLESQL_RETURN_IF_ERROR(
+      ValidateComponentTypeIsNotColumnListSpec(descriptor.backing_type()));
 
   if (this != s_type_factory() && descriptor.type_id().IsGoogleSQLBuiltin() &&
       descriptor.backing_type()->type_store_ == s_type_factory()->store_) {
@@ -656,6 +681,8 @@ absl::StatusOr<const Type*> TypeFactory::MakeMapTypeImpl(
   }
   GOOGLESQL_RET_CHECK(!key_type->IsRow()) << "Map with Row type key is not supported";
   GOOGLESQL_RET_CHECK(!value_type->IsRow()) << "Map with Row type value is not supported";
+  GOOGLESQL_RETURN_IF_ERROR(ValidateComponentTypeIsNotColumnListSpec(key_type));
+  GOOGLESQL_RETURN_IF_ERROR(ValidateComponentTypeIsNotColumnListSpec(value_type));
 
   AddDependency(key_type);
   AddDependency(value_type);
@@ -748,6 +775,8 @@ absl::Status TypeFactory::MakeGraphElementTypeFromVector(
     if (property_type.name.empty()) {
       return absl::InvalidArgumentError("Property type name cannot be empty");
     }
+    GOOGLESQL_RETURN_IF_ERROR(
+        ValidateComponentTypeIsNotColumnListSpec(property_type.value_type));
     const auto [itr, inserted] =
         property_type_set.insert(std::move(property_type));
     if (inserted && !property_type_names.emplace(itr->name).second) {
@@ -835,6 +864,7 @@ absl::Status TypeFactory::MakeGraphPathType(const GraphElementType* node_type,
 
 absl::StatusOr<const Type*> TypeFactory::MakeMeasureType(
     const Type* result_type) {
+  GOOGLESQL_RETURN_IF_ERROR(ValidateComponentTypeIsNotColumnListSpec(result_type));
   const int depth_limit = nesting_depth_limit();
   if (result_type->nesting_depth() + 1 > depth_limit) {
     return ::googlesql_base::InvalidArgumentErrorBuilder()

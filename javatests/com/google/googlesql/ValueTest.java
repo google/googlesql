@@ -403,6 +403,8 @@ public class ValueTest {
     Value nan = Value.createFloatValue(Float.NaN);
     Value inf = Value.createFloatValue(Float.POSITIVE_INFINITY);
     Value negativeInf = Value.createFloatValue(Float.NEGATIVE_INFINITY);
+    Value max = Value.createFloatValue(Float.MAX_VALUE);
+    Value negativeMax = Value.createFloatValue(-Float.MAX_VALUE);
 
     assertThat(zero.isNull()).isFalse();
     assertThat(one.isNull()).isFalse();
@@ -1242,7 +1244,7 @@ public class ValueTest {
                         .setMicros(4)
                         .setNanoFractions((short) 6)
                         .build()))
-        .isEqualTo(-1);
+        .isLessThan(0);
     assertThat(
             IntervalValue.builder()
                 .setMonths(2)
@@ -1257,7 +1259,7 @@ public class ValueTest {
                         .setMicros(4)
                         .setNanoFractions((short) 5)
                         .build()))
-        .isEqualTo(1);
+        .isGreaterThan(0);
 
     assertThat(
             IntervalValue.builder()
@@ -1273,7 +1275,7 @@ public class ValueTest {
                         .setMicros(4)
                         .setNanoFractions((short) 5)
                         .build()))
-        .isEqualTo(-1);
+        .isLessThan(0);
     assertThat(
             IntervalValue.builder()
                 .setMonths(2)
@@ -1288,7 +1290,7 @@ public class ValueTest {
                         .setMicros(3)
                         .setNanoFractions((short) 5)
                         .build()))
-        .isEqualTo(1);
+        .isGreaterThan(0);
 
     assertThat(
             IntervalValue.builder()
@@ -1304,7 +1306,7 @@ public class ValueTest {
                         .setMicros(4)
                         .setNanoFractions((short) 5)
                         .build()))
-        .isEqualTo(-1);
+        .isLessThan(0);
     assertThat(
             IntervalValue.builder()
                 .setMonths(2)
@@ -1319,7 +1321,7 @@ public class ValueTest {
                         .setMicros(4)
                         .setNanoFractions((short) 5)
                         .build()))
-        .isEqualTo(1);
+        .isGreaterThan(0);
 
     assertThat(
             IntervalValue.builder()
@@ -1335,7 +1337,7 @@ public class ValueTest {
                         .setMicros(4)
                         .setNanoFractions((short) 5)
                         .build()))
-        .isEqualTo(-1);
+        .isLessThan(0);
     assertThat(
             IntervalValue.builder()
                 .setMonths(2)
@@ -1350,7 +1352,7 @@ public class ValueTest {
                         .setMicros(4)
                         .setNanoFractions((short) 5)
                         .build()))
-        .isEqualTo(1);
+        .isGreaterThan(0);
 
     // 604800000000 micros = 7 days  vs 1 day
     assertThat(
@@ -1367,7 +1369,7 @@ public class ValueTest {
                         .setMicros(4)
                         .setNanoFractions((short) 5)
                         .build()))
-        .isEqualTo(1);
+        .isGreaterThan(0);
   }
 
   @Test
@@ -2981,7 +2983,6 @@ public class ValueTest {
 
   @Test
   public void testColumnListSpecValueValidation_nonSimpleType() {
-    Type colListSpecType = TypeFactory.createSimpleType(TypeKind.TYPE_COLUMN_LIST_SPEC);
     ValueProto validProto =
         valueProtoFromText("column_list_spec_value: { column_names: [ \"col1\", \"col2\" ] }");
     Type nonSimpleColListType =

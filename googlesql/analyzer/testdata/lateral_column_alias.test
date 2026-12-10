@@ -1197,6 +1197,933 @@ QueryStmt
           +-ColumnRef(type=INT64, column=$query.z#6)
 ==
 
+# A direct column reference that is referenced laterally and used as a
+# grouping column, by alias, by ordinal or by the same expression. ORDER BY
+# expressions that don't resolve after grouping are matched against the
+# grouping expressions.
+SELECT x AS a, a + 1 AS b
+FROM (SELECT 1 AS x, 2 AS y)
+GROUP BY {{a|1|x}}
+ORDER BY y
+--
+ERROR: ORDER BY clause expression references column y which is neither grouped nor aggregated [at 4:10]
+ORDER BY y
+         ^
+==
+
+# Like the above, but the ORDER BY expression matches a later grouping
+# expression.
+[no_enable_literal_replacement]
+SELECT x AS a, a + 1 AS b
+FROM (SELECT 1 AS x, 2 AS y)
+GROUP BY a, y + 1
+ORDER BY y + 1
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.a#4 AS a [INT64]
+| +-$query.b#6 AS b [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.a#4, $query.b#6]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$groupby.a#4, $groupby.$groupbycol2#5, $query.b#6]
+    |   +-expr_list=
+    |   | +-b#6 :=
+    |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |     +-ColumnRef(type=INT64, column=$groupby.a#4)
+    |   |     +-Literal(type=INT64, value=1)
+    |   +-input_scan=
+    |     +-AggregateScan
+    |       +-column_list=$groupby.[a#4, $groupbycol2#5]
+    |       +-input_scan=
+    |       | +-ProjectScan
+    |       |   +-column_list=$subquery1.[x#1, y#2]
+    |       |   +-expr_list=
+    |       |   | +-x#1 := Literal(type=INT64, value=1)
+    |       |   | +-y#2 := Literal(type=INT64, value=2)
+    |       |   +-input_scan=
+    |       |     +-SingleRowScan
+    |       +-group_by_list=
+    |         +-a#4 := ColumnRef(type=INT64, column=$subquery1.x#1)
+    |         +-$groupbycol2#5 :=
+    |           +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |             +-ColumnRef(type=INT64, column=$subquery1.y#2)
+    |             +-Literal(type=INT64, value=1)
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$groupby.$groupbycol2#5)
+==
+
+# Like the above, but GROUPING() arguments are matched against the grouping
+# expressions, in the SELECT list, HAVING and ORDER BY.
+SELECT x AS a, a + 1 AS b, GROUPING(y) AS g
+FROM (SELECT 1 AS x, 2 AS y)
+GROUP BY a, y
+HAVING GROUPING(y) = 0
+ORDER BY GROUPING(y)
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.a#5 AS a [INT64]
+| +-$query.b#7 AS b [INT64]
+| +-$grouping_call.$grouping_call1#8 AS g [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.a#5, $query.b#7, $grouping_call.$grouping_call1#8]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-FilterScan
+    |   +-column_list=[$groupby.a#5, $groupby.y#6, $query.b#7, $grouping_call.$grouping_call1#8, $grouping_call.$grouping_call2#10, $grouping_call.$grouping_call3#12]
+    |   +-input_scan=
+    |   | +-ProjectScan
+    |   |   +-column_list=[$groupby.a#5, $groupby.y#6, $query.b#7, $grouping_call.$grouping_call1#8, $grouping_call.$grouping_call2#10, $grouping_call.$grouping_call3#12]
+    |   |   +-expr_list=
+    |   |   | +-b#7 :=
+    |   |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |   |     +-ColumnRef(type=INT64, column=$groupby.a#5)
+    |   |   |     +-Literal(type=INT64, value=1)
+    |   |   +-input_scan=
+    |   |     +-AggregateScan
+    |   |       +-column_list=[$groupby.a#5, $groupby.y#6, $grouping_call.$grouping_call1#8, $grouping_call.$grouping_call2#10, $grouping_call.$grouping_call3#12]
+    |   |       +-input_scan=
+    |   |       | +-ProjectScan
+    |   |       |   +-column_list=$subquery1.[x#1, y#2]
+    |   |       |   +-expr_list=
+    |   |       |   | +-x#1 := Literal(type=INT64, value=1)
+    |   |       |   | +-y#2 := Literal(type=INT64, value=2)
+    |   |       |   +-input_scan=
+    |   |       |     +-SingleRowScan
+    |   |       +-group_by_list=
+    |   |       | +-a#5 := ColumnRef(type=INT64, column=$subquery1.x#1)
+    |   |       | +-y#6 := ColumnRef(type=INT64, column=$subquery1.y#2)
+    |   |       +-grouping_call_list=
+    |   |         +-GroupingCall
+    |   |         | +-group_by_column=
+    |   |         | | +-ColumnRef(type=INT64, column=$groupby.y#6)
+    |   |         | +-output_column=$grouping_call.$grouping_call1#8
+    |   |         +-GroupingCall
+    |   |         | +-group_by_column=
+    |   |         | | +-ColumnRef(type=INT64, column=$groupby.y#6)
+    |   |         | +-output_column=$grouping_call.$grouping_call2#10
+    |   |         +-GroupingCall
+    |   |           +-group_by_column=
+    |   |           | +-ColumnRef(type=INT64, column=$groupby.y#6)
+    |   |           +-output_column=$grouping_call.$grouping_call3#12
+    |   +-filter_expr=
+    |     +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+    |       +-ColumnRef(type=INT64, column=$grouping_call.$grouping_call2#10)
+    |       +-Literal(type=INT64, value=0)
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$grouping_call.$grouping_call3#12)
+==
+
+# A later grouping item repeats a laterally referenced direct column reference
+# that is already a grouping column, and reuses that grouping column. The
+# ORDER BY expression matches the last grouping expression.
+[no_enable_literal_replacement]
+SELECT x AS a, a + 1 AS b
+FROM (SELECT 1 AS x, 2 AS y)
+GROUP BY {{a|1|x}}, x, y + 1
+ORDER BY y + 1
+--
+ALTERNATION GROUPS:
+    a
+    1
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.a#4 AS a [INT64]
+| +-$query.b#6 AS b [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.a#4, $query.b#6]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$groupby.a#4, $groupby.$groupbycol2#5, $query.b#6]
+    |   +-expr_list=
+    |   | +-b#6 :=
+    |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |     +-ColumnRef(type=INT64, column=$groupby.a#4)
+    |   |     +-Literal(type=INT64, value=1)
+    |   +-input_scan=
+    |     +-AggregateScan
+    |       +-column_list=$groupby.[a#4, $groupbycol2#5]
+    |       +-input_scan=
+    |       | +-ProjectScan
+    |       |   +-column_list=$subquery1.[x#1, y#2]
+    |       |   +-expr_list=
+    |       |   | +-x#1 := Literal(type=INT64, value=1)
+    |       |   | +-y#2 := Literal(type=INT64, value=2)
+    |       |   +-input_scan=
+    |       |     +-SingleRowScan
+    |       +-group_by_list=
+    |         +-a#4 := ColumnRef(type=INT64, column=$subquery1.x#1)
+    |         +-$groupbycol2#5 :=
+    |           +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |             +-ColumnRef(type=INT64, column=$subquery1.y#2)
+    |             +-Literal(type=INT64, value=1)
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$groupby.$groupbycol2#5)
+--
+ALTERNATION GROUP: x
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.x#4 AS a [INT64]
+| +-$query.b#6 AS b [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.x#4, $query.b#6]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$groupby.x#4, $groupby.$groupbycol2#5, $query.b#6]
+    |   +-expr_list=
+    |   | +-b#6 :=
+    |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |     +-ColumnRef(type=INT64, column=$groupby.x#4)
+    |   |     +-Literal(type=INT64, value=1)
+    |   +-input_scan=
+    |     +-AggregateScan
+    |       +-column_list=$groupby.[x#4, $groupbycol2#5]
+    |       +-input_scan=
+    |       | +-ProjectScan
+    |       |   +-column_list=$subquery1.[x#1, y#2]
+    |       |   +-expr_list=
+    |       |   | +-x#1 := Literal(type=INT64, value=1)
+    |       |   | +-y#2 := Literal(type=INT64, value=2)
+    |       |   +-input_scan=
+    |       |     +-SingleRowScan
+    |       +-group_by_list=
+    |         +-x#4 := ColumnRef(type=INT64, column=$subquery1.x#1)
+    |         +-$groupbycol2#5 :=
+    |           +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |             +-ColumnRef(type=INT64, column=$subquery1.y#2)
+    |             +-Literal(type=INT64, value=1)
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$groupby.$groupbycol2#5)
+==
+
+# A grouping column that is referenced laterally and is not a direct column
+# reference, grouped by alias, by ordinal or by the same expression. The ORDER
+# BY expression matches its pre-grouping expression.
+[no_enable_literal_replacement]
+SELECT x + 1 AS a, a + 1 AS b
+FROM (SELECT 1 AS x, 2 AS y)
+GROUP BY {{a|1|x + 1}}
+ORDER BY x + 1
+--
+ALTERNATION GROUPS:
+    a
+    1
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.a#5 AS a [INT64]
+| +-$query.b#6 AS b [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.a#5, $query.b#6]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$groupby.a#5, $query.b#6]
+    |   +-expr_list=
+    |   | +-b#6 :=
+    |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |     +-ColumnRef(type=INT64, column=$groupby.a#5)
+    |   |     +-Literal(type=INT64, value=1)
+    |   +-input_scan=
+    |     +-AggregateScan
+    |       +-column_list=[$groupby.a#5]
+    |       +-input_scan=
+    |       | +-ProjectScan
+    |       |   +-column_list=[$subquery1.x#1, $subquery1.y#2, $query.a#3]
+    |       |   +-expr_list=
+    |       |   | +-a#3 :=
+    |       |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |       |   |     +-ColumnRef(type=INT64, column=$subquery1.x#1)
+    |       |   |     +-Literal(type=INT64, value=1)
+    |       |   +-input_scan=
+    |       |     +-ProjectScan
+    |       |       +-column_list=$subquery1.[x#1, y#2]
+    |       |       +-expr_list=
+    |       |       | +-x#1 := Literal(type=INT64, value=1)
+    |       |       | +-y#2 := Literal(type=INT64, value=2)
+    |       |       +-input_scan=
+    |       |         +-SingleRowScan
+    |       +-group_by_list=
+    |         +-a#5 := ColumnRef(type=INT64, column=$query.a#3)
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$groupby.a#5)
+--
+ALTERNATION GROUP: x + 1
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.$groupbycol1#5 AS a [INT64]
+| +-$query.b#6 AS b [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.$groupbycol1#5, $query.b#6]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$groupby.$groupbycol1#5, $query.b#6]
+    |   +-expr_list=
+    |   | +-b#6 :=
+    |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |     +-ColumnRef(type=INT64, column=$groupby.$groupbycol1#5)
+    |   |     +-Literal(type=INT64, value=1)
+    |   +-input_scan=
+    |     +-AggregateScan
+    |       +-column_list=[$groupby.$groupbycol1#5]
+    |       +-input_scan=
+    |       | +-ProjectScan
+    |       |   +-column_list=[$subquery1.x#1, $subquery1.y#2, $query.a#3]
+    |       |   +-expr_list=
+    |       |   | +-a#3 :=
+    |       |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |       |   |     +-ColumnRef(type=INT64, column=$subquery1.x#1)
+    |       |   |     +-Literal(type=INT64, value=1)
+    |       |   +-input_scan=
+    |       |     +-ProjectScan
+    |       |       +-column_list=$subquery1.[x#1, y#2]
+    |       |       +-expr_list=
+    |       |       | +-x#1 := Literal(type=INT64, value=1)
+    |       |       | +-y#2 := Literal(type=INT64, value=2)
+    |       |       +-input_scan=
+    |       |         +-SingleRowScan
+    |       +-group_by_list=
+    |         +-$groupbycol1#5 := ColumnRef(type=INT64, column=$query.a#3)
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$groupby.$groupbycol1#5)
+==
+
+# Like the above, but GROUPING() arguments are matched against the
+# pre-grouping expression, in the SELECT list, HAVING and ORDER BY.
+[no_enable_literal_replacement]
+SELECT x + 1 AS a, a + 1 AS b, GROUPING(x + 1) AS g
+FROM (SELECT 1 AS x, 2 AS y)
+GROUP BY {{a|1|x + 1}}
+HAVING GROUPING(x + 1) = 0
+ORDER BY GROUPING(x + 1)
+--
+ALTERNATION GROUPS:
+    a
+    1
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.a#6 AS a [INT64]
+| +-$query.b#7 AS b [INT64]
+| +-$grouping_call.$grouping_call1#8 AS g [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.a#6, $query.b#7, $grouping_call.$grouping_call1#8]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-FilterScan
+    |   +-column_list=[$groupby.a#6, $query.b#7, $grouping_call.$grouping_call1#8, $grouping_call.$grouping_call2#10, $grouping_call.$grouping_call3#12]
+    |   +-input_scan=
+    |   | +-ProjectScan
+    |   |   +-column_list=[$groupby.a#6, $query.b#7, $grouping_call.$grouping_call1#8, $grouping_call.$grouping_call2#10, $grouping_call.$grouping_call3#12]
+    |   |   +-expr_list=
+    |   |   | +-b#7 :=
+    |   |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |   |     +-ColumnRef(type=INT64, column=$groupby.a#6)
+    |   |   |     +-Literal(type=INT64, value=1)
+    |   |   +-input_scan=
+    |   |     +-AggregateScan
+    |   |       +-column_list=[$groupby.a#6, $grouping_call.$grouping_call1#8, $grouping_call.$grouping_call2#10, $grouping_call.$grouping_call3#12]
+    |   |       +-input_scan=
+    |   |       | +-ProjectScan
+    |   |       |   +-column_list=[$subquery1.x#1, $subquery1.y#2, $query.a#3]
+    |   |       |   +-expr_list=
+    |   |       |   | +-a#3 :=
+    |   |       |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |       |   |     +-ColumnRef(type=INT64, column=$subquery1.x#1)
+    |   |       |   |     +-Literal(type=INT64, value=1)
+    |   |       |   +-input_scan=
+    |   |       |     +-ProjectScan
+    |   |       |       +-column_list=$subquery1.[x#1, y#2]
+    |   |       |       +-expr_list=
+    |   |       |       | +-x#1 := Literal(type=INT64, value=1)
+    |   |       |       | +-y#2 := Literal(type=INT64, value=2)
+    |   |       |       +-input_scan=
+    |   |       |         +-SingleRowScan
+    |   |       +-group_by_list=
+    |   |       | +-a#6 := ColumnRef(type=INT64, column=$query.a#3)
+    |   |       +-grouping_call_list=
+    |   |         +-GroupingCall
+    |   |         | +-group_by_column=
+    |   |         | | +-ColumnRef(type=INT64, column=$groupby.a#6)
+    |   |         | +-output_column=$grouping_call.$grouping_call1#8
+    |   |         +-GroupingCall
+    |   |         | +-group_by_column=
+    |   |         | | +-ColumnRef(type=INT64, column=$groupby.a#6)
+    |   |         | +-output_column=$grouping_call.$grouping_call2#10
+    |   |         +-GroupingCall
+    |   |           +-group_by_column=
+    |   |           | +-ColumnRef(type=INT64, column=$groupby.a#6)
+    |   |           +-output_column=$grouping_call.$grouping_call3#12
+    |   +-filter_expr=
+    |     +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+    |       +-ColumnRef(type=INT64, column=$grouping_call.$grouping_call2#10)
+    |       +-Literal(type=INT64, value=0)
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$grouping_call.$grouping_call3#12)
+--
+ALTERNATION GROUP: x + 1
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.$groupbycol1#6 AS a [INT64]
+| +-$query.b#7 AS b [INT64]
+| +-$grouping_call.$grouping_call1#8 AS g [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.$groupbycol1#6, $query.b#7, $grouping_call.$grouping_call1#8]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-FilterScan
+    |   +-column_list=[$groupby.$groupbycol1#6, $query.b#7, $grouping_call.$grouping_call1#8, $grouping_call.$grouping_call2#10, $grouping_call.$grouping_call3#12]
+    |   +-input_scan=
+    |   | +-ProjectScan
+    |   |   +-column_list=[$groupby.$groupbycol1#6, $query.b#7, $grouping_call.$grouping_call1#8, $grouping_call.$grouping_call2#10, $grouping_call.$grouping_call3#12]
+    |   |   +-expr_list=
+    |   |   | +-b#7 :=
+    |   |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |   |     +-ColumnRef(type=INT64, column=$groupby.$groupbycol1#6)
+    |   |   |     +-Literal(type=INT64, value=1)
+    |   |   +-input_scan=
+    |   |     +-AggregateScan
+    |   |       +-column_list=[$groupby.$groupbycol1#6, $grouping_call.$grouping_call1#8, $grouping_call.$grouping_call2#10, $grouping_call.$grouping_call3#12]
+    |   |       +-input_scan=
+    |   |       | +-ProjectScan
+    |   |       |   +-column_list=[$subquery1.x#1, $subquery1.y#2, $query.a#3]
+    |   |       |   +-expr_list=
+    |   |       |   | +-a#3 :=
+    |   |       |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |       |   |     +-ColumnRef(type=INT64, column=$subquery1.x#1)
+    |   |       |   |     +-Literal(type=INT64, value=1)
+    |   |       |   +-input_scan=
+    |   |       |     +-ProjectScan
+    |   |       |       +-column_list=$subquery1.[x#1, y#2]
+    |   |       |       +-expr_list=
+    |   |       |       | +-x#1 := Literal(type=INT64, value=1)
+    |   |       |       | +-y#2 := Literal(type=INT64, value=2)
+    |   |       |       +-input_scan=
+    |   |       |         +-SingleRowScan
+    |   |       +-group_by_list=
+    |   |       | +-$groupbycol1#6 := ColumnRef(type=INT64, column=$query.a#3)
+    |   |       +-grouping_call_list=
+    |   |         +-GroupingCall
+    |   |         | +-group_by_column=
+    |   |         | | +-ColumnRef(type=INT64, column=$groupby.$groupbycol1#6)
+    |   |         | +-output_column=$grouping_call.$grouping_call1#8
+    |   |         +-GroupingCall
+    |   |         | +-group_by_column=
+    |   |         | | +-ColumnRef(type=INT64, column=$groupby.$groupbycol1#6)
+    |   |         | +-output_column=$grouping_call.$grouping_call2#10
+    |   |         +-GroupingCall
+    |   |           +-group_by_column=
+    |   |           | +-ColumnRef(type=INT64, column=$groupby.$groupbycol1#6)
+    |   |           +-output_column=$grouping_call.$grouping_call3#12
+    |   +-filter_expr=
+    |     +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+    |       +-ColumnRef(type=INT64, column=$grouping_call.$grouping_call2#10)
+    |       +-Literal(type=INT64, value=0)
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$grouping_call.$grouping_call3#12)
+==
+
+# A later grouping item repeats a laterally referenced grouping column that is
+# not a direct column reference, and reuses that grouping column. The ORDER BY
+# expression matches its pre-grouping expression.
+[no_enable_literal_replacement]
+SELECT x + 1 AS a, a + 1 AS b
+FROM (SELECT 1 AS x, 2 AS y)
+GROUP BY {{a|1|x + 1}}, x + 1
+ORDER BY x + 1
+--
+ALTERNATION GROUPS:
+    a
+    1
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.a#5 AS a [INT64]
+| +-$query.b#6 AS b [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.a#5, $query.b#6]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$groupby.a#5, $query.b#6]
+    |   +-expr_list=
+    |   | +-b#6 :=
+    |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |     +-ColumnRef(type=INT64, column=$groupby.a#5)
+    |   |     +-Literal(type=INT64, value=1)
+    |   +-input_scan=
+    |     +-AggregateScan
+    |       +-column_list=[$groupby.a#5]
+    |       +-input_scan=
+    |       | +-ProjectScan
+    |       |   +-column_list=[$subquery1.x#1, $subquery1.y#2, $query.a#3]
+    |       |   +-expr_list=
+    |       |   | +-a#3 :=
+    |       |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |       |   |     +-ColumnRef(type=INT64, column=$subquery1.x#1)
+    |       |   |     +-Literal(type=INT64, value=1)
+    |       |   +-input_scan=
+    |       |     +-ProjectScan
+    |       |       +-column_list=$subquery1.[x#1, y#2]
+    |       |       +-expr_list=
+    |       |       | +-x#1 := Literal(type=INT64, value=1)
+    |       |       | +-y#2 := Literal(type=INT64, value=2)
+    |       |       +-input_scan=
+    |       |         +-SingleRowScan
+    |       +-group_by_list=
+    |         +-a#5 := ColumnRef(type=INT64, column=$query.a#3)
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$groupby.a#5)
+--
+ALTERNATION GROUP: x + 1
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.$groupbycol1#5 AS a [INT64]
+| +-$query.b#6 AS b [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.$groupbycol1#5, $query.b#6]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$groupby.$groupbycol1#5, $query.b#6]
+    |   +-expr_list=
+    |   | +-b#6 :=
+    |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |     +-ColumnRef(type=INT64, column=$groupby.$groupbycol1#5)
+    |   |     +-Literal(type=INT64, value=1)
+    |   +-input_scan=
+    |     +-AggregateScan
+    |       +-column_list=[$groupby.$groupbycol1#5]
+    |       +-input_scan=
+    |       | +-ProjectScan
+    |       |   +-column_list=[$subquery1.x#1, $subquery1.y#2, $query.a#3]
+    |       |   +-expr_list=
+    |       |   | +-a#3 :=
+    |       |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |       |   |     +-ColumnRef(type=INT64, column=$subquery1.x#1)
+    |       |   |     +-Literal(type=INT64, value=1)
+    |       |   +-input_scan=
+    |       |     +-ProjectScan
+    |       |       +-column_list=$subquery1.[x#1, y#2]
+    |       |       +-expr_list=
+    |       |       | +-x#1 := Literal(type=INT64, value=1)
+    |       |       | +-y#2 := Literal(type=INT64, value=2)
+    |       |       +-input_scan=
+    |       |         +-SingleRowScan
+    |       +-group_by_list=
+    |         +-$groupbycol1#5 := ColumnRef(type=INT64, column=$query.a#3)
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$groupby.$groupbycol1#5)
+==
+
+# A repeated field path reuses its grouping column, next to a laterally
+# referenced grouping column that is a field path of the same struct.
+[no_enable_literal_replacement]
+SELECT s.f1 AS a, a + 1 AS b
+FROM (SELECT STRUCT(1 AS f1, 2 AS f2) AS s)
+GROUP BY {{a|1|s.f1}}, s.f1, s.f2, s.f2
+ORDER BY s.f2
+--
+ALTERNATION GROUPS:
+    a
+    1
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.a#4 AS a [INT64]
+| +-$query.b#6 AS b [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.a#4, $query.b#6]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$groupby.a#4, $groupby.f2#5, $query.b#6]
+    |   +-expr_list=
+    |   | +-b#6 :=
+    |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |     +-ColumnRef(type=INT64, column=$groupby.a#4)
+    |   |     +-Literal(type=INT64, value=1)
+    |   +-input_scan=
+    |     +-AggregateScan
+    |       +-column_list=$groupby.[a#4, f2#5]
+    |       +-input_scan=
+    |       | +-ProjectScan
+    |       |   +-column_list=[$subquery1.s#1, $query.a#2]
+    |       |   +-expr_list=
+    |       |   | +-a#2 :=
+    |       |   |   +-GetStructField
+    |       |   |     +-type=INT64
+    |       |   |     +-expr=
+    |       |   |     | +-ColumnRef(type=STRUCT<f1 INT64, f2 INT64>, column=$subquery1.s#1)
+    |       |   |     +-field_idx=0
+    |       |   +-input_scan=
+    |       |     +-ProjectScan
+    |       |       +-column_list=[$subquery1.s#1]
+    |       |       +-expr_list=
+    |       |       | +-s#1 := Literal(type=STRUCT<f1 INT64, f2 INT64>, value={f1:1, f2:2})
+    |       |       +-input_scan=
+    |       |         +-SingleRowScan
+    |       +-group_by_list=
+    |         +-a#4 := ColumnRef(type=INT64, column=$query.a#2)
+    |         +-f2#5 :=
+    |           +-GetStructField
+    |             +-type=INT64
+    |             +-expr=
+    |             | +-ColumnRef(type=STRUCT<f1 INT64, f2 INT64>, column=$subquery1.s#1)
+    |             +-field_idx=1
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$groupby.f2#5)
+--
+ALTERNATION GROUP: s.f1
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.f1#4 AS a [INT64]
+| +-$query.b#6 AS b [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.f1#4, $query.b#6]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$groupby.f1#4, $groupby.f2#5, $query.b#6]
+    |   +-expr_list=
+    |   | +-b#6 :=
+    |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |     +-ColumnRef(type=INT64, column=$groupby.f1#4)
+    |   |     +-Literal(type=INT64, value=1)
+    |   +-input_scan=
+    |     +-AggregateScan
+    |       +-column_list=$groupby.[f1#4, f2#5]
+    |       +-input_scan=
+    |       | +-ProjectScan
+    |       |   +-column_list=[$subquery1.s#1, $query.a#2]
+    |       |   +-expr_list=
+    |       |   | +-a#2 :=
+    |       |   |   +-GetStructField
+    |       |   |     +-type=INT64
+    |       |   |     +-expr=
+    |       |   |     | +-ColumnRef(type=STRUCT<f1 INT64, f2 INT64>, column=$subquery1.s#1)
+    |       |   |     +-field_idx=0
+    |       |   +-input_scan=
+    |       |     +-ProjectScan
+    |       |       +-column_list=[$subquery1.s#1]
+    |       |       +-expr_list=
+    |       |       | +-s#1 := Literal(type=STRUCT<f1 INT64, f2 INT64>, value={f1:1, f2:2})
+    |       |       +-input_scan=
+    |       |         +-SingleRowScan
+    |       +-group_by_list=
+    |         +-f1#4 := ColumnRef(type=INT64, column=$query.a#2)
+    |         +-f2#5 :=
+    |           +-GetStructField
+    |             +-type=INT64
+    |             +-expr=
+    |             | +-ColumnRef(type=STRUCT<f1 INT64, f2 INT64>, column=$subquery1.s#1)
+    |             +-field_idx=1
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$groupby.f2#5)
+==
+
+# Like the above, but the laterally referenced grouping column is computed from
+# a field path, and the ORDER BY expression matches its pre-grouping
+# expression.
+[no_enable_literal_replacement]
+SELECT s.f1 + 1 AS a, a + 1 AS b
+FROM (SELECT STRUCT(1 AS f1, 2 AS f2) AS s)
+GROUP BY {{a|1|s.f1 + 1}}, s.f1 + 1, s.f2, s.f2
+ORDER BY s.f1 + 1
+--
+ALTERNATION GROUPS:
+    a
+    1
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.a#4 AS a [INT64]
+| +-$query.b#6 AS b [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.a#4, $query.b#6]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$groupby.a#4, $query.b#6]
+    |   +-expr_list=
+    |   | +-b#6 :=
+    |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |     +-ColumnRef(type=INT64, column=$groupby.a#4)
+    |   |     +-Literal(type=INT64, value=1)
+    |   +-input_scan=
+    |     +-AggregateScan
+    |       +-column_list=[$groupby.a#4]
+    |       +-input_scan=
+    |       | +-ProjectScan
+    |       |   +-column_list=[$subquery1.s#1, $query.a#2]
+    |       |   +-expr_list=
+    |       |   | +-a#2 :=
+    |       |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |       |   |     +-GetStructField
+    |       |   |     | +-type=INT64
+    |       |   |     | +-expr=
+    |       |   |     | | +-ColumnRef(type=STRUCT<f1 INT64, f2 INT64>, column=$subquery1.s#1)
+    |       |   |     | +-field_idx=0
+    |       |   |     +-Literal(type=INT64, value=1)
+    |       |   +-input_scan=
+    |       |     +-ProjectScan
+    |       |       +-column_list=[$subquery1.s#1]
+    |       |       +-expr_list=
+    |       |       | +-s#1 := Literal(type=STRUCT<f1 INT64, f2 INT64>, value={f1:1, f2:2})
+    |       |       +-input_scan=
+    |       |         +-SingleRowScan
+    |       +-group_by_list=
+    |         +-a#4 := ColumnRef(type=INT64, column=$query.a#2)
+    |         +-f2#5 :=
+    |           +-GetStructField
+    |             +-type=INT64
+    |             +-expr=
+    |             | +-ColumnRef(type=STRUCT<f1 INT64, f2 INT64>, column=$subquery1.s#1)
+    |             +-field_idx=1
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$groupby.a#4)
+--
+ALTERNATION GROUP: s.f1 + 1
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.$groupbycol1#4 AS a [INT64]
+| +-$query.b#6 AS b [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.$groupbycol1#4, $query.b#6]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[$groupby.$groupbycol1#4, $query.b#6]
+    |   +-expr_list=
+    |   | +-b#6 :=
+    |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |     +-ColumnRef(type=INT64, column=$groupby.$groupbycol1#4)
+    |   |     +-Literal(type=INT64, value=1)
+    |   +-input_scan=
+    |     +-AggregateScan
+    |       +-column_list=[$groupby.$groupbycol1#4]
+    |       +-input_scan=
+    |       | +-ProjectScan
+    |       |   +-column_list=[$subquery1.s#1, $query.a#2]
+    |       |   +-expr_list=
+    |       |   | +-a#2 :=
+    |       |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |       |   |     +-GetStructField
+    |       |   |     | +-type=INT64
+    |       |   |     | +-expr=
+    |       |   |     | | +-ColumnRef(type=STRUCT<f1 INT64, f2 INT64>, column=$subquery1.s#1)
+    |       |   |     | +-field_idx=0
+    |       |   |     +-Literal(type=INT64, value=1)
+    |       |   +-input_scan=
+    |       |     +-ProjectScan
+    |       |       +-column_list=[$subquery1.s#1]
+    |       |       +-expr_list=
+    |       |       | +-s#1 := Literal(type=STRUCT<f1 INT64, f2 INT64>, value={f1:1, f2:2})
+    |       |       +-input_scan=
+    |       |         +-SingleRowScan
+    |       +-group_by_list=
+    |         +-$groupbycol1#4 := ColumnRef(type=INT64, column=$query.a#2)
+    |         +-f2#5 :=
+    |           +-GetStructField
+    |             +-type=INT64
+    |             +-expr=
+    |             | +-ColumnRef(type=STRUCT<f1 INT64, f2 INT64>, column=$subquery1.s#1)
+    |             +-field_idx=1
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$groupby.$groupbycol1#4)
+==
+
+# A multi-level aggregate in HAVING takes over the grouping columns of the
+# query. Its ORDER BY expression matches the pre-grouping expression of a
+# laterally referenced grouping column.
+[no_enable_literal_replacement]
+SELECT x + 1 AS a, a + 1 AS b
+FROM (SELECT 1 AS x, 2 AS y)
+GROUP BY {{a|1|x + 1}}
+HAVING ARRAY_LENGTH(ARRAY_AGG(ANY_VALUE(y) GROUP BY y ORDER BY x + 1)) > 0
+--
+ALTERNATION GROUPS:
+    a
+    1
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.a#5 AS a [INT64]
+| +-$query.b#6 AS b [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$groupby.a#5, $query.b#6]
+    +-input_scan=
+      +-FilterScan
+        +-column_list=[$groupby.a#5, $query.b#6, $aggregate.$agg1#10]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[$groupby.a#5, $query.b#6, $aggregate.$agg1#10]
+        |   +-expr_list=
+        |   | +-b#6 :=
+        |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |   |     +-ColumnRef(type=INT64, column=$groupby.a#5)
+        |   |     +-Literal(type=INT64, value=1)
+        |   +-input_scan=
+        |     +-AggregateScan
+        |       +-column_list=[$groupby.a#5, $aggregate.$agg1#10]
+        |       +-input_scan=
+        |       | +-ProjectScan
+        |       |   +-column_list=[$subquery1.x#1, $subquery1.y#2, $query.a#3]
+        |       |   +-expr_list=
+        |       |   | +-a#3 :=
+        |       |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |       |   |     +-ColumnRef(type=INT64, column=$subquery1.x#1)
+        |       |   |     +-Literal(type=INT64, value=1)
+        |       |   +-input_scan=
+        |       |     +-ProjectScan
+        |       |       +-column_list=$subquery1.[x#1, y#2]
+        |       |       +-expr_list=
+        |       |       | +-x#1 := Literal(type=INT64, value=1)
+        |       |       | +-y#2 := Literal(type=INT64, value=2)
+        |       |       +-input_scan=
+        |       |         +-SingleRowScan
+        |       +-group_by_list=
+        |       | +-a#5 := ColumnRef(type=INT64, column=$query.a#3)
+        |       +-aggregate_list=
+        |         +-$agg1#10 :=
+        |           +-AggregateFunctionCall(GoogleSQL:array_agg(INT64) -> ARRAY<INT64>)
+        |             +-ColumnRef(type=INT64, column=$aggregate.$agg1#9)
+        |             +-order_by_item_list=
+        |             | +-OrderByItem
+        |             |   +-column_ref=
+        |             |     +-ColumnRef(type=INT64, column=$group_by_list.$groupbymod#7)
+        |             +-group_by_list=
+        |             | +-$groupbymod#7 := ColumnRef(type=INT64, column=$query.a#3)
+        |             | +-$groupbymod#8 := ColumnRef(type=INT64, column=$subquery1.y#2)
+        |             +-group_by_aggregate_list=
+        |               +-$agg1#9 :=
+        |                 +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+        |                   +-ColumnRef(type=INT64, column=$subquery1.y#2)
+        +-filter_expr=
+          +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+            +-FunctionCall(GoogleSQL:array_length(ARRAY<INT64>) -> INT64)
+            | +-ColumnRef(type=ARRAY<INT64>, column=$aggregate.$agg1#10)
+            +-Literal(type=INT64, value=0)
+--
+ALTERNATION GROUP: x + 1
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.$groupbycol1#5 AS a [INT64]
+| +-$query.b#6 AS b [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$groupby.$groupbycol1#5, $query.b#6]
+    +-input_scan=
+      +-FilterScan
+        +-column_list=[$groupby.$groupbycol1#5, $query.b#6, $aggregate.$agg1#10]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[$groupby.$groupbycol1#5, $query.b#6, $aggregate.$agg1#10]
+        |   +-expr_list=
+        |   | +-b#6 :=
+        |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |   |     +-ColumnRef(type=INT64, column=$groupby.$groupbycol1#5)
+        |   |     +-Literal(type=INT64, value=1)
+        |   +-input_scan=
+        |     +-AggregateScan
+        |       +-column_list=[$groupby.$groupbycol1#5, $aggregate.$agg1#10]
+        |       +-input_scan=
+        |       | +-ProjectScan
+        |       |   +-column_list=[$subquery1.x#1, $subquery1.y#2, $query.a#3]
+        |       |   +-expr_list=
+        |       |   | +-a#3 :=
+        |       |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |       |   |     +-ColumnRef(type=INT64, column=$subquery1.x#1)
+        |       |   |     +-Literal(type=INT64, value=1)
+        |       |   +-input_scan=
+        |       |     +-ProjectScan
+        |       |       +-column_list=$subquery1.[x#1, y#2]
+        |       |       +-expr_list=
+        |       |       | +-x#1 := Literal(type=INT64, value=1)
+        |       |       | +-y#2 := Literal(type=INT64, value=2)
+        |       |       +-input_scan=
+        |       |         +-SingleRowScan
+        |       +-group_by_list=
+        |       | +-$groupbycol1#5 := ColumnRef(type=INT64, column=$query.a#3)
+        |       +-aggregate_list=
+        |         +-$agg1#10 :=
+        |           +-AggregateFunctionCall(GoogleSQL:array_agg(INT64) -> ARRAY<INT64>)
+        |             +-ColumnRef(type=INT64, column=$aggregate.$agg1#9)
+        |             +-order_by_item_list=
+        |             | +-OrderByItem
+        |             |   +-column_ref=
+        |             |     +-ColumnRef(type=INT64, column=$group_by_list.$groupbymod#7)
+        |             +-group_by_list=
+        |             | +-$groupbymod#7 := ColumnRef(type=INT64, column=$query.a#3)
+        |             | +-$groupbymod#8 := ColumnRef(type=INT64, column=$subquery1.y#2)
+        |             +-group_by_aggregate_list=
+        |               +-$agg1#9 :=
+        |                 +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+        |                   +-ColumnRef(type=INT64, column=$subquery1.y#2)
+        +-filter_expr=
+          +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+            +-FunctionCall(GoogleSQL:array_length(ARRAY<INT64>) -> INT64)
+            | +-ColumnRef(type=ARRAY<INT64>, column=$aggregate.$agg1#10)
+            +-Literal(type=INT64, value=0)
+==
+
 # Implicit aliases
 SELECT x.field1, {{field1|SUM(field1)}}
 FROM (SELECT STRUCT(1 AS field1, 2 AS field2) AS x)

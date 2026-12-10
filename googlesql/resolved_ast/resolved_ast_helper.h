@@ -35,16 +35,14 @@ using ParentPointerMap = absl::flat_hash_map<const ResolvedNode* /*child*/,
 // local to this expression.
 class ColumnRefVisitor : public ResolvedASTVisitor {
  public:
-  ColumnRefVisitor() = default;
+  // Stop at inner correlation boundaries: column refs inside a correlation
+  // scope are either internal or already summarized in the boundary's
+  // `parameter_list` (which is still visited).
+  ColumnRefVisitor()
+      : ResolvedASTVisitor({.visit_correlation_children = false}) {}
 
  protected:
   absl::Status VisitResolvedColumnRef(const ResolvedColumnRef* node) override;
-
-  absl::Status VisitResolvedSubqueryExpr(
-      const ResolvedSubqueryExpr* node) override;
-
-  absl::Status VisitResolvedInlineLambda(
-      const ResolvedInlineLambda* node) override;
 
   absl::Status VisitResolvedWithExpr(const ResolvedWithExpr* node) override;
 

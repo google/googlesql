@@ -38,6 +38,7 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "googlesql/base/check.h"
+#include "absl/status/status.h"
 #include "absl/strings/cord.h"
 #include "absl/strings/str_cat.h"
 
@@ -45,6 +46,8 @@ namespace googlesql {
 
 using ::googlesql_test::KitchenSinkPB;
 using ::testing::ElementsAre;
+using ::testing::HasSubstr;
+using ::absl_testing::StatusIs;
 
 TEST(TestDriverTest, ClassAndProtoSize) {
   // We're forced to replicate the exact structure for this test because the
@@ -57,6 +60,7 @@ TEST(TestDriverTest, ClassAndProtoSize) {
     std::set<std::string> proto_names;
     std::set<std::string> enum_names;
     std::map<std::string, TestTable> tables;
+    std::map<std::string, TestTable> lazy_tables;
     std::map<std::string, std::string> graph_defs;
     std::map<std::string, std::string> tvfs;
     std::set<std::string> measure_function_defs;
@@ -92,7 +96,7 @@ TEST(TestDriverTest, ClassAndProtoSize) {
                 "Please change SerializeTestDatabase (test_driver.cc) and "
                 "TestDatabaseProto (test_driver.proto) tests if "
                 "MeasureColumnDef is modified.");
-  EXPECT_EQ(TestDatabaseProto::descriptor()->field_count(), 8);
+  EXPECT_EQ(TestDatabaseProto::descriptor()->field_count(), 9);
   EXPECT_EQ(9, TestTableOptionsProto::descriptor()->field_count());
   EXPECT_EQ(5, TestTableProto::descriptor()->field_count());
   EXPECT_EQ(4, MeasureColumnDefProto::descriptor()->field_count());
@@ -236,6 +240,57 @@ TEST(TestDriverTest, SerializeDeserializeTableOptions) {
                 ->GetAnnotation(2)
                 ->DebugString(),
             SimpleValue::Int64(5678).DebugString());
+}
+
+TEST(TestDriverTest, SerializeDeserializeLazyTables) {
+  TypeFactory type_factory;
+  const StructType* row_type;
+  GOOGLESQL_ASSERT_OK(type_factory.MakeStructType(
+      {{"a", type_factory.get_int64()}, {"b", type_factory.get_string()}},
+      &row_type));
+  const ArrayType* table_type;
+  GOOGLESQL_ASSERT_OK(type_factory.MakeArrayType(row_type, &table_type));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value row1,
+      Value::MakeStruct(row_type, {Value::Int64(1), Value::String("foo")}));
+
+  TestDatabase test_db;
+  EXPECT_TRUE(test_db.empty());
+  test_db.lazy_tables["lazy_t"].table_as_value =
+      Value::Array(table_type, {row1});
+  EXPECT_FALSE(test_db.empty());
+
+  TestDatabaseProto test_db_proto;
+  GOOGLESQL_ASSERT_OK(SerializeTestDatabase(test_db, &test_db_proto));
+  EXPECT_EQ(test_db_proto.test_tables_size(), 0);
+  EXPECT_EQ(test_db_proto.lazy_tables_size(), 1);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      TestDatabase deserialized_db,
+      DeserializeTestDatabase(test_db_proto, &type_factory,
+                              google::protobuf::DescriptorPool::generated_pool()));
+  EXPECT_TRUE(deserialized_db.tables.empty());
+  ASSERT_TRUE(deserialized_db.lazy_tables.contains("lazy_t"));
+  EXPECT_EQ(deserialized_db.lazy_tables["lazy_t"].table_as_value.DebugString(),
+            test_db.lazy_tables["lazy_t"].table_as_value.DebugString());
+
+  // Duplicate table name across `test_tables` and `lazy_tables` is rejected.
+  *test_db_proto.add_test_tables() = test_db_proto.lazy_tables(0);
+  EXPECT_THAT(DeserializeTestDatabase(test_db_proto, &type_factory,
+                                      google::protobuf::DescriptorPool::generated_pool()),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Duplicate table name: lazy_t")));
+  test_db_proto.clear_test_tables();
+
+  // Duplicated table name within `lazy_tables` is rejected.
+  *test_db_proto.add_lazy_tables() = test_db_proto.lazy_tables(0);
+  EXPECT_THAT(DeserializeTestDatabase(test_db_proto, &type_factory,
+                                      google::protobuf::DescriptorPool::generated_pool()),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Duplicate table name: lazy_t")));
+
+  test_db.clear();
+  EXPECT_TRUE(test_db.empty());
 }
 
 }  // namespace googlesql

@@ -50,6 +50,7 @@
 #include "absl/container/btree_map.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "google/protobuf/descriptor.h"
@@ -479,8 +480,8 @@ class ModuleCatalog : public internal::ModuleCatalogInterface {
                         const FindOptions& options) override;
 
  protected:
-  Catalog* GetInternalResolutionCatalog() override {
-    return resolution_catalog_global_.get();
+  Catalog* GetInternalMacroResolutionCatalog() override {
+    return macro_resolution_catalog_.get();
   }
 
   using Catalog::GetCatalog;
@@ -639,29 +640,59 @@ class ModuleCatalog : public internal::ModuleCatalogInterface {
       std::unique_ptr<ParserOutput> parser_output,
       const ResolvedImportStmt* import_statement);
 
-  // Fetches the google::protobuf::FileDescriptor for the specified IMPORT PROTO file
-  // name from <module_factory_>, and then adds all enum and proto types in
-  // that FileDescriptor into this ModuleCatalog as named GoogleSQL Types.
+  // Fetches the google::protobuf::FileDescriptor 'F' for the specified IMPORT PROTO file
+  // name from <module_factory_>, and adds its imported enum and proto types
+  // into this ModuleCatalog as named GoogleSQL Types:
+  //   1) Directly imported types: Types defined directly in 'F'.
+  //   2) Transitively imported types: Types defined in a FileDescriptor 'X',
+  //      where 'X' is publicly imported by 'F' (either directly or
+  //      transitively).
+  // When FEATURE_DISABLE_TRANSITIVE_PUBLIC_PROTO_IMPORTS is enabled, only
+  // directly imported types are added to the catalog.
   // If the IMPORT statement is invalid then the catalog is not updated.
   absl::Status MaybeUpdateCatalogFromImportProtoStatement(
       std::unique_ptr<ParserOutput> parser_output,
       const ResolvedImportStmt* import_statement);
 
+  // What to do when a type is added to the catalog but its name is already
+  // present there.
+  enum class DuplicateTypeHandling {
+    // Register an error unless the existing entry is an equivalent Type
+    // (Type::Equivalent()).
+    kErrorIfDifferentType,
+    // Never register an error.  Used for the types that an imported file
+    // exposes through 'import public', so that they only add names that could
+    // not be resolved before and never displace a type that is already there
+    // (see b/563608762 for why a different type may already hold the name).
+    kIgnore,
+  };
+
+  // Adds all enum and proto types defined directly in <file_descriptor> (both
+  // top-level and nested) into the catalog, using <duplicate_type_handling> for
+  // types whose names are already present.
+  // The 'import_file_path' and 'location' are only used for error messages.
+  absl::Status AddFileTypesToCatalog(
+      absl::string_view import_file_path, const ParseLocationPoint& location,
+      const google::protobuf::FileDescriptor* file_descriptor,
+      DuplicateTypeHandling duplicate_type_handling);
+
   // Creates an EnumType based on <enum_descriptor> and adds it to the Catalog.
   // If there is any kind of error, that error is registered in <module_errors_>
   // and this function returns without adding the EnumType to the Catalog.
   // The 'import_file_path' and 'location' are only used for error messages.
-  void AddEnumTypeToCatalog(absl::string_view import_file_path,
-                            const ParseLocationPoint& location,
-                            const google::protobuf::EnumDescriptor* enum_descriptor);
+  absl::Status AddEnumTypeToCatalog(
+      absl::string_view import_file_path, const ParseLocationPoint& location,
+      const google::protobuf::EnumDescriptor* enum_descriptor,
+      DuplicateTypeHandling duplicate_type_handling);
 
   // Creates a ProtoType based on <proto_descriptor> and adds it to the Catalog.
   // If there is any kind of error, that error is registered in <module_errors_>
   // and this function returns without adding the ProtoType to the Catalog.
   // The 'import_file_path' and 'location' are only used for error messages.
-  void AddProtoTypeToCatalog(absl::string_view import_file_path,
-                             const ParseLocationPoint& location,
-                             const google::protobuf::Descriptor* proto_descriptor);
+  absl::Status AddProtoTypeToCatalog(
+      absl::string_view import_file_path, const ParseLocationPoint& location,
+      const google::protobuf::Descriptor* proto_descriptor,
+      DuplicateTypeHandling duplicate_type_handling);
 
   // Creates a ProtoType based on <proto_descriptor> and adds it to the Catalog.
   // Recurses into <proto_descriptor>, also adding nested Proto and Enum Types
@@ -669,9 +700,17 @@ class ModuleCatalog : public internal::ModuleCatalogInterface {
   // in <module_errors_> and processing continues for any remaining nested
   // types.  The 'import_file_path' and 'location' are only used for error
   // messages.
-  void AddProtoTypeAndNestedTypesToCatalog(
+  absl::Status AddProtoTypeAndNestedTypesToCatalog(
       const std::string& import_file_path, const ParseLocationPoint& location,
-      const google::protobuf::Descriptor* proto_descriptor);
+      const google::protobuf::Descriptor* proto_descriptor,
+      DuplicateTypeHandling duplicate_type_handling);
+
+  // Returns whether adding <type> under <name> should be reported as an error
+  // given that the catalog already has an entry for <name>, as determined by
+  // <duplicate_type_handling>.
+  absl::StatusOr<bool> ShouldReportExistingType(
+      DuplicateTypeHandling duplicate_type_handling, absl::string_view name,
+      const Type* type) const;
 
   // Helper functions that return whether or not the catalog contains
   // objects of the specified type.
@@ -942,6 +981,11 @@ class ModuleCatalog : public internal::ModuleCatalogInterface {
 
   std::unique_ptr<parser::macros::MacroCatalog> public_macro_catalog_;
   std::unique_ptr<parser::macros::MacroCatalog> private_macro_catalog_;
+
+  // The Catalog to use for macro lookups and expansion within this module's
+  // scope. Contains `module_import_global_catalog_`, `public_macro_catalog_`,
+  // and `private_macro_catalog_` (excluding `global_scope_catalog_`).
+  std::unique_ptr<MultiCatalog> macro_resolution_catalog_;
 
   friend class ModuleTest;
 };

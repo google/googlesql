@@ -260,12 +260,53 @@ public abstract class Type implements Serializable {
     return kind == TypeKind.TYPE_UUID;
   }
 
+  public boolean isColumnListSpec() {
+    return kind == TypeKind.TYPE_COLUMN_LIST_SPEC;
+  }
+
   public boolean isMeasure() {
     return kind == TypeKind.TYPE_MEASURE;
   }
 
   public boolean isDeclarativeType() {
     return kind == TypeKind.TYPE_DECLARATIVE;
+  }
+
+  /**
+   * Returns whether values of this type are consumed by the analyzer while a statement is resolved
+   * and never computed when it executes. Such a value can exist as a {@link Value} (e.g. a literal
+   * function argument), but no query produces, stores or evaluates one at execution time. A type
+   * with an analysis-only component type is analysis-only as well, since values of such a type
+   * cannot be computed either. Consequently such a type cannot be returned by a query or stored in
+   * a column, and is only meaningful as the type of a function parameter. Mirrors {@code
+   * Type::IsAnalysisOnlyType} in C++.
+   *
+   * <p>{@link #isAnalysisOnlyTypeKind} lists the kinds that are analysis-only by themselves; this
+   * method also looks at component types.
+   */
+  public boolean isAnalysisOnlyType() {
+    if (isAnalysisOnlyTypeKind(kind)) {
+      return true;
+    }
+    for (Type componentType : componentTypes()) {
+      if (componentType.isAnalysisOnlyType()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns whether {@code kind} is analysis-only by itself (see {@link #isAnalysisOnlyType}).
+   * Mirrors {@code Type::IsAnalysisOnlyTypeKind} in C++.
+   */
+  public static boolean isAnalysisOnlyTypeKind(TypeKind kind) {
+    switch (kind) {
+      case TYPE_COLUMN_LIST_SPEC:
+        return true;
+      default:
+        return false;
+    }
   }
 
   public boolean isStructOrProto() {

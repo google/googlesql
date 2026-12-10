@@ -27,6 +27,12 @@ namespace googlesql {
 // floating-point field.
 bool HasFloatingPoint(const Type* type);
 
+// Returns true if `value`'s static type satisfies `HasFloatingPoint(const
+// Type*)`, or if `value` contains a `VARIANT` payload whose exposed or nested
+// type includes a floating-point or Geography value (excluding JSON-backed
+// `VARIANT` payloads).
+bool HasFloatingPoint(const Value& value);
+
 // Returns true if casting from `input_type` to `output_type` can produce
 // non-deterministic output based on the static types (e.g., converting
 // floating-point or Geography values to a non-floating-point representation).

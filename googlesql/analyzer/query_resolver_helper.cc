@@ -558,7 +558,8 @@ QueryResolutionInfo::~QueryResolutionInfo() = default;
 const ResolvedComputedColumn*
 QueryResolutionInfo::AddGroupByComputedColumnIfNeeded(
     const ResolvedColumn& column, std::unique_ptr<const ResolvedExpr> expr,
-    const ResolvedExpr* pre_group_by_expr, bool override_existing_column) {
+    std::unique_ptr<const ResolvedExpr> pre_group_by_expr,
+    bool override_existing_column) {
   group_by_info_.has_group_by = true;
   const ResolvedComputedColumn*& stored_column =
       group_by_info_.group_by_expr_map[expr.get()];
@@ -567,8 +568,8 @@ QueryResolutionInfo::AddGroupByComputedColumnIfNeeded(
   }
   auto new_column = MakeResolvedComputedColumn(column, std::move(expr));
   stored_column = new_column.get();
-  group_by_info_.group_by_column_state_list.emplace_back(std::move(new_column),
-                                                         pre_group_by_expr);
+  group_by_info_.group_by_column_state_list.emplace_back(
+      std::move(new_column), std::move(pre_group_by_expr));
   return stored_column;
 }
 
@@ -1085,6 +1086,16 @@ absl::Status SetCollationList(const LanguageOptions& language_options,
   }
 
   return absl::OkStatus();
+}
+
+void ClearIsOrdered(ResolvedScan* scan) {
+  while (scan != nullptr && scan->is_ordered()) {
+    scan->set_is_ordered(false);
+    if (scan->IsInputOrderingDependent()) {
+      break;
+    }
+    scan = scan->GetOrderPropagatingInputScan();
+  }
 }
 
 }  // namespace googlesql

@@ -53,8 +53,9 @@ class ResourceMeasurement {
     return absl::GetCurrentTimeNanos();
 #endif
   }
-  int64_t wall_nanos_;
-  int64_t cpu_nanos_ = ThreadCPUNanos();
+  ResourceMeasurement() = default;
+  int64_t wall_nanos_ = 0;
+  int64_t cpu_nanos_ = 0;
 #ifndef __EMSCRIPTEN__
   ThreadStackStats stack_stats_ = GetCurrentThreadStackStats();
 #endif  // __EMSCRIPTEN__

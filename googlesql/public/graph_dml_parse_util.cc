@@ -16,71 +16,41 @@
 
 #include "googlesql/public/graph_dml_parse_util.h"
 
-#include <any>
+#include <vector>
 
+#include "googlesql/parser/ast_node_kind.h"
 #include "googlesql/parser/parse_tree.h"
-#include "googlesql/parser/parse_tree_visitor.h"
-#include "absl/status/status.h"
-#include "googlesql/base/status_macros.h"
-#include "absl/status/statusor.h"
 
 namespace googlesql {
-namespace {
 
-class GraphDmlVisitor : public DefaultParseTreeStatusVisitor {
- public:
-  bool has_graph_dml() const { return has_graph_dml_; }
-
-  absl::Status VisitASTGqlInsert(const ASTGqlInsert* node,
-                                 std::any& output) override {
-    has_graph_dml_ = true;
-    // Stop visiting children once the first DML node is found.
-    return absl::OkStatus();
-  }
-
-  absl::Status VisitASTGqlSet(const ASTGqlSet* node,
-                              std::any& output) override {
-    has_graph_dml_ = true;
-    // Stop visiting children once the first DML node is found.
-    return absl::OkStatus();
-  }
-
-  absl::Status VisitASTGqlRemove(const ASTGqlRemove* node,
-                                 std::any& output) override {
-    has_graph_dml_ = true;
-    // Stop visiting children once the first DML node is found.
-    return absl::OkStatus();
-  }
-
-  absl::Status VisitASTGqlDelete(const ASTGqlDelete* node,
-                                 std::any& output) override {
-    has_graph_dml_ = true;
-    // Stop visiting children once the first DML node is found.
-    return absl::OkStatus();
-  }
-
-  absl::Status Visit(const ASTNode* node, std::any& output) override {
-    if (has_graph_dml_) {
-      // Short-circuit traversal if a DML node has already been encountered
-      return absl::OkStatus();
-    }
-    return DefaultVisit(node, output);
-  }
-
- private:
-  bool has_graph_dml_ = false;
-};
-
-}  // namespace
-
-absl::StatusOr<bool> HasGraphDml(const ASTNode* root) {
+bool HasGraphDml(const ASTNode* root) {
   if (root == nullptr) {
     return false;
   }
-  GraphDmlVisitor visitor;
-  std::any unused_output;
-  GOOGLESQL_RETURN_IF_ERROR(visitor.Visit(root, unused_output));
-  return visitor.has_graph_dml();
+
+  // Traverse iteratively to avoid exhausting limited thread stacks on deeply
+  // nested parse trees.
+  std::vector<const ASTNode*> stack = {root};
+  while (!stack.empty()) {
+    const ASTNode* node = stack.back();
+    stack.pop_back();
+    if (node == nullptr) {
+      continue;
+    }
+    switch (node->node_kind()) {
+      case AST_GQL_INSERT:
+      case AST_GQL_SET:
+      case AST_GQL_REMOVE:
+      case AST_GQL_DELETE:
+        return true;
+      default:
+        break;
+    }
+    for (int i = 0; i < node->num_children(); ++i) {
+      stack.push_back(node->child(i));
+    }
+  }
+  return false;
 }
 
 }  // namespace googlesql

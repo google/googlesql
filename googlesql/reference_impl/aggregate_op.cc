@@ -1930,6 +1930,10 @@ AggregateArg::CreateAccumulator(absl::Span<const TupleData* const> params,
     if (!limit()->EvalSimple(params, context, &limit_slot, &status))
       return status;
     const Value& limit_val = limit_slot.value();
+    if (limit_val.is_null()) {
+      return ::googlesql_base::OutOfRangeErrorBuilder()
+             << "Limit requires non-null count";
+    }
     if (limit_val.int64_value() < 0) {
       return ::googlesql_base::OutOfRangeErrorBuilder()
              << "Limit requires non-negative count";

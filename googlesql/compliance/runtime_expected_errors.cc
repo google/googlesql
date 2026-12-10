@@ -569,8 +569,7 @@ std::unique_ptr<MatcherCollection<absl::Status>> RuntimeExpectedErrorMatcher(
   error_matchers.emplace_back(std::make_unique<StatusSubstringMatcher>(
       absl::StatusCode::kOutOfRange, "Invalid cast of bytes to UTF8 string"));
   error_matchers.emplace_back(std::make_unique<StatusSubstringMatcher>(
-      absl::StatusCode::kOutOfRange,
-      "Invalid cast to string from type google.protobuf.StringValue"));
+      absl::StatusCode::kOutOfRange, "Invalid cast to string from type "));
   error_matchers.emplace_back(std::make_unique<StatusSubstringMatcher>(
       absl::StatusCode::kOutOfRange,
       "Third argument (pad pattern) for LPAD/RPAD cannot be empty"));

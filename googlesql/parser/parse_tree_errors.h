@@ -90,9 +90,9 @@ ParseLocationPoint GetErrorLocationPoint(const ASTNode* ast_node,
 
 // Returns MakeSqlError() annotated with the error location for <ast_node>.
 // See GetErrorLocationPoint() for the meaning of <include_leftmost_child>.
-inline ::googlesql_base::StatusBuilder MakeSqlErrorAtNode(const ASTNode* ast_node,
-                                                bool include_leftmost_child,
-                                                bool use_end_location = false) {
+inline googlesql_base::StatusBuilder MakeSqlErrorAtNode(const ASTNode* ast_node,
+                                              bool include_leftmost_child,
+                                              bool use_end_location = false) {
   return MakeSqlError().AttachPayload(
       GetErrorLocationPoint(ast_node, include_leftmost_child, use_end_location)
           .ToInternalErrorLocation());
@@ -109,21 +109,21 @@ inline ::googlesql_base::StatusBuilder MakeSqlErrorAtNode(const ASTNode* ast_nod
 // will do this automatically.  Calling this function explicitly is necessary
 // when the argument type is a generic `ASTNode*` but the inner location
 // is still needed when that node is a function call.
-inline ::googlesql_base::StatusBuilder MakeSqlErrorAtLocalNode(const ASTNode* ast_node) {
+inline googlesql_base::StatusBuilder MakeSqlErrorAtLocalNode(const ASTNode* ast_node) {
   return MakeSqlErrorAtNode(ast_node, /*include_leftmost_child=*/false);
 }
 
 // Returns MakeSqlError() annotated with the error location given by the
 // leftmost child of <ast_node>. See GetErrorLocationPoint() for the meaning
 // of "leftmost child".
-inline ::googlesql_base::StatusBuilder MakeSqlErrorAt(const ASTNode* ast_node) {
+inline googlesql_base::StatusBuilder MakeSqlErrorAt(const ASTNode* ast_node) {
   return MakeSqlErrorAtNode(ast_node, /*include_leftmost_child=*/true);
 }
-inline ::googlesql_base::StatusBuilder MakeSqlErrorAtEnd(const ASTNode* ast_node) {
+inline googlesql_base::StatusBuilder MakeSqlErrorAtEnd(const ASTNode* ast_node) {
   return MakeSqlErrorAtNode(ast_node, /*include_leftmost_child=*/true,
                             /*use_end_location=*/true);
 }
-inline ::googlesql_base::StatusBuilder MakeSqlErrorAt(const ASTNode& ast_node) {
+inline googlesql_base::StatusBuilder MakeSqlErrorAt(const ASTNode& ast_node) {
   return MakeSqlErrorAt(&ast_node);
 }
 
@@ -139,10 +139,10 @@ inline ::googlesql_base::StatusBuilder MakeSqlErrorAt(const ASTNode& ast_node) {
 // errors about the function call itself, not the whole expression around it.
 // For chained function calls like `(input).function(...)`, the error location
 // should point at the function name, not the input argument.
-inline ::googlesql_base::StatusBuilder MakeSqlErrorAt(const ASTFunctionCall* ast_node) {
+inline googlesql_base::StatusBuilder MakeSqlErrorAt(const ASTFunctionCall* ast_node) {
   return MakeSqlErrorAtLocalNode(ast_node);
 }
-inline ::googlesql_base::StatusBuilder MakeSqlErrorAt(
+inline googlesql_base::StatusBuilder MakeSqlErrorAt(
     const ASTAnalyticFunctionCall* ast_node) {
   return MakeSqlErrorAtLocalNode(ast_node);
 }

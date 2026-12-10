@@ -272,6 +272,18 @@ public final class FunctionArgumentType implements Serializable {
     return options.getRelationInputSchema();
   }
 
+  /** Returns the argument types of a lambda argument. */
+  public ImmutableList<FunctionArgumentType> getLambdaArgumentTypes() {
+    checkArgument(kind == SignatureArgumentKind.ARG_KIND_LAMBDA && lambda != null);
+    return ImmutableList.copyOf(lambda.argumentTypes);
+  }
+
+  /** Returns the body type of a lambda argument. */
+  public FunctionArgumentType getLambdaBodyType() {
+    checkArgument(kind == SignatureArgumentKind.ARG_KIND_LAMBDA && lambda != null);
+    return lambda.bodyType;
+  }
+
   @Override
   public String toString() {
     return debugString(false);

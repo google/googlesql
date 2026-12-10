@@ -24,26 +24,20 @@ SELECT * FROM hop("string1", "string2", "string3");
                   ^
 ==
 
-[language_features=MAXIMUM]
-# TODO: Change the language feature setting to
-# [language_features=MAXIMUM{{,-TUMBLE_HOP_TVFS|}}] once the feature is enabled
-# by default.
+[language_features=MAXIMUM,-TUMBLE_HOP_TVFS]
 # TUMBLE fails when the feature is not enabled.
 SELECT * FROM tumble(TABLE TableWithTimestampColumn, "ts_col", INTERVAL 1 DAY);
 --
-ERROR: Table-valued function not found: tumble [at 5:15]
+ERROR: Table-valued function not found: tumble [at 2:15]
 SELECT * FROM tumble(TABLE TableWithTimestampColumn, "ts_col", INTERVAL 1 DAY);
               ^
 ==
 
-[language_features=MAXIMUM]
-# TODO: Change the language feature setting to
-# [language_features=MAXIMUM{{,-TUMBLE_HOP_TVFS|}}] once the feature is enabled
-# by default.
+[language_features=MAXIMUM,-TUMBLE_HOP_TVFS]
 # HOP fails when the feature is not enabled.
 SELECT * FROM hop(TABLE TableWithTimestampColumn, "ts_col", INTERVAL 1 DAY, INTERVAL 1 HOUR);
 --
-ERROR: Table-valued function not found: hop [at 5:15]
+ERROR: Table-valued function not found: hop [at 2:15]
 SELECT * FROM hop(TABLE TableWithTimestampColumn, "ts_col", INTERVAL 1 DAY, I...
               ^
 ==

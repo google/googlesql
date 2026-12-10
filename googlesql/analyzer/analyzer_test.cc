@@ -38,6 +38,7 @@
 #include "googlesql/public/analyzer_options.h"
 #include "googlesql/public/analyzer_output.h"
 #include "googlesql/public/analyzer_output_properties.h"
+#include "googlesql/public/builtin_function.pb.h"
 #include "googlesql/public/builtin_function_options.h"
 #include "googlesql/public/catalog.h"
 #include "googlesql/public/error_helpers.h"
@@ -79,6 +80,7 @@
 #include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
@@ -3210,6 +3212,186 @@ TEST(AnalyzerTest, TableRefTypeWithEmptyJoinColumns) {
                 StatusIs(absl::StatusCode::kInternal,
                          HasSubstr("!table_type->bound_columns().empty()")));
   }
+}
+
+// An analysis-only type reached through the catalog (here under an alias,
+// rather than by its builtin name) is subject to the same restriction: allowed
+// as a function parameter type, rejected everywhere else.
+TEST(AnalyzerTest, AnalysisOnlyTypeFromCatalog) {
+  AnalyzerOptions options;
+  options.mutable_language()->EnableMaximumLanguageFeaturesForDevelopment();
+  options.mutable_language()->SetSupportsAllStatementKinds();
+  options.set_error_message_mode(ErrorMessageMode::ERROR_MESSAGE_ONE_LINE);
+  TypeFactory type_factory;
+  SimpleCatalog catalog("test_catalog", &type_factory);
+  catalog.AddBuiltinFunctions(BuiltinFunctionOptions(options.language()));
+  catalog.AddType("ColumnList", type_factory.get_column_list_spec());
+
+  std::unique_ptr<const AnalyzerOutput> output;
+  EXPECT_THAT(AnalyzeStatement("SELECT CAST(NULL AS ColumnList)", options,
+                               &catalog, &type_factory, &output),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       "Type COLUMN_LIST_SPEC is not allowed here [at 1:21]"));
+  const Type* type = nullptr;
+  EXPECT_THAT(
+      AnalyzeType("ColumnList", options, &catalog, &type_factory, &type),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               "Type COLUMN_LIST_SPEC is not allowed here [at 1:1]"));
+  GOOGLESQL_EXPECT_OK(AnalyzeStatement(
+      "CREATE TEMP TABLE FUNCTION f(t ANY TABLE, c ColumnList) AS "
+      "(SELECT 1 AS x)",
+      options, &catalog, &type_factory, &output));
+}
+
+// Types built by the resolver from the types of existing columns, rather than
+// from type names in the query, can also fail in the TypeFactory (for example
+// because a component is COLUMN_LIST_SPEC, which cannot be nested, or because
+// the nesting depth limit is exceeded). Such errors are reported at the
+// expression that builds the type.
+TEST(AnalyzerTest, TypeFactoryErrorsForDerivedTypesHaveLocations) {
+  AnalyzerOptions options;
+  options.mutable_language()->EnableMaximumLanguageFeaturesForDevelopment();
+  options.set_error_message_mode(ErrorMessageMode::ERROR_MESSAGE_ONE_LINE);
+  TypeFactory type_factory;
+  SimpleCatalog catalog("test_catalog", &type_factory);
+  catalog.AddBuiltinFunctions(BuiltinFunctionOptions(options.language()));
+  // No SQL can produce a column of type COLUMN_LIST_SPEC, but an engine catalog
+  // could.
+  auto table = std::make_unique<SimpleTable>("t");
+  GOOGLESQL_ASSERT_OK(table->AddColumn(std::make_unique<SimpleColumn>(
+      "t", "c", type_factory.get_column_list_spec())));
+  catalog.AddOwnedTable(std::move(table));
+
+  auto analyze = [&](absl::string_view sql) {
+    std::unique_ptr<const AnalyzerOutput> output;
+    return AnalyzeStatement(sql, options, &catalog, &type_factory, &output);
+  };
+  constexpr absl::string_view kNested =
+      "COLUMN_LIST_SPEC cannot be nested in another type";
+  // Range variable used as a value (resolver_expr.cc).
+  EXPECT_THAT(analyze("SELECT t FROM t"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       absl::StrCat(kNested, " [at 1:8]")));
+  // SELECT AS STRUCT (resolver_query.cc).
+  EXPECT_THAT(analyze("SELECT AS STRUCT c FROM t"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       absl::StrCat(kNested, " [at 1:8]")));
+  // STRUCT, ARRAY and ARRAY subquery constructors (resolver_expr.cc).
+  EXPECT_THAT(analyze("SELECT STRUCT(c) FROM t"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       absl::StrCat(kNested, " [at 1:8]")));
+  EXPECT_THAT(analyze("SELECT [c] FROM t"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       absl::StrCat(kNested, " [at 1:8]")));
+  EXPECT_THAT(analyze("SELECT ARRAY(SELECT c FROM t)"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       absl::StrCat(kNested, " [at 1:8]")));
+
+  // The same locations for a nesting depth error. (No builtin functions: their
+  // signatures need deeper types than this limit allows.)
+  TypeFactory shallow_type_factory(
+      TypeFactoryOptions{.nesting_depth_limit = 1});
+  SimpleCatalog shallow_catalog("test_catalog", &shallow_type_factory);
+  auto analyze_shallow = [&](absl::string_view sql) {
+    std::unique_ptr<const AnalyzerOutput> output;
+    return AnalyzeStatement(sql, options, &shallow_catalog,
+                            &shallow_type_factory, &output);
+  };
+  EXPECT_THAT(
+      analyze_shallow("SELECT STRUCT(STRUCT(1))"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               "Struct type would exceed nesting depth limit of 1 [at 1:8]"));
+  EXPECT_THAT(
+      analyze_shallow("SELECT [STRUCT(1)]"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               "Array type would exceed nesting depth limit of 1 [at 1:8]"));
+  EXPECT_THAT(
+      analyze_shallow("SELECT ARRAY(SELECT STRUCT(1))"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               "Array type would exceed nesting depth limit of 1 [at 1:8]"));
+}
+
+TEST(AnalyzerTest, RowTypeRewriterRewritesIsNullRowSignature) {
+  TypeFactory type_factory;
+  SimpleCatalog catalog("test_catalog", &type_factory);
+  auto t1 = std::make_unique<SimpleTable>(
+      "T1", std::vector<SimpleTable::NameAndType>{{"c1", types::Int64Type()}});
+  t1->set_column_list_mode(Table::ColumnListMode::LAZY);
+  catalog.AddOwnedTable(std::move(t1));
+
+  AnalyzerOptions options;
+  options.mutable_language()->EnableMaximumLanguageFeaturesForDevelopment();
+  options.mutable_language()->EnableLanguageFeature(FEATURE_ROW_TYPE);
+  catalog.AddBuiltinFunctions(BuiltinFunctionOptions(options.language()));
+
+  auto find_is_null_context_id =
+      [&](bool enable_rewrite) -> absl::StatusOr<int64_t> {
+    options.enable_rewrite(ResolvedASTRewrite::REWRITE_ROW_TYPE,
+                           enable_rewrite);
+    std::unique_ptr<const AnalyzerOutput> output;
+    if (absl::Status status =
+            AnalyzeStatement("FROM T1 AS t |> SELECT t.c1, t IS NULL", options,
+                             &catalog, &type_factory, &output);
+        !status.ok()) {
+      return status;
+    }
+    std::vector<const ResolvedNode*> calls;
+    output->resolved_statement()->GetDescendantsWithKinds(
+        {RESOLVED_FUNCTION_CALL}, &calls);
+    if (calls.size() != 1) {
+      return absl::FailedPreconditionError(
+          "Expected exactly one function call");
+    }
+    return calls[0]->GetAs<ResolvedFunctionCall>()->signature().context_id();
+  };
+
+  EXPECT_THAT(find_is_null_context_id(/*enable_rewrite=*/false),
+              IsOkAndHolds(FN_IS_NULL_ROW));
+  EXPECT_THAT(find_is_null_context_id(/*enable_rewrite=*/true),
+              IsOkAndHolds(FN_IS_NULL));
+}
+
+TEST(AnalyzerTest,
+     RowTypeRewriterRewritesOuterTableScanWithForSystemTimeSubquery) {
+  TypeFactory type_factory;
+  SimpleCatalog catalog("test_catalog", &type_factory);
+  auto t1 = std::make_unique<SimpleTable>(
+      "T1", std::vector<SimpleTable::NameAndType>{{"c1", types::Int64Type()}});
+  t1->set_column_list_mode(Table::ColumnListMode::LAZY);
+  catalog.AddOwnedTable(std::move(t1));
+
+  auto t2 = std::make_unique<SimpleTable>(
+      "T2",
+      std::vector<SimpleTable::NameAndType>{{"ts", types::TimestampType()}});
+  catalog.AddOwnedTable(std::move(t2));
+
+  AnalyzerOptions options;
+  options.mutable_language()->EnableMaximumLanguageFeaturesForDevelopment();
+  options.mutable_language()->EnableLanguageFeature(FEATURE_ROW_TYPE);
+  options.enable_rewrite(ResolvedASTRewrite::REWRITE_ROW_TYPE, true);
+  catalog.AddBuiltinFunctions(BuiltinFunctionOptions(options.language()));
+
+  // Verifies that a nested TableScan inside `FOR SYSTEM_TIME AS OF` does not
+  // corrupt the outer ROW-typed TableScan's rewrite state.
+  // TODO: Also test a nested ROW-typed table and verify
+  // `for_system_time_expr` preservation once `RowTypeCollectorVisitor` visits
+  // `TableScan` children and `MakeRewrittenTableScan` preserves
+  // `for_system_time_expr`.
+  std::unique_ptr<const AnalyzerOutput> output;
+  GOOGLESQL_ASSERT_OK(AnalyzeStatement(
+      "FROM T1 FOR SYSTEM_TIME AS OF (SELECT ts FROM T2 LIMIT 1) |> SELECT c1",
+      options, &catalog, &type_factory, &output));
+  const auto* query_stmt =
+      output->resolved_statement()->GetAs<ResolvedQueryStmt>();
+  ASSERT_EQ(query_stmt->output_column_list_size(), 1);
+  EXPECT_TRUE(query_stmt->output_column_list(0)->column().type()->IsInt64());
+
+  std::vector<const ResolvedNode*> table_scans;
+  query_stmt->GetDescendantsWithKinds({RESOLVED_TABLE_SCAN}, &table_scans);
+  ASSERT_EQ(table_scans.size(), 1);
+  const auto* rewritten_scan = table_scans[0]->GetAs<ResolvedTableScan>();
+  EXPECT_EQ(rewritten_scan->table()->Name(), "T1");
+  EXPECT_FALSE(rewritten_scan->read_as_row_type());
 }
 
 }  // namespace googlesql

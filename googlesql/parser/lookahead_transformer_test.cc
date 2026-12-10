@@ -18,6 +18,8 @@
 
 #include <memory>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "googlesql/base/testing/status_matchers.h"
@@ -28,6 +30,7 @@
 #include "googlesql/parser/parser.h"
 #include "googlesql/parser/parser_mode.h"
 #include "googlesql/parser/tm_token.h"
+#include "googlesql/parser/token_stream.h"
 #include "googlesql/parser/token_with_location.h"
 #include "googlesql/parser/tokenizer.h"
 #include "googlesql/public/language_options.h"
@@ -38,6 +41,7 @@
 #include "googlesql/base/check.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "googlesql/base/arena.h"
 #include "googlesql/base/ret_check.h"
@@ -86,6 +90,11 @@ class TokenTestThief {
   static std::optional<TokenWithOverrideError> GetPreviousToken(
       const LookaheadTransformer& lookahead_transformer) {
     return lookahead_transformer.lookback_1_;
+  }
+
+  static absl::Status FuseLookahead1IntoCurrent(
+      LookaheadTransformer& lookahead_transformer, Token fused_token_kind) {
+    return lookahead_transformer.FuseLookahead1IntoCurrent(fused_token_kind);
   }
 };
 
@@ -865,9 +874,10 @@ static constexpr absl::string_view kDefsFileName = "defs.sql";
 
 static absl::Status RegisterMacros(absl::string_view source,
                                    const LanguageOptions& language_options,
-                                   macros::MacroCatalog& macro_catalog) {
+                                   macros::MacroCatalog& macro_catalog,
+                                   absl::string_view filename = kDefsFileName) {
   ParseResumeLocation location =
-      ParseResumeLocation::FromStringView(kDefsFileName, source);
+      ParseResumeLocation::FromStringView(filename, source);
   bool at_end_of_input = false;
   while (!at_end_of_input) {
     std::unique_ptr<ParserOutput> output;
@@ -998,6 +1008,502 @@ TEST_F(LookaheadTransformerTest, Lookahead3) {
     AdvanceLexer(tokenizer, location);
     EXPECT_EQ(TokenTestThief::Lookahead3(tokenizer), Token::EOI);
   }
+}
+
+struct MacroTransformerState {
+  std::unique_ptr<googlesql_base::UnsafeArena> arena;
+  std::unique_ptr<macros::TokenProvider> token_stream;
+  std::unique_ptr<macros::MacroExpander> macro_expander;
+  std::unique_ptr<LookaheadTransformer> transformer;
+};
+
+static absl::StatusOr<MacroTransformerState> CreateMacroTransformer(
+    absl::string_view filename, absl::string_view input,
+    const LanguageOptions& language_options,
+    macros::MacroCatalog& macro_catalog, bool is_strict = true) {
+  MacroTransformerState state;
+  state.arena = std::make_unique<googlesql_base::UnsafeArena>(/*block_size=*/4096);
+  state.token_stream = std::make_unique<macros::TokenProvider>(
+      filename, input, /*start_offset=*/0, /*end_offset=*/std::nullopt,
+      /*offset_in_original_input=*/0);
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      state.macro_expander,
+      macros::MacroExpander::Create(
+          state.token_stream.get(), &macro_catalog, state.arena.get(),
+          macros::MacroExpanderOptions{.is_strict = is_strict},
+          /*parent_location=*/nullptr));
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      state.transformer,
+      LookaheadTransformer::Create(ParserMode::kStatement, language_options,
+                                   state.macro_expander.get()));
+  return state;
+}
+
+// Verifies that a `$$IDENTIFIER` expansion does not fuse with a preceding
+// integer in a path expression, even when their locations are adjacent.
+TEST_F(LookaheadTransformerTest,
+       BuiltinIdentifierCannotFuseWithPrecedingIntegerInPath) {
+  macros::MacroCatalog macro_catalog;
+  const std::string big_macro_def =
+      "DEFINE MACRO big aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;";
+  GOOGLESQL_ASSERT_OK(RegisterMacros(big_macro_def, options_, macro_catalog));
+
+  const auto check_path_does_not_fuse = [&](absl::string_view input,
+                                            absl::string_view expected_prefix,
+                                            absl::string_view expected_ident) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        MacroTransformerState state,
+        CreateMacroTransformer("main.sql", input, options_, macro_catalog));
+    LookaheadTransformer& tokenizer = *state.transformer;
+
+    absl::string_view text;
+    Location location;
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::KW_SELECT);
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+    EXPECT_EQ(text, "t");
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::DOT);
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+    EXPECT_EQ(text, expected_prefix);
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+    EXPECT_EQ(text, expected_ident);
+    // Verify locations were adjacent so this test exercises the guard.
+    EXPECT_TRUE(tokenizer.LastLastTokenLocation().IsAdjacentlyFollowedBy(
+        tokenizer.LastTokenLocation()));
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::EOI);
+    GOOGLESQL_EXPECT_OK(tokenizer.GetOverrideError());
+  };
+
+  // Decimal prefix with a short expansion.
+  check_path_does_not_fuse("SELECT t.1$$IDENTIFIER(abc)", "1", "abc");
+  // Hex integer prefix.
+  check_path_does_not_fuse("SELECT t.0x1$$IDENTIFIER(abc)", "0x1", "abc");
+  // Expansion longer than the remaining input buffer.
+  check_path_does_not_fuse("SELECT t.1$$IDENTIFIER($big())", "1",
+                           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+}
+
+// Verifies that a `$0` macro-name expansion does not fuse with a preceding
+// integer in a path expression.
+TEST_F(LookaheadTransformerTest,
+       MacroNameArg0CannotFuseWithPrecedingIntegerInPath) {
+  macros::MacroCatalog macro_catalog;
+  const std::string macro_def = "DEFINE MACRO abc $0;";
+  GOOGLESQL_ASSERT_OK(RegisterMacros(macro_def, options_, macro_catalog));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(MacroTransformerState state,
+                       CreateMacroTransformer("main.sql", "SELECT t.1$abc()",
+                                              options_, macro_catalog));
+  LookaheadTransformer& tokenizer = *state.transformer;
+
+  absl::string_view text;
+  Location location;
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::KW_SELECT);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+  EXPECT_EQ(text, "t");
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::DOT);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+  EXPECT_EQ(text, "1");
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+  EXPECT_EQ(text, "abc");
+  EXPECT_TRUE(tokenizer.LastLastTokenLocation().IsAdjacentlyFollowedBy(
+      tokenizer.LastTokenLocation()));
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::EOI);
+  GOOGLESQL_EXPECT_OK(tokenizer.GetOverrideError());
+}
+
+// Verifies that a leniently spliced macro token does not fuse with a preceding
+// integer token from the macro body.
+TEST_F(LookaheadTransformerTest, SplicedMacroTokenCannotFuseWithMacroBody) {
+  macros::MacroCatalog macro_catalog;
+  // Intentionally omit a trailing semicolon so an over-read past `a` would
+  // cross the end of this buffer.
+  const std::string macro_def = "DEFINE MACRO m t.1a";
+  GOOGLESQL_ASSERT_OK(RegisterMacros(macro_def, options_, macro_catalog));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      MacroTransformerState state,
+      CreateMacroTransformer("main.sql", "SELECT $m()bbbbbbbbbb", options_,
+                             macro_catalog, /*is_strict=*/false));
+  LookaheadTransformer& tokenizer = *state.transformer;
+
+  absl::string_view text;
+  Location location;
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::KW_SELECT);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+  EXPECT_EQ(text, "t");
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::DOT);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+  EXPECT_EQ(text, "1");
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+  EXPECT_EQ(text, "abbbbbbbbbb");
+  EXPECT_TRUE(tokenizer.LastLastTokenLocation().IsAdjacentlyFollowedBy(
+      tokenizer.LastTokenLocation()));
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::EOI);
+  GOOGLESQL_EXPECT_OK(tokenizer.GetOverrideError());
+}
+
+// Verifies that `$$IDENTIFIER` after a literal is not treated as an attached
+// alias despite adjacent locations.
+TEST_F(LookaheadTransformerTest, BuiltinIdentifierIsNotAnAttachedAlias) {
+  macros::MacroCatalog macro_catalog;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      MacroTransformerState state,
+      CreateMacroTransformer("main.sql", "SELECT 1$$IDENTIFIER(a)", options_,
+                             macro_catalog));
+  LookaheadTransformer& tokenizer = *state.transformer;
+
+  absl::string_view text;
+  Location location;
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::KW_SELECT);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::INTEGER_LITERAL);
+  EXPECT_EQ(text, "1");
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+  EXPECT_EQ(text, "a");
+  EXPECT_TRUE(tokenizer.LastLastTokenLocation().IsAdjacentlyFollowedBy(
+      tokenizer.LastTokenLocation()));
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::EOI);
+  GOOGLESQL_EXPECT_OK(tokenizer.GetOverrideError());
+}
+
+// Verifies that operator tokens (`>>`, `<>`) from separate buffers with the
+// same filename and adjacent byte offsets do not fuse.
+TEST_F(LookaheadTransformerTest,
+       CrossBufferAdjacentOffsetsCannotFuseOperators) {
+  // Separate heap buffers with empty filenames whose token byte offsets align:
+  // `>` / `<` at [15, 16) and second `>` at [16, 17).
+  const std::vector<std::string> macro_defs = {
+      "DEFINE MACRO a >;",
+      "DEFINE MACRO b  >;",
+      "DEFINE MACRO c <;",
+  };
+  macros::MacroCatalog macro_catalog;
+  for (const std::string& def : macro_defs) {
+    GOOGLESQL_ASSERT_OK(RegisterMacros(def, options_, macro_catalog, /*filename=*/""));
+  }
+
+  const auto check_unfused = [&](absl::string_view input, Token expected_first,
+                                 Token expected_second) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(MacroTransformerState state,
+                         CreateMacroTransformer(/*filename=*/"", input,
+                                                options_, macro_catalog));
+    LookaheadTransformer& tokenizer = *state.transformer;
+
+    absl::string_view text;
+    Location location;
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::KW_SELECT);
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), expected_first);
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), expected_second);
+    EXPECT_TRUE(tokenizer.LastLastTokenLocation().IsAdjacentlyFollowedBy(
+        tokenizer.LastTokenLocation()));
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::EOI);
+    GOOGLESQL_EXPECT_OK(tokenizer.GetOverrideError());
+  };
+
+  check_unfused("SELECT $a() $b()", Token::GT, Token::GT);
+  check_unfused("SELECT $c() $b()", Token::LT, Token::GT);
+}
+
+// Verifies that floating-point literal components from separate buffers with
+// the same filename and adjacent byte offsets do not fuse.
+TEST_F(LookaheadTransformerTest, CrossBufferAdjacentOffsetsCannotFuseFloats) {
+  const std::vector<std::string> macro_defs = {
+      "DEFINE MACRO a 1;",     // '1'  at [15, 16)
+      "DEFINE MACRO b  .5;",   // '.'  at [16, 17)
+      "DEFINE MACRO c 1. ;",   // '1.' at [15, 17)
+      "DEFINE MACRO d   5;",   // '5'  at [17, 18)
+      "DEFINE MACRO e  e5;",   // 'e5' at [16, 18)
+      "DEFINE MACRO f 1e  ;",  // 'e'  at [16, 17)
+      "DEFINE MACRO g   +5;",  // '+'  at [17, 18)
+      "DEFINE MACRO h .;",     // '.'  at [15, 16)
+      "DEFINE MACRO i  5;",    // '5'  at [16, 17)
+  };
+  macros::MacroCatalog macro_catalog;
+  for (const std::string& def : macro_defs) {
+    GOOGLESQL_ASSERT_OK(RegisterMacros(def, options_, macro_catalog, /*filename=*/""));
+  }
+
+  const auto check_two_tokens =
+      [&](absl::string_view input, Token expected_first,
+          absl::string_view expected_first_text, Token expected_second,
+          absl::string_view expected_second_text) {
+        GOOGLESQL_ASSERT_OK_AND_ASSIGN(MacroTransformerState state,
+                             CreateMacroTransformer(/*filename=*/"", input,
+                                                    options_, macro_catalog));
+        LookaheadTransformer& tokenizer = *state.transformer;
+
+        absl::string_view text;
+        Location location;
+        EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::KW_SELECT);
+        EXPECT_EQ(tokenizer.GetNextToken(&text, &location), expected_first);
+        EXPECT_EQ(text, expected_first_text);
+        EXPECT_EQ(tokenizer.GetNextToken(&text, &location), expected_second);
+        EXPECT_EQ(text, expected_second_text);
+        EXPECT_TRUE(tokenizer.LastLastTokenLocation().IsAdjacentlyFollowedBy(
+            tokenizer.LastTokenLocation()));
+        EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::EOI);
+        GOOGLESQL_EXPECT_OK(tokenizer.GetOverrideError());
+      };
+
+  // 1 + .5 -> INTEGER_LITERAL("1") then FLOATING_POINT_LITERAL(".5")
+  check_two_tokens("SELECT $a()$b()", Token::INTEGER_LITERAL, "1",
+                   Token::FLOATING_POINT_LITERAL, ".5");
+  // 1. + 5 -> FLOATING_POINT_LITERAL("1.") then INTEGER_LITERAL("5")
+  check_two_tokens("SELECT $c()$d()", Token::FLOATING_POINT_LITERAL, "1.",
+                   Token::INTEGER_LITERAL, "5");
+  // 1 + e5 -> INTEGER_LITERAL("1") then IDENTIFIER("e5")
+  check_two_tokens("SELECT $a()$e()", Token::INTEGER_LITERAL, "1",
+                   Token::IDENTIFIER, "e5");
+  // . + 5 -> DOT(".") then INTEGER_LITERAL("5")
+  check_two_tokens("SELECT $h()$i()", Token::DOT, ".", Token::INTEGER_LITERAL,
+                   "5");
+
+  // 1e + +5 -> `1` and `e` do not fuse across buffer boundary with `+5`.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        MacroTransformerState state,
+        CreateMacroTransformer(/*filename=*/"", "SELECT $f()$g()", options_,
+                               macro_catalog));
+    LookaheadTransformer& tokenizer = *state.transformer;
+
+    absl::string_view text;
+    Location location;
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::KW_SELECT);
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::INTEGER_LITERAL);
+    EXPECT_EQ(text, "1");
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::ATTACHED_ALIAS);
+    EXPECT_EQ(text, "e");
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::PLUS);
+    EXPECT_TRUE(tokenizer.LastLastTokenLocation().IsAdjacentlyFollowedBy(
+        tokenizer.LastTokenLocation()));
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::INTEGER_LITERAL);
+    EXPECT_EQ(text, "5");
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::EOI);
+    GOOGLESQL_EXPECT_OK(tokenizer.GetOverrideError());
+  }
+}
+
+// Verifies that digit-prefixed path fields and literal-followed-by-identifier
+// pairs from separate buffers with adjacent byte offsets do not fuse or trigger
+// `ATTACHED_ALIAS`.
+TEST_F(LookaheadTransformerTest,
+       CrossBufferAdjacentOffsetsCannotFusePathFieldOrAttachAlias) {
+  const std::vector<std::string> macro_defs = {
+      "DEFINE MACRO m1 t.1 ;",    // '1'   at [18, 19)
+      "DEFINE MACRO m2 123;",     // '123' at [16, 19)
+      "DEFINE MACRO m3    abc;",  // 'abc' at [19, 22)
+  };
+  macros::MacroCatalog macro_catalog;
+  for (const std::string& def : macro_defs) {
+    GOOGLESQL_ASSERT_OK(RegisterMacros(def, options_, macro_catalog, /*filename=*/""));
+  }
+
+  // Path field `t.1` + `abc` across separate buffers must not fuse.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        MacroTransformerState state,
+        CreateMacroTransformer(/*filename=*/"", "SELECT $m1()$m3()", options_,
+                               macro_catalog));
+    LookaheadTransformer& tokenizer = *state.transformer;
+
+    absl::string_view text;
+    Location location;
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::KW_SELECT);
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+    EXPECT_EQ(text, "t");
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::DOT);
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+    EXPECT_EQ(text, "1");
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+    EXPECT_EQ(text, "abc");
+    EXPECT_TRUE(tokenizer.LastLastTokenLocation().IsAdjacentlyFollowedBy(
+        tokenizer.LastTokenLocation()));
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::EOI);
+    GOOGLESQL_EXPECT_OK(tokenizer.GetOverrideError());
+  }
+
+  // `123` + `abc` across separate buffers with space must not become
+  // ATTACHED_ALIAS.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        MacroTransformerState state,
+        CreateMacroTransformer(/*filename=*/"", "SELECT $m2() $m3()", options_,
+                               macro_catalog));
+    LookaheadTransformer& tokenizer = *state.transformer;
+
+    absl::string_view text;
+    Location location;
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::KW_SELECT);
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::INTEGER_LITERAL);
+    EXPECT_EQ(text, "123");
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+    EXPECT_EQ(text, "abc");
+    EXPECT_TRUE(tokenizer.LastLastTokenLocation().IsAdjacentlyFollowedBy(
+        tokenizer.LastTokenLocation()));
+    EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::EOI);
+    GOOGLESQL_EXPECT_OK(tokenizer.GetOverrideError());
+  }
+}
+
+// Verifies that adjacent tokens within the same macro argument or macro body
+// buffer still fuse into floats, operators, and digit-prefixed path fields.
+TEST_F(LookaheadTransformerTest, MacroArgumentAndBodyTokensCanStillFuse) {
+  macros::MacroCatalog macro_catalog;
+  const std::string macro_defs = "DEFINE MACRO id $1; DEFINE MACRO num 1.5e+3;";
+  GOOGLESQL_ASSERT_OK(RegisterMacros(macro_defs, options_, macro_catalog));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      MacroTransformerState state,
+      CreateMacroTransformer("main.sql",
+                             "SELECT $id(1.5e+3), $id(1>>2), $id(1<>2), "
+                             "$id(.5), $id(t.1abc), $num()",
+                             options_, macro_catalog));
+  LookaheadTransformer& tokenizer = *state.transformer;
+
+  absl::string_view text;
+  Location location;
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::KW_SELECT);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location),
+            Token::FLOATING_POINT_LITERAL);
+  EXPECT_EQ(text, "1.5e+3");
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::COMMA);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::INTEGER_LITERAL);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::KW_SHIFT_RIGHT);
+  EXPECT_EQ(text, ">>");
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::INTEGER_LITERAL);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::COMMA);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::INTEGER_LITERAL);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location),
+            Token::KW_NOT_EQUALS_SQL_STYLE);
+  EXPECT_EQ(text, "<>");
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::INTEGER_LITERAL);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::COMMA);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location),
+            Token::FLOATING_POINT_LITERAL);
+  EXPECT_EQ(text, ".5");
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::COMMA);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+  EXPECT_EQ(text, "t");
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::DOT);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+  EXPECT_EQ(text, "1abc");
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::COMMA);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location),
+            Token::FLOATING_POINT_LITERAL);
+  EXPECT_EQ(text, "1.5e+3");
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::EOI);
+  GOOGLESQL_EXPECT_OK(tokenizer.GetOverrideError());
+}
+
+// Verifies that `FuseLookahead1IntoCurrent` returns an internal error if called
+// directly on non-contiguous non-empty tokens.
+TEST_F(LookaheadTransformerTest,
+       FuseLookahead1IntoCurrentFailsClosedOnNonContiguousTexts) {
+  macros::MacroCatalog macro_catalog;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      MacroTransformerState state,
+      CreateMacroTransformer("main.sql", "SELECT t.1$$IDENTIFIER(abc)",
+                             options_, macro_catalog));
+  LookaheadTransformer& tokenizer = *state.transformer;
+
+  absl::string_view text;
+  Location location;
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::KW_SELECT);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::DOT);
+  // Advance to `1`; `lookahead_1_` is arena-allocated `abc` with an adjacent
+  // location.
+  EXPECT_EQ(tokenizer.GetNextToken(&text, &location), Token::IDENTIFIER);
+  EXPECT_EQ(text, "1");
+  EXPECT_THAT(
+      TokenTestThief::FuseLookahead1IntoCurrent(tokenizer, Token::IDENTIFIER),
+      StatusIs(absl::StatusCode::kInternal));
+}
+
+// End-to-end parser check that non-contiguous macro tokens neither over-read
+// nor fuse across buffers.
+TEST_F(LookaheadTransformerTest,
+       ParseStatementDoesNotOverReadOrFuseCrossBufferTokens) {
+  const std::vector<std::string> macro_defs = {
+      "DEFINE MACRO big aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;",
+      "DEFINE MACRO a >;",
+      "DEFINE MACRO b  >;",
+  };
+  macros::MacroCatalog macro_catalog;
+  for (const std::string& def : macro_defs) {
+    GOOGLESQL_ASSERT_OK(RegisterMacros(def, options_, macro_catalog, /*filename=*/""));
+  }
+
+  const ParserOptions parser_options(options_, MacroExpansionMode::kStrict,
+                                     &macro_catalog);
+
+  // Synthesized identifier longer than the remaining input buffer.
+  std::unique_ptr<ParserOutput> output;
+  GOOGLESQL_ASSERT_OK(ParseStatement("SELECT t.1$$IDENTIFIER($big())", parser_options,
+                           &output));
+  EXPECT_THAT(output->statement()->DebugString(),
+              HasSubstr("Identifier(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)"));
+
+  // Cross-buffer `>` + `>` must not fuse into `>>`.
+  EXPECT_THAT(ParseStatement("SELECT 8 $a()$b() 1", parser_options, &output),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+}
+
+// Verifies that adjacent tokens with empty text (null or literal `""`) still
+// fuse safely by returning the peer's text.
+TEST_F(LookaheadTransformerTest, EmptyTokenTextsFuseWithoutOverReading) {
+  class VectorTokenStream final : public TokenStream {
+   public:
+    explicit VectorTokenStream(std::vector<TokenWithLocation> tokens)
+        : tokens_(std::move(tokens)) {}
+
+    absl::StatusOr<TokenWithLocation> GetNextToken() override {
+      if (index_ >= tokens_.size()) {
+        return TokenWithLocation{.kind = Token::EOI};
+      }
+      return tokens_[index_++];
+    }
+
+    int num_consumed_tokens() const override { return index_; }
+
+   private:
+    std::vector<TokenWithLocation> tokens_;
+    int index_ = 0;
+  };
+
+  const auto make_loc = [](int start, int end) {
+    return Location(ParseLocationPoint::FromByteOffset("test.sql", start),
+                    ParseLocationPoint::FromByteOffset("test.sql", end));
+  };
+
+  const auto check_fuse = [&](absl::string_view text1, absl::string_view text2,
+                              absl::string_view expected_text) {
+    VectorTokenStream stream({
+        TokenWithLocation{
+            .kind = Token::GT, .location = make_loc(0, 1), .text = text1},
+        TokenWithLocation{
+            .kind = Token::GT, .location = make_loc(1, 2), .text = text2},
+        TokenWithLocation{.kind = Token::EOI, .location = make_loc(2, 2)},
+    });
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto tokenizer,
+                         LookaheadTransformer::Create(ParserMode::kStatement,
+                                                      options_, &stream));
+
+    absl::string_view text;
+    Location location;
+    EXPECT_EQ(tokenizer->GetNextToken(&text, &location), Token::KW_SHIFT_RIGHT);
+    EXPECT_EQ(text, expected_text);
+    EXPECT_EQ(location, make_loc(0, 2));
+    EXPECT_EQ(tokenizer->GetNextToken(&text, &location), Token::EOI);
+    GOOGLESQL_EXPECT_OK(tokenizer->GetOverrideError());
+  };
+
+  // Default-constructed (nullptr data) and literal "" empty views with
+  // non-empty or empty peers.
+  check_fuse(absl::string_view(), ">", ">");
+  check_fuse("", ">", ">");
+  check_fuse(">", absl::string_view(), ">");
+  check_fuse(">", "", ">");
+  check_fuse(absl::string_view(), absl::string_view(), "");
 }
 
 }  // namespace googlesql::parser

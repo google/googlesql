@@ -8,7 +8,7 @@ This page provides an overview of all GoogleSQL
 data types, including information about their value
 domains. For
 information on data type literals and constructors, see
-[Lexical Structure and Syntax][lexical-literals].
+[Lexical structure and syntax][lexical-literals].
 
 ## Data type list
 
@@ -25,7 +25,7 @@ information on data type literals and constructors, see
   <td><a href="#array_type">Array type</a>
 </td>
   <td>
-    An ordered list of zero or more elements of non-array values.<br/>
+    An ordered list of zero or more elements of any non-array type.<br/>
     SQL type name: <code>ARRAY</code>
   </td>
 </tr>
@@ -265,7 +265,8 @@ information on data type literals and constructors, see
   <td><a href="#uuid_type">UUID type</a>
 </td>
   <td>
-     A universally unique identifier (UUID) represented as a 128-bit number.
+    A universally unique identifier (UUID) represented as a 128-bit number.<br/>
+    SQL type name: <code>UUID</code>
   </td>
 </tr>
 
@@ -274,13 +275,12 @@ information on data type literals and constructors, see
 
 ## Data type properties
 
-When storing and querying data, it's helpful to keep the following data type
-properties in mind:
+When you store and query data, the following properties apply to data types.
 
 ### Nullable data types
 
-For nullable data types, `NULL` is a valid value. Currently, all existing
-data types are nullable. Conditions apply for
+All data types are nullable, which means that `NULL` is a valid
+value. Conditions apply for
 [arrays][array-nulls].
 
 ### Orderable data types
@@ -373,7 +373,8 @@ Groupable data types can generally appear in an expression following `GROUP BY`,
 + `GEOGRAPHY`
 + `MAP`
 
-#### Grouping with floating point types
+#### Grouping with floating point types 
+<a id="grouping_with_floating_point_types"></a>
 
 Groupable floating point types can appear in an expression following `GROUP BY`
 and `DISTINCT`. `PARTITION BY` expressions can't
@@ -431,6 +432,8 @@ Notes:
 + Equality comparisons for structs are supported field by field, in
   field order. Field names are ignored. Less than and greater than comparisons
   aren't supported.
++ Equality comparisons for graph elements are supported. Less than and
+  greater than comparisons aren't supported.
 + To compare geography values, use [ST_Equals][st-equals].
 + When comparing ranges, the lower bounds are compared. If the lower bounds are
   equal, the upper bounds are compared, instead.
@@ -440,7 +443,7 @@ Notes:
   + If two bounds that are being compared are `NULL`, the comparison is `TRUE`.
   + An `UNBOUNDED` bound is treated as a `NULL` bound.
 + All types that support comparisons can be used in a `JOIN` condition.
- See [JOIN Types][join-types] for an explanation of join conditions.
+  For more information about join conditions, see [Join operation][join-types].
 
 ### Collatable data types
 
@@ -464,12 +467,11 @@ compare strings. These data types support collation:
 <tbody>
 <tr>
 <td><code>ARRAY</code></td>
-<td>Ordered list of zero or more elements of any non-array type.</td>
+<td>An ordered list of zero or more elements of any non-array type.</td>
 </tr>
 </tbody>
 </table>
 
-An array is an ordered list of zero or more elements of non-array values.
 Elements in an array must share the same type.
 
 Arrays of arrays aren't allowed. Queries that would produce an array of
@@ -538,7 +540,8 @@ arrays:
    +---------+----------------------+--------------*/
   ```
 
-### Declaring an array type
+### Declare an array type 
+<a id="declaring_an_array_type"></a>
 
 ```
 ARRAY<T>
@@ -553,7 +556,7 @@ an array can't directly contain another array.
 <table>
 <thead>
 <tr>
-<th>Type Declaration</th>
+<th>Type declaration</th>
 <th>Meaning</th>
 </tr>
 </thead>
@@ -581,9 +584,7 @@ ARRAY&lt;ARRAY&lt;INT64&gt;&gt;
 </code><br/>
 (not supported)
 </td>
-<td>This is an <strong>invalid</strong> type declaration which is included here
-just in case you came looking for how to create a multi-level array. Arrays
-can't contain arrays directly. Instead see the next example.</td>
+<td>Invalid. Arrays can't contain arrays. See the next row.</td>
 </tr>
 <tr>
 <td style="white-space:nowrap">
@@ -597,12 +598,13 @@ the two arrays because arrays can't hold other arrays directly.</td>
 </tbody>
 </table>
 
-### Constructing an array 
+### Construct an array 
 <a id="constructing_an_array"></a>
 
 You can construct an array using array literals or array functions.
 
-#### Using array literals
+#### Use array literals 
+<a id="using_array_literals"></a>
 
 You can build an array literal in GoogleSQL using brackets (`[` and
 `]`). Each element in an array is separated by a comma.
@@ -656,11 +658,13 @@ also write an untyped empty array using `[]`, in which case GoogleSQL
 attempts to infer the array type from the surrounding context. If
 GoogleSQL can't infer a type, the default type `ARRAY<INT64>` is used.
 
-#### Using generated values
+#### Use generated values 
+<a id="using_generated_values"></a>
 
 You can also construct an `ARRAY` with generated values.
 
-##### Generating arrays of integers
+##### Generate arrays of integers 
+<a id="generating_arrays_of_integers"></a>
 
 [`GENERATE_ARRAY`][generate-array-function]
 generates an array of values from a starting and ending value and a step value.
@@ -690,7 +694,8 @@ SELECT GENERATE_ARRAY(21, 14, -1) AS countdown;
  +----------------------------------*/
 ```
 
-##### Generating arrays of dates
+##### Generate arrays of dates 
+<a id="generating_arrays_of_dates"></a>
 
 [`GENERATE_DATE_ARRAY`][generate-date-array]
 generates an array of `DATE`s from a starting and ending `DATE` and a step
@@ -768,10 +773,9 @@ Boolean values are sorted in this order, from least to greatest:
 </tbody>
 </table>
 
-String and bytes are separate types that can't be used interchangeably.
-Most functions on strings are also defined on bytes. The bytes version
-operates on raw bytes rather than Unicode characters. Casts between string and
-bytes enforce that the bytes are encoded using UTF-8.
+You can't use `STRING` and `BYTES` data types interchangeably. For more
+information about shared functions and casting between `STRING` and `BYTES`, see
+[String type][string-type].
 
 You can convert a base64-encoded `STRING` expression into the `BYTES` format
 using the
@@ -784,6 +788,8 @@ To learn more about the literal representation of a bytes type,
 see [Bytes literals][bytes-literals].
 
 [bytes-literals]: https://github.com/google/googlesql/blob/master/docs/lexical.md#string_and_bytes_literals
+
+[string-type]: #string_type
 
 [from-base]: https://github.com/google/googlesql/blob/master/docs/string_functions.md#from_base64
 
@@ -807,15 +813,15 @@ see [Bytes literals][bytes-literals].
 </tbody>
 </table>
 
-The date type represents a Gregorian calendar date, independent of time zone. A
-date value doesn't represent a specific 24-hour time period. Rather, a given
-date value represents a different 24-hour period when interpreted in different
-time zones, and may represent a shorter or longer day during daylight saving
-time (DST) transitions.
+A date value represents a Gregorian calendar date, independent of time zone. A
+date value doesn't correspond to a specific 24-hour period. When you interpret a
+date value in different time zones, the value covers a different time span in
+each. During daylight saving time (DST) transitions, a day might also be shorter
+or longer than 24 hours.
 To represent an absolute point in time,
 use a [timestamp][timestamp-type].
 
-##### Canonical format 
+### Canonical format 
 <a id="canonical_format_for_date_literals"></a>
 
 ```
@@ -1240,8 +1246,6 @@ LIMIT 1
  +-------------------------------------*/
 ```
 
-[graph-query]: https://github.com/google/googlesql/blob/master/docs/graph-intro.md
-
 [fin-graph]: https://github.com/google/googlesql/blob/master/docs/graph-schema-statements.md#fin_graph
 
 [type-of]: https://github.com/google/googlesql/blob/master/docs/utility-functions.md#typeof
@@ -1514,8 +1518,7 @@ Expect these canonicalization behaviors when creating a value of JSON type:
 +  The order of elements in an array is preserved exactly.
 +  The order of the members of an object isn't guaranteed or preserved.
 +  If an object has duplicate keys, the first key that's found is preserved.
-+  The format of the original string representation of a JSON number may not be
-   preserved.
++  The original formatting of a JSON number might not be preserved.
 
 To learn more about the literal representation of a JSON type,
 see [JSON literals][json-literals].
@@ -1550,7 +1553,8 @@ You can also compare `JSON` values with non-`JSON` values. When you do this,
 GoogleSQL implicitly coerces the non-`JSON` value to `JSON` (as if
 using `CAST` to `JSON`) before performing the comparison.
 
-#### Implicit coercion for equality comparison {: #json_type_implicit_coercion}
+#### Implicit coercion for equality comparison 
+<a id="json_type_implicit_coercion"></a>
 
 GoogleSQL supports implicit coercion to `JSON` for the following equality
 operators:
@@ -1568,22 +1572,11 @@ expressions to `JSON` if they are supported types.
 
 Supported non-JSON types for equality coercion include:
 
-*   Scalars:
-    <a href="https://github.com/google/googlesql/blob/master/docs/data-types.md#boolean_type">Boolean type</a>
-,
-    <a href="https://github.com/google/googlesql/blob/master/docs/data-types.md#numeric_types">Numeric types</a>
-,
-    `DATE`,
-    `DATETIME`,
-    `TIME`,
-    `TIMESTAMP`,
-    `UUID`,
-    `STRING`,
-    `ENUM`,
-    and `BYTES`.
+*   Scalars: [`BOOL`][boolean-type], [numeric types][numeric-types], `DATE`, `DATETIME`, `TIME`, `TIMESTAMP`, `UUID`, `STRING`, `ENUM`, and `BYTES`.
 *   Non-scalars: `ARRAY` and `RANGE` (if their element types are supported).
 
-#### Implicit coercion for ordering {: #json_type_implicit_coercion_ordering}
+#### Implicit coercion for ordering 
+<a id="json_type_implicit_coercion_ordering"></a>
 
 GoogleSQL supports implicit coercion to `JSON` for the following ordering
 operators:
@@ -1599,21 +1592,16 @@ for example, `json_col BETWEEN 1 AND 10`.
 
 Supported non-JSON types for ordering coercion include:
 
-*   Scalars:
-    <a href="https://github.com/google/googlesql/blob/master/docs/data-types.md#boolean_type">Boolean type</a>
-,
-    <a href="https://github.com/google/googlesql/blob/master/docs/data-types.md#numeric_types">Numeric types</a>
-,
-    `DATE`,
-    `DATETIME`,
-    `TIME`,
-    `TIMESTAMP`,
-    `UUID`,
-    and `STRING`.
+*   Scalars: [`BOOL`][boolean-type], [numeric types][numeric-types], `DATE`, `DATETIME`, `TIME`, `TIMESTAMP`, `UUID`, and `STRING`.
 *   Non-scalars: `ARRAY` (if its element type is supported).
 
-`BYTES`, `RANGE`, and `ENUM` types aren't supported for ordering coercion because
-they don't preserve order when cast to JSON.
+`BYTES`, `RANGE`, and `ENUM` types
+aren't supported for ordering coercion because they don't
+preserve order when cast to JSON.
+
+[boolean-type]: #boolean_type
+
+[numeric-types]: #numeric_types
 
 [json-literals]: https://github.com/google/googlesql/blob/master/docs/lexical.md#json_literals
 
@@ -1894,7 +1882,7 @@ calculations.
 <thead>
 <tr>
   <th>Name</th>
-  <th>Precision, Scale, and Range</th>
+  <th>Precision, scale, and range</th>
 </tr>
 </thead>
 <tbody>
@@ -1975,8 +1963,8 @@ see [Floating point literals][floating-point-literals].
 
 #### Floating point semantics
 
-When working with floating point numbers, there are special non-numeric values
-that need to be considered: `NaN` and `+/-inf`
+When you work with floating point numbers, you need to consider special
+non-numeric values: `NaN` and `+/-inf`.
 
 Arithmetic operators provide standard IEEE-754 behavior for all finite input
 values that produce finite output and for all operations for which at least one
@@ -1984,18 +1972,18 @@ input is non-finite.
 
 Function calls and operators return an overflow error if the input is finite
 but the output would be non-finite. If the input contains non-finite values, the
-output can be non-finite. In general functions don't introduce `NaN`s or
-`+/-inf`. However, specific functions like `IEEE_DIVIDE` can return non-finite
-values on finite input. All such cases are noted explicitly in
+output can be non-finite. In general, functions don't introduce `NaN` or
+`+/-inf` values. However, specific functions such as `IEEE_DIVIDE` can return
+non-finite values on finite input. All such cases are noted explicitly in
 [Mathematical functions][mathematical-functions].
 
 Floating point values are approximations.
 
 + The binary format used to represent floating point values can only represent
   a subset of the numbers between the most positive number and most
-  negative number in the value range. This enables efficient handling of a
-  much larger range than would be possible otherwise.
-  Numbers that aren't exactly representable are approximated by utilizing a
+  negative number in the value range. This representation enables efficient
+  handling of a much larger range than would be possible otherwise.
+  Numbers that aren't exactly representable are approximated by using a
   close value instead. For example, `0.1` can't be represented as an integer
   scaled by a power of `2`. When this value is displayed as a string, it's
   rounded to a limited number of digits, and the value approximating `0.1`
@@ -2007,12 +1995,11 @@ Floating point values are approximations.
   because the floating point value doesn't have enough precision to
   represent `(1e30 + 1)`, and the result is rounded to `1e30`.
   This example also shows that the result of the `SUM` aggregate function of
-  floating points values depends on the order in which the values are
-  accumulated. In general, this order isn't deterministic and therefore the
-  result isn't deterministic. Thus, the resulting `SUM` of
-  floating point values might not be deterministic and two executions of the
-  same query on the same tables might produce different results.
-+ If the above points are concerning, use a
+  floating point values depends on the order in which the values are
+  accumulated. Because this order isn't deterministic, the `SUM` result might
+  not be deterministic. Two executions of the same query on the same tables
+  might produce different results.
++ If this imprecision matters for your use case, use a
   [decimal type][decimal-types] instead.
 
 ##### Mathematical function examples
@@ -2020,15 +2007,15 @@ Floating point values are approximations.
 <table>
 <thead>
 <tr>
-<th>Left Term</th>
+<th>Left term</th>
 <th>Operator</th>
-<th>Right Term</th>
+<th>Right term</th>
 <th>Returns</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Any value</td>
+<td>Any non-<code>NULL</code> value</td>
 <td><code>+</code></td>
 <td><code>NaN</code></td>
 <td><code>NaN</code></td>
@@ -2058,7 +2045,7 @@ Floating point values are approximations.
 <td>Overflow error</td>
 </tr>
 <tr>
-<td>Minimum <code>DOUBLE</code> value</td>
+<td>Smallest positive subnormal <code>DOUBLE</code> value</td>
 <td><code>/</code></td>
 <td>2.0</td>
 <td>0.0</td>
@@ -2080,9 +2067,9 @@ input.
 <table>
 <thead>
 <tr>
-<th>Left Term</th>
+<th>Left term</th>
 <th>Operator</th>
-<th>Right Term</th>
+<th>Right term</th>
 <th>Returns</th>
 </tr>
 </thead>
@@ -2090,17 +2077,17 @@ input.
 <tr>
 <td><code>NaN</code></td>
 <td><code>=</code></td>
-<td>Any value</td>
+<td>Any non-<code>NULL</code> value</td>
 <td><code>FALSE</code></td>
 </tr>
 <tr>
 <td><code>NaN</code></td>
 <td><code>&lt;</code></td>
-<td>Any value</td>
+<td>Any non-<code>NULL</code> value</td>
 <td><code>FALSE</code></td>
 </tr>
 <tr>
-<td>Any value</td>
+<td>Any non-<code>NULL</code> value</td>
 <td><code>&lt;</code></td>
 <td><code>NaN</code></td>
 <td><code>FALSE</code></td>
@@ -2120,15 +2107,17 @@ input.
 </tbody>
 </table>
 
-For more information on how these values are ordered and grouped so they
-can be compared,
-see [Ordering floating point values][orderable-floating-points].
+For more information about how these values are ordered and grouped, see
+[Ordering floating points][orderable-floating-points] and
+[Grouping with floating point types][groupable-floating-points].
 
 [floating-point-accuracy]: https://en.wikipedia.org/wiki/Floating-point_arithmetic#Accuracy_problems
 
 [decimal-types]: #decimal_types
 
 [orderable-floating-points]: #orderable_floating_points
+
+[groupable-floating-points]: #grouping_with_floating_point_types
 
 [integer-literals]: https://github.com/google/googlesql/blob/master/docs/lexical.md#integer_literals
 
@@ -2166,18 +2155,17 @@ more information, see the [Protocol Buffers Developer Guide][protocol-buffers-de
 Protocol buffer message types behave similarly to [struct types](#struct_type),
 and support similar operations like reading field values by name. Protocol
 buffer types are always named types, and can be referred to by their
-fully-qualified protocol buffer name (i.e. `package.ProtoName`). Protocol
+fully qualified protocol buffer name (that is, `package.ProtoName`). Protocol
 buffers support some additional behavior beyond structs, like default field
-values, defining a column type, and checking for the presence of
-optional fields.
+values, use as a column type, and presence checks for optional fields.
 
 Protocol buffer [enum types](#enum_type) are also available and can be
-referenced using the fully-qualified enum type name.
+referenced using the fully qualified enum type name.
 
 To learn more about using protocol buffers in GoogleSQL, see
 [Work with protocol buffers][protocol-buffers].
 
-### Constructing a protocol buffer 
+### Construct a protocol buffer 
 <a id="constructing_a_proto"></a>
 
 You can construct a protocol buffer using the [`NEW`][new-operator] operator or
@@ -2249,8 +2237,6 @@ NEW googlesql.examples.astronomy.Planet {
 }
 ```
 
-<!-- mdlint off(WHITESPACE_LINE_LENGTH) -->
-
 > Note: The syntax is very similar to the Protocol Buffer Text Format
 >  syntax.
 > The differences are:
@@ -2263,8 +2249,6 @@ NEW googlesql.examples.astronomy.Planet {
 >     a string or as an integer. For example, instead of
 >     `enum_field: ENUM_VALUE`, use `enum_field: 'ENUM_VALUE'` or
 >     `enum_field: 123`.
-
-<!-- mdlint on -->
 
 When using this syntax, the following rules apply:
 
@@ -2319,12 +2303,12 @@ Non-literal expressions as values:
 ```googlesql
 SELECT
   NEW googlesql.examples.music.Chart {
-    rank: (SELECT COUNT(*) FROM TableName WHERE foo = 'bar')
+    rank: (SELECT COUNT(*) FROM Singers WHERE SingerInfo.nationality = 'Canadian')
     chart_name: CONCAT('best', 'hits')
   }
 ```
 
-The following examples infers the protocol buffer data type from context:
+The following examples infer the protocol buffer data type from context:
 
 +   From `ARRAY` constructor:
 
@@ -2339,7 +2323,7 @@ The following examples infers the protocol buffer data type from context:
     ```googlesql
     SELECT
       STRUCT<STRING, googlesql.examples.music.Chart, INT64>(
-        'foo', { rank: 1 chart_name: '2' }, 7)[1]
+        'New Moon', { rank: 1 chart_name: '2' }, 7)[1]
     ```
 +   From column names through `SET`:
 
@@ -2361,7 +2345,7 @@ The following examples infers the protocol buffer data type from context:
 
     ```googlesql
     UPDATE TableName
-    SET proto_struct_column = ('foo', { rank: 1 chart_name: '2' }, 7)
+    SET proto_struct_column = ('New Moon', { rank: 1 chart_name: '2' }, 7)
     ```
 +   From generated column names in `CREATE`:
 
@@ -2500,10 +2484,10 @@ alternative solutions:
 + One way to compare protocol buffers is to do a pair-wise
   comparison between the fields of the protocol buffers. This can also be used
   to `GROUP BY` or `ORDER BY` protocol buffer fields.
-+ To get a simple approximation comparison, cast protocol buffer to
-  string. This applies lexicographical ordering for numeric fields.
++ To get an approximate comparison, cast the protocol buffer to a string. This
+  approach applies lexicographical ordering for numeric fields.
 
-[protocol-buffers-dev-guide]: https://developers.google.com/protocol-buffers/docs/overview
+[protocol-buffers-dev-guide]: https://protobuf.dev/overview/
 
 [protocol-buffers]: https://github.com/google/googlesql/blob/master/docs/protocol-buffers.md
 
@@ -2688,21 +2672,22 @@ see [String literals][string-literals].
 To learn more about the literal representation of a struct type,
 see [Struct literals][struct-literals].
 
-### Declaring a struct type
+### Struct type declaration 
+<a id="declaring_a_struct_type"></a>
 
 ```
 STRUCT<T>
 ```
 
 Struct types are declared using the angle brackets (`<` and `>`). The type of
-the elements of a struct can be arbitrarily complex.
+each field in a struct can be arbitrarily complex.
 
 **Examples**
 
 <table>
 <thead>
 <tr>
-<th>Type Declaration</th>
+<th>Type declaration</th>
 <th>Meaning</th>
 </tr>
 </thead>
@@ -2737,7 +2722,7 @@ STRUCT&lt;inner_array ARRAY&lt;INT64&gt;&gt;
 </tbody>
 </table>
 
-### Constructing a struct 
+### Struct construction 
 <a id="constructing_a_struct"></a>
 
 You can construct a struct using tuple syntax, typeless struct syntax, or
@@ -2760,7 +2745,7 @@ expression wrapped with parentheses.
 <thead>
 <tr>
 <th>Syntax</th>
-<th>Output Type</th>
+<th>Output type</th>
 <th>Notes</th>
 </tr>
 </thead>
@@ -2776,8 +2761,8 @@ types and the output type of the addition operator.</td>
 </tbody>
 </table>
 
-This syntax can also be used with struct comparison for comparison expressions
-using multi-part keys, e.g., in a `WHERE` clause:
+You can also use tuple syntax to compare multipart keys, for example, in a
+`WHERE` clause:
 
 ```
 WHERE (Key1,Key2) IN ( (12,34), (56,78) )
@@ -2790,8 +2775,8 @@ STRUCT( expr1 [AS field_name] [, ... ])
 ```
 
 Duplicate field names are allowed. Fields without names are considered anonymous
-fields and can't be referenced by name. struct values can be `NULL`, or can
-have `NULL` field values.
+fields and can't be referenced by name. Struct values can be `NULL` or can have
+`NULL` field values.
 
 **Examples**
 
@@ -2799,7 +2784,7 @@ have `NULL` field values.
 <thead>
 <tr>
 <th>Syntax</th>
-<th>Output Type</th>
+<th>Output type</th>
 </tr>
 </thead>
 <tbody>
@@ -2836,7 +2821,7 @@ have `NULL` field values.
 STRUCT<[field_name] field_type, ...>( expr1 [, ... ])
 ```
 
-Typed syntax allows constructing structs with an explicit struct data type. The
+Typed syntax lets you construct structs with an explicit struct data type. The
 output type is exactly the `field_type` provided. The input expression is
 coerced to `field_type` if the two types aren't the same, and an error is
 produced if the types aren't compatible. `AS alias` isn't allowed on the input
@@ -2850,7 +2835,7 @@ field types.
 <thead>
 <tr>
 <th>Syntax</th>
-<th>Output Type</th>
+<th>Output type</th>
 </tr>
 </thead>
 <tbody>
@@ -2874,7 +2859,7 @@ field types.
 </tr>
 <tr>
 <td><code>STRUCT&lt;x int64&gt;(5 AS x)</code></td>
-<td>Error - Typed syntax doesn't allow <code>AS</code></td>
+<td>Error: typed syntax doesn't allow <code>AS</code> aliases.</td>
 </tr>
 </tbody>
 </table>
@@ -2884,13 +2869,12 @@ field types.
 Structs can be directly compared using equality operators:
 
 + Equal (`=`)
-+ Not Equal (`!=` or `<>`)
++ Not equal (`!=` or `<>`)
 + [`NOT`] `IN`
 
-Notice, though, that these direct equality comparisons compare the fields of
-the struct pairwise in ordinal order ignoring any field names. If instead you
-want to compare identically named fields of a struct, you can compare the
-individual fields directly.
+These operators compare the fields of two structs pairwise in ordinal order and
+ignore field names. To compare fields by name, compare the individual fields
+directly.
 
 [struct-literals]: https://github.com/google/googlesql/blob/master/docs/lexical.md#struct_literals
 
@@ -3281,7 +3265,7 @@ represent a UUID:
 You can cast a UUID to a string by using the following syntax:
 
 ```googlesql
-  SELECT CAST(NEW_UUID() AS STRING) AS UUID_STR;
+SELECT CAST(NEW_UUID() AS STRING) AS uuid_str;
 ```
 
 You can also cast a string to a UUID, either explicitly or by using an
@@ -3290,11 +3274,11 @@ implicit coercion of a literal or parameter.
 **Examples**
 
 ```googlesql
-  SELECT UUID_id >= CAST("00000000-0000-0000-0000-000000000000" AS UUID) FROM T1;
+SELECT uuid_col >= CAST("00000000-0000-0000-0000-000000000000" AS UUID) FROM Items;
 ```
 
 ```googlesql
-  SELECT UUID_id >= "00000000-0000-0000-0000-000000000000" FROM T1;
+SELECT uuid_col >= "00000000-0000-0000-0000-000000000000" FROM Items;
 ```
 
 ### Cast a UUID to bytes
@@ -3302,13 +3286,14 @@ implicit coercion of a literal or parameter.
 You can cast a UUID to bytes by using the following syntax:
 
 ```googlesql
-  SELECT CAST(NEW_UUID() AS BYTES) AS UUID_BYTES;
+SELECT CAST(NEW_UUID() AS BYTES) AS uuid_bytes;
 ```
 
 You can also explicitly cast bytes to a UUID. Unlike strings, bytes can't be
 implicitly coerced to a UUID.
 
-##### Comparison operator examples
+### Compare UUIDs 
+<a id="compare_uuids"></a>
 
 The comparison operator compares UUIDs using their internal representation.
 However, the result is presented as if the comparison were performed on the
@@ -3361,10 +3346,10 @@ using lexicographical order.
 **Example**
 
 ```googlesql
-  SELECT NEW_UUID() >= "00000000-0000-0000-0000-000000000000" AS Is_GE;
+SELECT NEW_UUID() >= "00000000-0000-0000-0000-000000000000" AS is_ge;
 
 /*-------+
- | Is_GE |
+ | is_ge |
  +-------+
  | true  |
  +-------*/

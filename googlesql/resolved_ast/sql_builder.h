@@ -776,8 +776,6 @@ class SQLBuilder : public ResolvedASTVisitor {
       const ResolvedAuxLoadDataStmt* node) override;
   absl::Status VisitResolvedUpdateConstructor(
       const ResolvedUpdateConstructor* node) override;
-  absl::Status VisitResolvedMakeColumnListSpec(
-      const ResolvedMakeColumnListSpec* node) override;
 
   absl::Status VisitResolvedLockMode(const ResolvedLockMode* node) override;
 

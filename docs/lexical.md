@@ -1243,6 +1243,34 @@ JSON '
 A JSON literal represents a constant value of the
 [JSON data type][json-data-type].
 
+### UUID literals 
+<a id="uuid_literals"></a>
+
+There's no syntax for UUID literals. GoogleSQL implicitly coerces
+string literals to the `UUID` type when necessary. You can also explicitly cast
+a string literal or a 16-byte bytes literal to `UUID` by using the `CAST`
+function.
+
+Examples:
+
+```googlesql
+-- Explicit cast from a string literal to UUID
+SELECT CAST('f81d4fae-7dec-11d0-a765-00a0c91e6bf6' AS UUID);
+```
+
+```googlesql
+-- Explicit cast from a 16-byte bytes literal to UUID
+SELECT CAST(b'\xf8\x1d\x4f\xae\x7d\xec\x11\xd0\xa7\x65\x00\xa0\xc9\x1e\x6b\xf6' AS UUID);
+```
+
+```googlesql
+-- Implicit coercion of a string literal when compared to a UUID column
+SELECT * FROM Items WHERE uuid_col = 'f81d4fae-7dec-11d0-a765-00a0c91e6bf6';
+```
+
+For more information, see [Coercion][coercion] and
+[UUID type][uuid-data-type].
+
 ## Case sensitivity 
 <a id="case_sensitivity"></a>
 
@@ -1790,6 +1818,8 @@ WHERE book = "Ulysses";
 [enum-data-type]: https://github.com/google/googlesql/blob/master/docs/data-types.md#enum_type
 
 [json-data-type]: https://github.com/google/googlesql/blob/master/docs/data-types.md#json_type
+
+[uuid-data-type]: https://github.com/google/googlesql/blob/master/docs/data-types.md#uuid_type
 
 <!-- mdlint on -->
 

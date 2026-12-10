@@ -755,6 +755,12 @@ class Resolver {
   // ResolvedGeneralizedQueryStmt (not in ResolvedQueryStmt).
   bool needs_generalized_query_stmt_ = false;
 
+  // The top-level `ASTGqlQuery` of a standalone graph statement where Graph DML
+  // is permitted, or nullptr when resolving any other statement (e.g., DDL,
+  // `EXPORT DATA`, or a SQL TVF body). Scoped via `VarSetter` in
+  // `ResolveStatement` and matched by pointer identity in `ResolveGqlQuery`.
+  const ASTGqlQuery* standalone_gql_query_ = nullptr;
+
   // True after resolving an INSERT operator within the current
   // ResolveGqlOperatorList scope.
   bool resolving_gql_dml_with_insert_ = false;
@@ -1361,13 +1367,11 @@ class Resolver {
     return absl::OkStatus();
   }
 
-  // Extracts the column names from the resolved expression of a column list
-  // spec.
-  // The resolved expression must be an array of strings, or a make_array
-  // function call with array elements of string literals or constants,
-  // otherwise an error is returned.
-  absl::StatusOr<std::vector<IdString>>
-  ValidateAndExtractColumnListSpecColumnNames(
+  // Validates the resolved `column_names` expression of a column list spec and
+  // builds the corresponding COLUMN_LIST_SPEC value.
+  // The resolved expression must be an analysis-constant array of non-null,
+  // non-empty strings, otherwise an error is returned at `columns_expr`.
+  absl::StatusOr<Value> MakeColumnListSpecValue(
       const ASTExpression& columns_expr,
       const ResolvedExpr& columns_resolved_expr);
 
@@ -3584,27 +3588,29 @@ class Resolver {
 
   // Allocates a new ResolvedColumn for the post-GROUP BY version of the
   // column and returns it in <group_by_column>.  Resets <resolved_expr>
-  // to the original SELECT column expression, and assign the original
-  // pre-group-by-expression in SELECT column to <pre_group_by_expr>. Updates
+  // to the original SELECT column expression, and sets <pre_group_by_expr> to
+  // a copy of the original pre-group-by-expression in SELECT column. Updates
   // the SelectColumnState to reflect that the corresponding SELECT list column
   // is being grouped by.
   absl::Status HandleGroupBySelectColumn(
       const SelectColumnState* group_by_column_state,
       QueryResolutionInfo* query_resolution_info,
       std::unique_ptr<const ResolvedExpr>* resolved_expr,
-      const ResolvedExpr** pre_group_by_expr, ResolvedColumn* group_by_column);
+      std::unique_ptr<const ResolvedExpr>* pre_group_by_expr,
+      ResolvedColumn* group_by_column);
 
   // Allocates a new ResolvedColumn for the post-GROUP BY version of the
   // column and returns it in <group_by_column>.  If the expression is
   // already on the precomputed list (in <query_resolution_info>),
   // updates <resolved_expr> to be a column reference to the precomputed
-  // column, and assign the original pre-group-by-expression in SELECT column to
-  // <pre_group_by_expr>.
+  // column, and moves the expression itself, which is the same as the original
+  // pre-group-by-expression in SELECT column, to <pre_group_by_expr>.
   absl::Status HandleGroupByExpression(
       const ASTExpression* ast_group_by_expr,
       QueryResolutionInfo* query_resolution_info, IdString alias,
       std::unique_ptr<const ResolvedExpr>* resolved_expr,
-      const ResolvedExpr** pre_group_by_expr, ResolvedColumn* group_by_column);
+      std::unique_ptr<const ResolvedExpr>* pre_group_by_expr,
+      ResolvedColumn* group_by_column);
 
   // Add a select list column to the group by list of GROUP BY ALL.
   absl::Status AddSelectColumnToGroupByAllComputedColumn(
@@ -6026,10 +6032,13 @@ class Resolver {
       const ASTGqlQuery* ast_gql_query, const NameScope* scope,
       std::shared_ptr<const NameList>* output_name_list);
 
-  // Resolves a GRAPH_TABLE query.
+  // Resolves a graph query (`GRAPH_TABLE(...)` or `ASTGqlQuery`).
+  // `is_standalone_statement` is true only for a standalone top-level
+  // graph statement, and false for a GRAPH_TABLE TVF, a GQL subquery, or a
+  // graph query embedded in a read-only statement.
   absl::Status ResolveGraphTableQuery(
       const ASTGraphTableQuery* ast_graph_table_query,
-      const NameScope* external_scope, bool is_nested,
+      const NameScope* external_scope, bool is_standalone_statement,
       std::unique_ptr<const ResolvedScan>* output,
       std::shared_ptr<const NameList>* output_name_list);
 
@@ -6071,20 +6080,26 @@ class Resolver {
       ExprResolutionInfo* expr_resolution_info,
       std::unique_ptr<const ResolvedExpr>* resolved_expr_out);
 
-  // Resolves Column List Spec.
+  // Resolves Column List Spec to a ResolvedLiteral of type COLUMN_LIST_SPEC.
+  // The column names are validated and folded into the literal's value at
+  // analysis time, so consumers only need to inspect the type and value.
   // Requires:
   //  - Feature FEATURE_COLUMN_LIST_SPEC is enabled.
   //  - Column list spec is not null.
-  //  - Column list spec resolves to an array of strings.
+  //  - Column list spec resolves to an analysis-constant array of strings.
   //  - Array elements are not null or empty strings and are strings.
   absl::Status ResolveColumnListSpec(
       const ASTColumnListSpec* column_list_spec,
       ExprResolutionInfo* expr_resolution_info,
       std::unique_ptr<const ResolvedExpr>* resolved_expr_out);
 
-  absl::StatusOr<ResolvedColumn> LookupUnpackColumn(IdString column_name,
-                                                    const ASTNode* ast_location,
-                                                    const NameScope* scope);
+  // Looks up `column_name`, produced by an unpack expression, against the
+  // current relational frame in `expr_resolution_info->name_scope`, with no
+  // fallback to outer scopes. Returns the column it names. `ast_location` is
+  // used for errors.
+  absl::StatusOr<ResolvedColumn> LookupUnpackColumn(
+      IdString column_name, const ASTNode* ast_location,
+      const ExprResolutionInfo* expr_resolution_info);
 
   // Resolves an unpack expression to its list of column names.
   // Requires:
@@ -6483,7 +6498,10 @@ class Resolver {
           resolved_alter_action);
 
   // Struct to indicate whether each type modifier is allowed in resolving and
-  // the context where the modifiers are resolved.
+  // the context where the modifiers are resolved, plus which types may be
+  // resolved at all.
+  // TODO: Rename to ResolveTypeOptions, since not every option is
+  // about type modifiers.
   struct ResolveTypeModifiersOptions {
     bool allow_type_parameters = false;
     bool allow_collation = false;
@@ -6491,12 +6509,17 @@ class Resolver {
     // the ASTType to be resolved. Must be specified when any type modifier is
     // disallowed in resolving.
     std::optional<absl::string_view> context = {};
+    // Whether the type being resolved may be, or contain, an analysis-only type
+    // (see Type::IsAnalysisOnlyType). This is not a type modifier: it does not
+    // affect <resolved_type_modifiers> and does not require <context>.
+    bool allow_analysis_only_types = false;
   };
 
   // Resolve the ASTType <type> as a Type <resolved_type>. Each boolean field
   // inside <resolve_type_modifier_options>, e.g. allow_type_parameters,
   // indicates whether the corresponding type modifier, e.g. TypeParameters, is
-  // allowed in resolving.
+  // allowed in resolving. <allow_analysis_only_types> additionally
+  // restricts which types <type> may resolve to.
   //
   // If a certain type modifier is allowed in resolving, we will resolve it and
   // output in the corresponding field of <resolved_type_modifiers>. If a
@@ -7270,6 +7293,21 @@ class FunctionArgumentInfo {
     // Synthesized proxy function for function-typed scalar arguments. Owned by
     // Resolver::generated_functions_.
     const Function* /*absl_nullable*/ proxy_function = nullptr;
+    // The call-site value of a COLUMN_LIST_SPEC argument. Valid only when
+    // resolving the body of an invoked function template; invalid for every
+    // other argument.
+    //
+    // Normal scalar arguments are bound to a ResolvedArgumentRef in the body
+    // and receive their value at execution time; the body's shape does not
+    // depend on it. COLUMN_LIST_SPEC is different: the value (the column
+    // names) determines what the body resolves to, e.g. what UNPACK (`**`)
+    // expands to and therefore the output schema of the TVF. Such a reference
+    // is inlined into the body as a literal holding this value.
+    //
+    // Only `AddColumnListSpecArg()` sets this. It is intentionally NOT a
+    // general mechanism for seeing call-site values of other argument types
+    // inside a function body.
+    Value column_list_spec_value;
   };
 
   // Returns true if there is an arg <name>.
@@ -7307,6 +7345,16 @@ class FunctionArgumentInfo {
                             ResolvedArgumentDef::ArgumentKind arg_kind,
                             FunctionArgumentType arg_type,
                             const AnnotationMap* annotation_map);
+
+  // Add details of a COLUMN_LIST_SPEC argument of an invoked function template
+  // together with the value passed at the call site. `arg_type` must be
+  // COLUMN_LIST_SPEC and `column_list_spec_value` a valid value of that type;
+  // see `ArgumentDetails::column_list_spec_value`.
+  absl::Status AddColumnListSpecArg(IdString name,
+                                    ResolvedArgumentDef::ArgumentKind arg_kind,
+                                    FunctionArgumentType arg_type,
+                                    const AnnotationMap* annotation_map,
+                                    Value column_list_spec_value);
 
   // Add details for a relation argument.
   absl::Status AddRelationArg(IdString name, FunctionArgumentType arg_type);

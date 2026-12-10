@@ -261,10 +261,6 @@ absl::StatusOr<bool> IsConstantExpression(const ResolvedExpr* expr) {
       return true;
     }
 
-    case RESOLVED_MAKE_COLUMN_LIST_SPEC:
-      return IsConstantExpression(
-          expr->GetAs<ResolvedMakeColumnListSpec>()->column_name_list());
-
     default:
       // Update the static_assert above if adding or removing cases in
       // this switch.

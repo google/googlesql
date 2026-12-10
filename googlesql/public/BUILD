@@ -438,6 +438,7 @@ cc_library(
         "@com_google_absl//absl/cleanup",
         "@com_google_absl//absl/container:btree",
         "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/functional:bind_front",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
@@ -1204,6 +1205,8 @@ cc_library(
         "proto_util.cc",
         "value.cc",
         "value_inl.h",
+        "variant_serialization.cc",
+        "variant_serialization.h",
         "variant_value.cc",
     ],
     hdrs = [
@@ -1280,6 +1283,8 @@ cc_test(
     srcs = ["value_test.cc"],
     deps = [
         ":analyzer",
+        ":analyzer_options",
+        ":analyzer_output",
         ":builtin_function_options",
         ":civil_time",
         ":evaluator",
@@ -1307,8 +1312,12 @@ cc_test(
         "//googlesql/common/testing:proto_matchers",
         "//googlesql/common/testing:testing_proto_util",
         "//googlesql/compliance:functions_testlib",
+        "//googlesql/public/proto:vector_encoding_id_cc_proto",
         "//googlesql/public/types",
         "//googlesql/public/types:value_representations",
+        "//googlesql/public/types:vector_value_codec",
+        "//googlesql/resolved_ast",
+        "//googlesql/resolved_ast:resolved_node_kind_cc_proto",
         "//googlesql/testdata:test_proto3_cc_proto",
         "//googlesql/testdata:test_schema_cc_proto",
         "//googlesql/testing:test_value",
@@ -1573,6 +1582,7 @@ java_proto_library(
 proto_library(
     name = "type_annotation_proto",
     srcs = ["type_annotation.proto"],
+    exports = ["//googlesql/public/proto:type_annotation_proto"],
     deps = ["//googlesql/public/proto:type_annotation_proto"],
 )
 
@@ -2145,10 +2155,13 @@ cc_library(
         ":catalog",
         ":error_helpers",
         ":function",
+        ":id_string",
         ":parse_resume_location",
+        ":value",
         "//googlesql/public/types",
         "//googlesql/resolved_ast",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:string_view",
     ],
 )
@@ -2168,6 +2181,7 @@ cc_library(
         ":parse_location",
         ":parse_resume_location",
         ":strings",
+        ":value",
         "//googlesql/analyzer:name_scope",
         "//googlesql/analyzer:resolver",
         "//googlesql/base:ret_check",
@@ -2901,6 +2915,7 @@ cc_library(
         "//googlesql/reference_impl:variable_generator",
         "//googlesql/resolved_ast",
         "//googlesql/resolved_ast:resolved_node_kind_cc_proto",
+        "//googlesql/resolved_ast:rewrite_utils",
         "//googlesql/resolved_ast:validator",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/container:flat_hash_map",
@@ -2971,6 +2986,7 @@ cc_test(
         "//googlesql/base/testing:googlesql_gtest_main",
         "//googlesql/base/testing:status_matchers",
         "//googlesql/common:evaluator_test_table",
+        "//googlesql/common:measure_analysis_utils",
         "//googlesql/public/functions:date_time_util",
         "//googlesql/public/types",
         "//googlesql/public/types:value_representations",
@@ -3405,12 +3421,7 @@ cc_library(
     name = "graph_dml_parse_util",
     srcs = ["graph_dml_parse_util.cc"],
     hdrs = ["graph_dml_parse_util.h"],
-    deps = [
-        "//googlesql/base:status",
-        "//googlesql/parser:parse_tree",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:statusor",
-    ],
+    deps = ["//googlesql/parser:parse_tree"],
 )
 
 cc_test(

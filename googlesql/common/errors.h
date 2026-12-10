@@ -283,6 +283,13 @@ std::string FirstCharLower(absl::string_view str);
 // or resolution (e.g. INTERNAL, RESOURCE_EXHAUSTED, UNAVAILABLE).
 bool ShouldPropagateError(const absl::Status& status);
 
+// Returns true if `status` represents an input/value-level error that may be
+// suppressed to NULL in SAFE mode (SAFE_CAST / SAFE.<func>) or deferred to
+// runtime during literal cast folding (kInvalidArgument or kOutOfRange).
+// All other error codes (e.g. kInternal, kUnimplemented, kResourceExhausted,
+// kFailedPrecondition, kUnavailable) must be propagated rather than suppressed.
+bool IsSafeModeConvertibleError(const absl::Status& status);
+
 }  // namespace googlesql
 
 #endif  // GOOGLESQL_COMMON_ERRORS_H_

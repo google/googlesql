@@ -3175,6 +3175,12 @@ absl::Status Resolver::ResolveUpdateStatementImpl(
 absl::Status Resolver::ResolveMergeStatement(
     const ASTMergeStatement* statement,
     std::unique_ptr<ResolvedMergeStmt>* output) {
+  if (statement->at_version() != nullptr) {
+    // TODO: Implement AT clause support for MERGE statements.
+    return MakeSqlErrorAt(statement->at_version())
+           << "MERGE statement does not support AT clause";
+  }
+
   const ASTPathExpression* target_path = statement->target_path();
   IdString alias;
   std::unique_ptr<const ResolvedTableScan> resolved_target_table_scan;

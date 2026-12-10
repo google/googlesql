@@ -3806,6 +3806,31 @@ std::vector<FunctionTestCall> GetFunctionTestsJsonPathWildcardsAndDescendant() {
   tests.push_back(
       {"json_exists", {simple_array_json, String("$..*")}, Value::Bool(false)});
 
+  // Chained recursive descendants (`..`): RFC 9535 preserves duplicate matches
+  // from overlapping subtrees (e.g., `$..a..c` on `{"a": {"a": {"c": 1}}}`
+  // yields 2 matches -> JSON_QUERY/JSON_VALUE return NULL).
+  const Value chained_overlap_json = ParseJson(R"({"a": {"a": {"c": 1}}})");
+  const Value chained_single_json = ParseJson(R"({"a": {"b": {"c": 1}}})");
+  tests.push_back({"json_exists",
+                   {chained_overlap_json, String("$..a..c")},
+                   Value::Bool(true)});
+  tests.push_back(
+      {"json_query", {chained_overlap_json, String("$..a..c")}, NullJson()});
+  tests.push_back(
+      {"json_value", {chained_overlap_json, String("$..a..c")}, NullString()});
+  tests.push_back({"json_exists",
+                   {chained_single_json, String("$..a..c")},
+                   Value::Bool(true)});
+  tests.push_back(
+      {"json_query", {chained_single_json, String("$..a..c")}, ParseJson("1")});
+  tests.push_back(
+      {"json_value", {chained_single_json, String("$..a..c")}, String("1")});
+  tests.push_back({"json_exists",
+                   {chained_overlap_json, String("$..a..z")},
+                   Value::Bool(false)});
+  tests.push_back(
+      {"json_query", {chained_overlap_json, String("$..a..z")}, NullJson()});
+
   // JSON_EXISTS_ANY and JSON_EXISTS_ALL with wildcards/descendants
   const Value wildcard_match_with_null =
       values::Array(StringArrayType(), {String("$..price"), NullString()});

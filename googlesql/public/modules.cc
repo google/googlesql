@@ -58,6 +58,7 @@
 #include "googlesql/public/types/type_factory.h"
 #include "googlesql/public/value.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/functional/bind_front.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
@@ -839,8 +840,7 @@ absl::Status ModuleCatalog::InitInternalCatalogs() {
       FullName(),
       {public_builtin_catalog_.get(), private_builtin_catalog_.get(),
        type_import_catalog_.get(), module_import_builtin_catalog_.get(),
-       builtin_function_catalog_, public_macro_catalog_.get(),
-       private_macro_catalog_.get()},
+       builtin_function_catalog_},
       &resolution_catalog_builtin_));
 
   // If global scope catalog is provided, global-scope module objects can
@@ -854,13 +854,18 @@ absl::Status ModuleCatalog::InitInternalCatalogs() {
       FullName(),
       {public_builtin_catalog_.get(), public_global_catalog_.get(),
        private_builtin_catalog_.get(), private_global_catalog_.get(),
-       type_import_catalog_.get(), module_import_global_catalog_.get(),
-       public_macro_catalog_.get(), private_macro_catalog_.get()},
+       type_import_catalog_.get(), module_import_global_catalog_.get()},
       &resolution_catalog_global_));
   if (global_scope_catalog_ != nullptr) {
     GOOGLESQL_RETURN_IF_ERROR(
         resolution_catalog_global_->AppendCatalog(global_scope_catalog_));
   }
+
+  GOOGLESQL_RETURN_IF_ERROR(MultiCatalog::Create(
+      FullName(),
+      {module_import_global_catalog_.get(), public_macro_catalog_.get(),
+       private_macro_catalog_.get()},
+      &macro_resolution_catalog_));
 
   // `scope_error_catalog_` resolves against `resolution_catalog_builtin_`, but
   // uses `resolution_catalog_global_` to produce better error messages when a
@@ -887,9 +892,47 @@ absl::Status ModuleCatalog::InitInternalCatalogs() {
 }
 
 namespace {
+
 constexpr absl::string_view kImportMacroError =
     "IMPORT statements cannot be produced via macro expansion or contain "
     "macro invocations";
+
+// Fallback for FileDescriptor::GetPublicImportClosure() while GoogleSQL
+// pins an older Protobuf release without that method.
+// TODO: b/494087091 - Remove once GoogleSQL upgrades Protobuf.
+std::vector<const google::protobuf::FileDescriptor*> GetPublicImportClosure(
+    const google::protobuf::FileDescriptor* file) {
+  if (file == nullptr) {
+    return {};
+  }
+  if (file->public_dependency_count() == 0) {
+    return {file};
+  }
+
+  struct Frame {
+    const google::protobuf::FileDescriptor* file;
+    int next_dep;
+  };
+  std::vector<const google::protobuf::FileDescriptor*> closure;
+  closure.reserve(file->public_dependency_count() + 1);
+  absl::flat_hash_set<const google::protobuf::FileDescriptor*> visited = {file};
+  std::vector<Frame> stack = {{file, 0}};
+  while (!stack.empty()) {
+    Frame& top = stack.back();
+    if (top.next_dep < top.file->public_dependency_count()) {
+      const google::protobuf::FileDescriptor* dep =
+          top.file->public_dependency(top.next_dep++);
+      if (dep != nullptr && visited.insert(dep).second) {
+        stack.push_back({dep, 0});
+      }
+   } else {
+      closure.push_back(top.file);
+      stack.pop_back();
+    }
+  }
+  return closure;
+}
+
 }  // namespace
 
 absl::Status ModuleCatalog::MaybeUpdateCatalogFromImportStatement(
@@ -1047,9 +1090,44 @@ absl::Status ModuleCatalog::MaybeUpdateCatalogFromImportModuleStatement(
   return absl::OkStatus();
 }
 
-void ModuleCatalog::AddEnumTypeToCatalog(
+absl::StatusOr<bool> ModuleCatalog::ShouldReportExistingType(
+    DuplicateTypeHandling duplicate_type_handling, absl::string_view name,
+    const Type* type) const {
+  switch (duplicate_type_handling) {
+    case DuplicateTypeHandling::kIgnore:
+      return false;
+    case DuplicateTypeHandling::kErrorIfDifferentType: {
+      const Type* existing_type = nullptr;
+      GOOGLESQL_RETURN_IF_ERROR(
+          type_import_catalog_->GetType(std::string(name), &existing_type));
+      GOOGLESQL_RET_CHECK_NE(existing_type, nullptr);
+      return !existing_type->Equivalent(type);
+    }
+  }
+}
+
+absl::Status ModuleCatalog::AddFileTypesToCatalog(
     absl::string_view import_file_path, const ParseLocationPoint& location,
-    const google::protobuf::EnumDescriptor* enum_descriptor) {
+    const google::protobuf::FileDescriptor* file_descriptor,
+    DuplicateTypeHandling duplicate_type_handling) {
+  for (int idx = 0; idx < file_descriptor->enum_type_count(); ++idx) {
+    GOOGLESQL_RETURN_IF_ERROR(AddEnumTypeToCatalog(import_file_path, location,
+                                         file_descriptor->enum_type(idx),
+                                         duplicate_type_handling));
+  }
+
+  for (int idx = 0; idx < file_descriptor->message_type_count(); ++idx) {
+    GOOGLESQL_RETURN_IF_ERROR(AddProtoTypeAndNestedTypesToCatalog(
+        std::string(import_file_path), location,
+        file_descriptor->message_type(idx), duplicate_type_handling));
+  }
+  return absl::OkStatus();
+}
+
+absl::Status ModuleCatalog::AddEnumTypeToCatalog(
+    absl::string_view import_file_path, const ParseLocationPoint& location,
+    const google::protobuf::EnumDescriptor* enum_descriptor,
+    DuplicateTypeHandling duplicate_type_handling) {
   const EnumType* enum_type;
   // Try to make the enum Type and add it to the Catalog.  If either fails,
   // then register the error in <module_errors_> and continue importing the
@@ -1063,24 +1141,32 @@ void ModuleCatalog::AddEnumTypeToCatalog(
                      enum_descriptor->full_name(),
                      " failed with error: ", status.message()),
         location, &module_errors_);
-    return;
+    return absl::OkStatus();
   }
   // Add the enum type to the <type_import_catalog_>, since this Type can be
   // referenced by objects from either the public or private catalog.
   if (!type_import_catalog_->AddTypeIfNotPresent(enum_descriptor->full_name(),
                                                  enum_type)) {
-    MakeAndRegisterErrorIgnored(
-        absl::StrCat("During IMPORT PROTO ", import_file_path,
-                     ", failed to add enum type ", enum_descriptor->full_name(),
-                     " into module catalog ", FullName(),
-                     ", with error: ", status.message()),
-        location, &module_errors_);
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        const bool should_report,
+        ShouldReportExistingType(duplicate_type_handling,
+                                 enum_descriptor->full_name(), enum_type));
+    if (should_report) {
+      MakeAndRegisterErrorIgnored(
+          absl::StrCat("During IMPORT PROTO ", import_file_path,
+                       ", failed to add enum type ",
+                       enum_descriptor->full_name(), " into module catalog ",
+                       FullName(), ", with error: ", status.message()),
+          location, &module_errors_);
+    }
   }
+  return absl::OkStatus();
 }
 
-void ModuleCatalog::AddProtoTypeToCatalog(
+absl::Status ModuleCatalog::AddProtoTypeToCatalog(
     absl::string_view import_file_path, const ParseLocationPoint& location,
-    const google::protobuf::Descriptor* proto_descriptor) {
+    const google::protobuf::Descriptor* proto_descriptor,
+    DuplicateTypeHandling duplicate_type_handling) {
   const ProtoType* proto_type;
   // Try to make the proto Type and add it to the Catalog.  If either fails,
   // then register the error in <module_errors_> and continue importing the
@@ -1094,33 +1180,45 @@ void ModuleCatalog::AddProtoTypeToCatalog(
                      proto_descriptor->full_name(),
                      " failed with error: ", status.message()),
         location, &module_errors_);
-    return;
+    return absl::OkStatus();
   }
   // Add the proto type to the <type_import_catalog_>, since this Type can be
   // referenced by objects from either the public or private catalog.
   if (!type_import_catalog_->AddTypeIfNotPresent(proto_descriptor->full_name(),
                                                  proto_type)) {
-    MakeAndRegisterErrorIgnored(
-        absl::StrCat("During IMPORT PROTO ", import_file_path,
-                     ", failed to add proto type ",
-                     proto_descriptor->full_name(), " into module catalog ",
-                     FullName(), ", with error: ", status.message()),
-        location, &module_errors_);
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        const bool should_report,
+        ShouldReportExistingType(duplicate_type_handling,
+                                 proto_descriptor->full_name(), proto_type));
+    if (should_report) {
+      MakeAndRegisterErrorIgnored(
+          absl::StrCat("During IMPORT PROTO ", import_file_path,
+                       ", failed to add proto type ",
+                       proto_descriptor->full_name(), " into module catalog ",
+                       FullName(), ", with error: ", status.message()),
+          location, &module_errors_);
+    }
   }
+  return absl::OkStatus();
 }
 
-void ModuleCatalog::AddProtoTypeAndNestedTypesToCatalog(
+absl::Status ModuleCatalog::AddProtoTypeAndNestedTypesToCatalog(
     const std::string& import_file_path, const ParseLocationPoint& location,
-    const google::protobuf::Descriptor* proto_descriptor) {
-  AddProtoTypeToCatalog(import_file_path, location, proto_descriptor);
+    const google::protobuf::Descriptor* proto_descriptor,
+    DuplicateTypeHandling duplicate_type_handling) {
+  GOOGLESQL_RETURN_IF_ERROR(AddProtoTypeToCatalog(
+      import_file_path, location, proto_descriptor, duplicate_type_handling));
   for (int idx = 0; idx < proto_descriptor->enum_type_count(); ++idx) {
-    AddEnumTypeToCatalog(import_file_path, location,
-                         proto_descriptor->enum_type(idx));
+    GOOGLESQL_RETURN_IF_ERROR(AddEnumTypeToCatalog(import_file_path, location,
+                                         proto_descriptor->enum_type(idx),
+                                         duplicate_type_handling));
   }
   for (int idx = 0; idx < proto_descriptor->nested_type_count(); ++idx) {
-    AddProtoTypeAndNestedTypesToCatalog(import_file_path, location,
-                                        proto_descriptor->nested_type(idx));
+    GOOGLESQL_RETURN_IF_ERROR(AddProtoTypeAndNestedTypesToCatalog(
+        import_file_path, location, proto_descriptor->nested_type(idx),
+        duplicate_type_handling));
   }
+  return absl::OkStatus();
 }
 
 absl::Status ModuleCatalog::MaybeUpdateCatalogFromImportProtoStatement(
@@ -1163,18 +1261,37 @@ absl::Status ModuleCatalog::MaybeUpdateCatalogFromImportProtoStatement(
   }
 
   // We have a FileDescriptor.  Get all the top-level enum and message types
-  // and create GoogleSQL Types for them.  This currently does not include
-  // nested types (from inside messages), or transitively imported types.
-  for (int idx = 0; idx < proto_file_descriptor->enum_type_count(); ++idx) {
-    AddEnumTypeToCatalog(import_statement->file_path(),
-                         import_ast->location().start(),
-                         proto_file_descriptor->enum_type(idx));
+  // (including the types nested inside those messages) and create GoogleSQL
+  // Types for them.  A type whose name is already in the catalog is an error
+  // unless the existing entry is an equivalent Type (Type::Equivalent()).
+  GOOGLESQL_RETURN_IF_ERROR(AddFileTypesToCatalog(
+      import_statement->file_path(), import_ast->location().start(),
+      proto_file_descriptor, DuplicateTypeHandling::kErrorIfDifferentType));
+
+  if (analyzer_options_.language().LanguageFeatureEnabled(
+          FEATURE_DISABLE_TRANSITIVE_PUBLIC_PROTO_IMPORTS)) {
+    return absl::OkStatus();
   }
 
-  for (int idx = 0; idx < proto_file_descriptor->message_type_count(); ++idx) {
-    AddProtoTypeAndNestedTypesToCatalog(
+  // Also add the types that the file exposes through 'import public', directly
+  // or transitively, since they are part of the interface of the imported
+  // file.  Types reachable only through plain (non-public) imports are not
+  // included.  These types never displace a type that is already in the
+  // catalog or cause an error: a name that is already taken is left as is, so
+  // this only adds names that could not be resolved before.
+  // TODO: b/563608762 - This matters because the catalog matches names
+  // case-insensitively, so two distinct proto types can compete for the same
+  // name.  Once lookups are case-sensitive, a re-exported type can only be
+  // "already present" as itself, and kIgnore can become kErrorIfDifferentType.
+  // TODO: b/494087091 - Drop the local GetPublicImportClosure fallback once
+  // GoogleSQL pins a Protobuf release with
+  // FileDescriptor::GetPublicImportClosure.
+    for (const google::protobuf::FileDescriptor* file_descriptor :
+         GetPublicImportClosure(proto_file_descriptor)) {
+    if (file_descriptor == proto_file_descriptor) continue;
+    GOOGLESQL_RETURN_IF_ERROR(AddFileTypesToCatalog(
         import_statement->file_path(), import_ast->location().start(),
-        proto_file_descriptor->message_type(idx));
+        file_descriptor, DuplicateTypeHandling::kIgnore));
   }
 
   return absl::OkStatus();
@@ -1258,7 +1375,7 @@ absl::Status ModuleCatalog::MaybeUpdateCatalogFromDefineMacroStatement(
       (define_macro_ast->visibility() == ASTDefineMacroStatementEnums::PUBLIC);
 
   const Macro* existing_macro = nullptr;
-  GOOGLESQL_RETURN_IF_ERROR(resolution_catalog_global_->GetMacro(
+  GOOGLESQL_RETURN_IF_ERROR(macro_resolution_catalog_->GetMacro(
       std::string(macro_info.name()), &existing_macro));
   if (existing_macro != nullptr) {
     MakeAndRegisterStatementErrorIgnored(
@@ -1382,16 +1499,15 @@ absl::Status ModuleCatalog::Init() {
     GOOGLESQL_RETURN_IF_ERROR(MaybeUpdateCatalogFromStatement(this_parse_resume_location,
                                                     std::move(parser_output)));
 
-    // Internal catalogs (including resolution_catalog_global_) are only
+    // Internal catalogs (including macro_resolution_catalog_) are only
     // initialized after the first statement (MODULE statement) is processed.
-    // Once initialized, attach resolution_catalog_global_ to parser_options so
+    // Once initialized, attach macro_resolution_catalog_ to parser_options so
     // that all subsequent statements (DEFINE MACRO, CREATE FUNCTION, etc.) have
     // access to both public and private macros during parsing/macro expansion.
     if (module_factory_options_.allow_macros_in_module &&
         parser_options.catalog() == nullptr && internal_catalogs_initialized_) {
       parser_options = analyzer_options_.GetParserOptions(
-          parser::MacroExpansionMode::kStrict,
-          resolution_catalog_global_.get());
+          parser::MacroExpansionMode::kStrict, macro_resolution_catalog_.get());
     }
   }
 

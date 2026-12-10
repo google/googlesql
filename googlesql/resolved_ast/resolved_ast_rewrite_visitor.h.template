@@ -94,8 +94,18 @@ namespace googlesql {
 //   DeepCopyVisitor. In particular, there is no way to override or prevent
 //   the actual copying of children, this is baked into the interface.
 //
+// Correlated parameter pruning:
+//   DefaultVisit() automatically prunes entries from each correlation
+//   boundary's `parameter_list` that are not referenced by the rewritten
+//   correlation child. Pruning runs after ExitCorrelationScope() and after
+//   `parameter_list` has been visited in the enclosing scope (so subclasses
+//   that remap column IDs via PostVisitResolvedColumn() see their remapped IDs
+//   preserved rather than pruned), and before PostVisit<BoundaryNode>().
+//   Subclasses that mutate a boundary node's correlated child inside
+//   PostVisit<BoundaryNode>() must update `parameter_list` separately.
 class ResolvedASTRewriteVisitor {
  public:
+  ResolvedASTRewriteVisitor() = default;
   virtual ~ResolvedASTRewriteVisitor() = default;
 
   // Invoke the visitor on the given node. This will transform the input
@@ -121,6 +131,13 @@ class ResolvedASTRewriteVisitor {
   }
 
 # endfor
+
+  // Returns the current nesting depth of active correlation scopes (0 outside
+  // any correlation boundary, 1 inside the outermost boundary, etc.).
+  // Incremented before EnterCorrelationScope() and decremented after
+  // ExitCorrelationScope() (including on error). Deferred `parameter_list`
+  // visitation observes the enclosing scope's depth.
+  int correlation_scope_depth() const { return correlation_scope_depth_; }
 
   // Called when entering and exiting a correlation-scope boundary (e.g.,
   // ResolvedSubqueryExpr::subquery, ResolvedInlineLambda::body, lateral
@@ -195,6 +212,12 @@ class ResolvedASTRewriteVisitor {
     if (!enters_scope) {
       return Dispatch<ChildT>(std::move(child));
     }
+    struct ScopedDepth {
+      int& depth;
+      explicit ScopedDepth(int& depth) : depth(depth) { ++depth; }
+      ~ScopedDepth() { --depth; }
+    };
+    ScopedDepth depth_guard(correlation_scope_depth_);
     GOOGLESQL_RETURN_IF_ERROR(EnterCorrelationScope(builder.parameter_list()));
     GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ChildT> result,
                      Dispatch<ChildT>(std::move(child)));
@@ -204,6 +227,10 @@ class ResolvedASTRewriteVisitor {
     builder.set_parameter_list(std::move(params));
     return result;
   }
+
+  static absl::Status PruneUnusedParametersShallow(
+      const ResolvedNode& rewritten_child,
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list);
 
 # for node in nodes if not node.is_abstract
   absl::StatusOr<std::unique_ptr<const ResolvedNode>> DefaultVisit(
@@ -287,6 +314,12 @@ class ResolvedASTRewriteVisitor {
       std::optional<const AnnotationMap*> annotation_map) {
     return AnnotatedType(type, annotation_map.value_or(nullptr));
   }
+
+  // Current nesting depth of active correlation scopes (0 outside any
+  // correlation boundary, 1 inside the outermost boundary, etc.). Managed
+  // solely by VisitCorrelationChild() via RAII so subclasses can read it via
+  // correlation_scope_depth() without mutating it.
+  int correlation_scope_depth_ = 0;
 };
 
 }  // namespace googlesql

@@ -2438,16 +2438,16 @@ QueryStmt
     |   +-with_query_name="t"
     |   +-with_subquery=
     |     +-ProjectScan
-    |       +-column_list=[t.$inner_row$scanrow#13]
+    |       +-column_list=[t.$inner_row$scanrow#11]
     |       +-expr_list=
-    |       | +-$inner_row$scanrow#13 :=
+    |       | +-$inner_row$scanrow#11 :=
     |       |   +-GetStructField
     |       |     +-type=STRUCT<price INT64, key INT64>
     |       |     +-expr=
-    |       |     | +-ColumnRef(type=STRUCT<inner_row_col STRUCT<price INT64, key INT64>>, column=tvf_returning_nested_row_with_derived_type.$row_type_col$scanrow#11)
+    |       |     | +-ColumnRef(type=STRUCT<inner_row_col STRUCT<price INT64, key INT64>>, column=tvf_returning_nested_row_with_derived_type.$row_type_col$scanrow#12)
     |       |     +-field_idx=0
     |       +-input_scan=
-    |         +-TVFScan(column_list=[tvf_returning_nested_row_with_derived_type.$row_type_col$scanrow#11], tvf=tvf_returning_nested_row_with_derived_type, signature=() -> TABLE<row_type_col STRUCT<inner_row_col STRUCT<price INT64, key INT64>>>, column_index_list=[0], function_call_signature=() -> ANY TABLE)
+    |         +-TVFScan(column_list=[tvf_returning_nested_row_with_derived_type.$row_type_col$scanrow#12], tvf=tvf_returning_nested_row_with_derived_type, signature=() -> TABLE<row_type_col STRUCT<inner_row_col STRUCT<price INT64, key INT64>>>, column_index_list=[0], function_call_signature=() -> ANY TABLE)
     +-query=
       +-ProjectScan
         +-column_list=[$aggregate.$agg1#4]
@@ -2464,7 +2464,7 @@ QueryStmt
                 +-column_list=[$aggregate.constituent_aggregate_1#8]
                 +-input_scan=
                 | +-ProjectScan
-                |   +-column_list=[t.$inner_row$scanrow#12, $aggregate.agg_arg#5, $aggregate.dep_closure#7]
+                |   +-column_list=[t.$inner_row$scanrow#13, $aggregate.agg_arg#5, $aggregate.dep_closure#7]
                 |   +-expr_list=
                 |   | +-dep_closure#7 :=
                 |   |   +-GetStructField
@@ -2478,12 +2478,12 @@ QueryStmt
                 |   |     +-field_idx=0
                 |   +-input_scan=
                 |     +-ProjectScan
-                |       +-column_list=[t.$inner_row$scanrow#12, $aggregate.agg_arg#5]
+                |       +-column_list=[t.$inner_row$scanrow#13, $aggregate.agg_arg#5]
                 |       +-expr_list=
                 |       | +-agg_arg#5 :=
                 |       |   +-FunctionCall(GoogleSQL:if(BOOL, STRUCT<referenced_columns STRUCT<measure_sum_price STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>>, key_columns STRUCT<key INT64>>, STRUCT<referenced_columns STRUCT<measure_sum_price STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>>, key_columns STRUCT<key INT64>>) -> STRUCT<referenced_columns STRUCT<measure_sum_price STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>>, key_columns STRUCT<key INT64>>)
                 |       |     +-FunctionCall(GoogleSQL:$is_null(STRUCT<price INT64, key INT64>) -> BOOL)
-                |       |     | +-ColumnRef(type=STRUCT<price INT64, key INT64>, column=t.$inner_row$scanrow#12)
+                |       |     | +-ColumnRef(type=STRUCT<price INT64, key INT64>, column=t.$inner_row$scanrow#13)
                 |       |     +-Literal(type=STRUCT<referenced_columns STRUCT<measure_sum_price STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>>, key_columns STRUCT<key INT64>>, value=NULL)
                 |       |     +-MakeStruct
                 |       |       +-type=STRUCT<referenced_columns STRUCT<measure_sum_price STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>>, key_columns STRUCT<key INT64>>
@@ -2493,7 +2493,7 @@ QueryStmt
                 |       |         | +-field_list=
                 |       |         |   +-FunctionCall(GoogleSQL:if(BOOL, STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>) -> STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>)
                 |       |         |     +-FunctionCall(GoogleSQL:$is_null(STRUCT<price INT64, key INT64>) -> BOOL)
-                |       |         |     | +-ColumnRef(type=STRUCT<price INT64, key INT64>, column=t.$inner_row$scanrow#12)
+                |       |         |     | +-ColumnRef(type=STRUCT<price INT64, key INT64>, column=t.$inner_row$scanrow#13)
                 |       |         |     +-Literal(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, value=NULL)
                 |       |         |     +-MakeStruct
                 |       |         |       +-type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>
@@ -2504,7 +2504,7 @@ QueryStmt
                 |       |         |         |   +-GetStructField
                 |       |         |         |     +-type=INT64
                 |       |         |         |     +-expr=
-                |       |         |         |     | +-ColumnRef(type=STRUCT<price INT64, key INT64>, column=t.$inner_row$scanrow#12)
+                |       |         |         |     | +-ColumnRef(type=STRUCT<price INT64, key INT64>, column=t.$inner_row$scanrow#13)
                 |       |         |         |     +-field_idx=0
                 |       |         |         +-MakeStruct
                 |       |         |           +-type=STRUCT<key INT64>
@@ -2512,7 +2512,7 @@ QueryStmt
                 |       |         |             +-GetStructField
                 |       |         |               +-type=INT64
                 |       |         |               +-expr=
-                |       |         |               | +-ColumnRef(type=STRUCT<price INT64, key INT64>, column=t.$inner_row$scanrow#12)
+                |       |         |               | +-ColumnRef(type=STRUCT<price INT64, key INT64>, column=t.$inner_row$scanrow#13)
                 |       |         |               +-field_idx=1
                 |       |         +-MakeStruct
                 |       |           +-type=STRUCT<key INT64>
@@ -2520,10 +2520,10 @@ QueryStmt
                 |       |             +-GetStructField
                 |       |               +-type=INT64
                 |       |               +-expr=
-                |       |               | +-ColumnRef(type=STRUCT<price INT64, key INT64>, column=t.$inner_row$scanrow#12)
+                |       |               | +-ColumnRef(type=STRUCT<price INT64, key INT64>, column=t.$inner_row$scanrow#13)
                 |       |               +-field_idx=1
                 |       +-input_scan=
-                |         +-WithRefScan(column_list=[t.$inner_row$scanrow#12], with_query_name="t")
+                |         +-WithRefScan(column_list=[t.$inner_row$scanrow#13], with_query_name="t")
                 +-aggregate_list=
                   +-constituent_aggregate_1#8 :=
                     +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)

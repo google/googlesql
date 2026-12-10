@@ -137,6 +137,25 @@
 ABSL_FLAG(std::string, test_file, "", "location of test data file.");
 
 namespace googlesql {
+namespace {
+
+// For top-level GRAPH statements containing Graph DML,
+// GetStatementProperties() / GetNextStatementProperties() parses the full
+// statement and refines `node_kind` from RESOLVED_QUERY_STMT to
+// RESOLVED_GENERALIZED_QUERY_STMT (with category DML), whereas prefix-only
+// GetNextStatementKind() returns RESOLVED_QUERY_STMT.
+bool IsGraphDmlNodeKindRefinement(
+    ResolvedNodeKind guessed_node_kind,
+    const StatementProperties& extracted_statement_properties) {
+  return guessed_node_kind == RESOLVED_QUERY_STMT &&
+         extracted_statement_properties.is_top_level_graph_statement &&
+         extracted_statement_properties.node_kind ==
+             RESOLVED_GENERALIZED_QUERY_STMT &&
+         extracted_statement_properties.statement_category ==
+             StatementProperties::DML;
+}
+
+}  // namespace
 
 // TODO: Remove this or make it a SQLBuilder option.
 // SQLBuilder that will output a qualified path for tables in nested catalogs.
@@ -894,16 +913,12 @@ class AnalyzerTestRunner {
     if (!flags.empty()) {
       saver.emplace();
     }
-    // Column visibility validation is on by default in analyzer tests. These
-    // flags provide the defaults for ValidatorOptions everywhere the analyzer
+    // Column visibility validation is on by default in analyzer tests. This
+    // flag provides the default for ValidatorOptions everywhere the analyzer
     // (and rewriters) validate the Resolved AST.
     ScopedBoolFlag validate_col_vis_guard(
         &FLAGS_googlesql_validate_resolved_ast_column_visibility,
         test_case_options_.GetBool(kValidateColumnVisibility));
-    ScopedBoolFlag compare_col_vis_guard(
-        &FLAGS_googlesql_validate_resolved_ast_compare_column_visibility,
-        test_case_options_.GetBool(kValidateColumnVisibility) &&
-            test_case_options_.GetBool(kCompareColumnVisibility));
     if (!flags.empty()) {
       if (test_case_options_.GetBool(kRunInJava)) {
         FAIL()
@@ -1338,11 +1353,14 @@ class AnalyzerTestRunner {
     GOOGLESQL_ASSERT_OK(GetStatementProperties(test_case, options.language(),
                                      &extracted_statement_properties))
         << test_case;
-    EXPECT_EQ(guessed_node_kind, extracted_statement_properties.node_kind)
-        << test_case
-        << "\nguessed_node_kind: " << ResolvedNodeKind_Name(guessed_node_kind)
-        << "\nextracted_statement_properties node_kind: "
-        << ResolvedNodeKind_Name(extracted_statement_properties.node_kind);
+    if (!IsGraphDmlNodeKindRefinement(guessed_node_kind,
+                                      extracted_statement_properties)) {
+      EXPECT_EQ(guessed_node_kind, extracted_statement_properties.node_kind)
+          << test_case
+          << "\nguessed_node_kind: " << ResolvedNodeKind_Name(guessed_node_kind)
+          << "\nextracted_statement_properties node_kind: "
+          << ResolvedNodeKind_Name(extracted_statement_properties.node_kind);
+    }
 
     const AnalyzerOutput* output_ptr = output.get();
     if (status.ok()) {
@@ -1382,10 +1400,14 @@ class AnalyzerTestRunner {
       StatementProperties extracted_statement_properties;
       GOOGLESQL_ASSERT_OK(GetNextStatementProperties(location, options.language(),
                                            &extracted_statement_properties));
-      EXPECT_EQ(guessed_node_kind, extracted_statement_properties.node_kind)
-          << "\nguessed_node_kind: " << ResolvedNodeKind_Name(guessed_node_kind)
-          << "\nstatement_properties node_kind: "
-          << ResolvedNodeKind_Name(extracted_statement_properties.node_kind);
+      if (!IsGraphDmlNodeKindRefinement(guessed_node_kind,
+                                        extracted_statement_properties)) {
+        EXPECT_EQ(guessed_node_kind, extracted_statement_properties.node_kind)
+            << "\nguessed_node_kind: "
+            << ResolvedNodeKind_Name(guessed_node_kind)
+            << "\nstatement_properties node_kind: "
+            << ResolvedNodeKind_Name(extracted_statement_properties.node_kind);
+      }
 
       const absl::Status status = AnalyzeNextStatement(
           &location, options, catalog, type_factory, &output, &at_end_of_input);

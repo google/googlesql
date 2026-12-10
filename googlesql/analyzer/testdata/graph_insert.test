@@ -938,7 +938,7 @@ SELECT * FROM GRAPH_TABLE(
   INSERT (n:Person {name: "John"})
 )
 --
-ERROR: INSERT is not allowed in non-top-level graph statement [at 3:3]
+ERROR: INSERT is only allowed in a standalone graph statement [at 3:3]
   INSERT (n:Person {name: "John"})
   ^
 ==
@@ -952,9 +952,251 @@ CALL (a) {
 }
 RETURN a.id
 --
-ERROR: INSERT is not allowed in non-top-level graph statement [at 5:3]
+ERROR: INSERT is only allowed in a standalone graph statement [at 5:3]
   INSERT (a)-[:PersonOwnsAccount]->(b:Account {id: 101})
   ^
+==
+
+# Non-returning and returning INSERT are not allowed in statements taking
+# <AS query> (including under EXPLAIN).
+[language_features=NONE,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+SQL_GRAPH_RETURN_EXTENSIONS,+SQL_GRAPH_TERMINAL_INSERT,+SQL_GRAPH_UPDATABLE_GRAPH_ELEMENT_TYPE,+CREATE_LIVE_TABLE,+TABLE_VALUED_FUNCTIONS,+CREATE_TABLE_FUNCTION]
+{{CREATE TEMP VIEW v|CREATE APPROX VIEW v|CREATE TABLE t|CREATE LIVE TABLE t|CREATE MODEL m|CREATE TEMP TABLE FUNCTION f()|CREATE TEMP TABLE FUNCTION f() RETURNS TABLE<name STRING>|EXPORT DATA OPTIONS()|EXPLAIN CREATE TEMP VIEW v}} AS
+GRAPH aml
+INSERT (n:Person {name: "John"})
+{{|RETURN n.name AS name}}
+--
+ERROR: INSERT is only allowed in a standalone graph statement [at 3:1]
+INSERT (n:Person {name: "John"})
+^
+==
+
+# INSERT followed by NEXT inside <AS query> reports the placement error rather
+# than a NEXT-chaining error.
+CREATE TEMP VIEW v AS
+GRAPH aml
+INSERT (n:Person {name: "John"})
+NEXT
+MATCH (p:Person)
+RETURN p.name AS name
+--
+ERROR: INSERT is only allowed in a standalone graph statement [at 3:1]
+INSERT (n:Person {name: "John"})
+^
+==
+
+# Calling a templated SQL TVF whose body contains Graph DML is rejected when
+# resolving the TVF body.
+[prepare_database=templated_graph_insert_tvf_db]
+[language_features=NONE,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+SQL_GRAPH_RETURN_EXTENSIONS,+SQL_GRAPH_TERMINAL_INSERT,+SQL_GRAPH_UPDATABLE_GRAPH_ELEMENT_TYPE,+TABLE_VALUED_FUNCTIONS,+CREATE_TABLE_FUNCTION,+TEMPLATE_FUNCTIONS]
+CREATE TEMP TABLE FUNCTION tvf_insert(x ANY TYPE)
+RETURNS TABLE<name STRING> AS
+GRAPH aml
+INSERT (n:Person {name: x})
+RETURN n.name AS name
+--
+CreateTableFunctionStmt(name_path=tvf_insert, create_scope=CREATE_TEMP, argument_name_list=[x], signature=(ANY TYPE x) -> TABLE<name STRING>, has_explicit_return_schema=TRUE, language="SQL", code="GRAPH aml\nINSERT (n:Person {name: x})\nRETURN n.name AS name")
+==
+
+[use_database=templated_graph_insert_tvf_db]
+[language_features=NONE,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+SQL_GRAPH_RETURN_EXTENSIONS,+SQL_GRAPH_TERMINAL_INSERT,+SQL_GRAPH_UPDATABLE_GRAPH_ELEMENT_TYPE,+TABLE_VALUED_FUNCTIONS,+CREATE_TABLE_FUNCTION,+TEMPLATE_FUNCTIONS]
+SELECT * FROM tvf_insert("John")
+--
+ERROR: Invalid table-valued function tvf_insert [at 1:15]
+SELECT * FROM tvf_insert("John")
+              ^
+Analysis of table-valued function tvf_insert failed [at 2:1]
+INSERT (n:Person {name: x})
+^
+INSERT is only allowed in a standalone graph statement [at 2:1]
+INSERT (n:Person {name: x})
+^
+==
+
+# Calling a templated Graph DML TVF from inside a standalone GRAPH statement is
+# also rejected.
+[use_database=templated_graph_insert_tvf_db]
+[language_features=NONE,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+SQL_GRAPH_RETURN_EXTENSIONS,+SQL_GRAPH_TERMINAL_INSERT,+SQL_GRAPH_UPDATABLE_GRAPH_ELEMENT_TYPE,+TABLE_VALUED_FUNCTIONS,+CREATE_TABLE_FUNCTION,+TEMPLATE_FUNCTIONS,+SQL_GRAPH_CALL]
+GRAPH aml
+CALL tvf_insert("John")
+RETURN name
+--
+ERROR: Invalid table-valued function tvf_insert [at 2:6]
+CALL tvf_insert("John")
+     ^
+Analysis of table-valued function tvf_insert failed [at 2:1]
+INSERT (n:Person {name: x})
+^
+INSERT is only allowed in a standalone graph statement [at 2:1]
+INSERT (n:Person {name: x})
+^
+==
+
+# Calling a templated SQL TVF without RETURNS TABLE whose body contains
+# non-returning Graph DML is rejected when resolving the TVF body.
+[prepare_database=templated_graph_insert_no_returns_tvf_db]
+[language_features=NONE,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+SQL_GRAPH_RETURN_EXTENSIONS,+SQL_GRAPH_TERMINAL_INSERT,+SQL_GRAPH_UPDATABLE_GRAPH_ELEMENT_TYPE,+TABLE_VALUED_FUNCTIONS,+CREATE_TABLE_FUNCTION,+TEMPLATE_FUNCTIONS]
+CREATE TEMP TABLE FUNCTION tvf_insert_no_return(x ANY TYPE) AS
+GRAPH aml
+INSERT (n:Person {name: x})
+--
+CreateTableFunctionStmt(name_path=tvf_insert_no_return, create_scope=CREATE_TEMP, argument_name_list=[x], signature=(ANY TYPE x) -> ANY TABLE, language="SQL", code="GRAPH aml\nINSERT (n:Person {name: x})")
+==
+
+[use_database=templated_graph_insert_no_returns_tvf_db]
+[language_features=NONE,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+SQL_GRAPH_RETURN_EXTENSIONS,+SQL_GRAPH_TERMINAL_INSERT,+SQL_GRAPH_UPDATABLE_GRAPH_ELEMENT_TYPE,+TABLE_VALUED_FUNCTIONS,+CREATE_TABLE_FUNCTION,+TEMPLATE_FUNCTIONS]
+SELECT * FROM tvf_insert_no_return("John")
+--
+ERROR: Invalid table-valued function tvf_insert_no_return [at 1:15]
+SELECT * FROM tvf_insert_no_return("John")
+              ^
+Analysis of table-valued function tvf_insert_no_return failed [at 2:1]
+INSERT (n:Person {name: x})
+^
+INSERT is only allowed in a standalone graph statement [at 2:1]
+INSERT (n:Person {name: x})
+^
+==
+
+# Feature-disabled check takes precedence over standalone-statement check in
+# embedded <AS query> statements.
+[language_features=NONE,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+SQL_GRAPH_RETURN_EXTENSIONS,+SQL_GRAPH_UPDATABLE_GRAPH_ELEMENT_TYPE]
+CREATE TEMP VIEW v AS
+GRAPH aml
+INSERT (n:Person {name: "John"})
+--
+ERROR: Graph INSERT is not supported [at 3:1]
+INSERT (n:Person {name: "John"})
+^
+==
+
+# Standalone-statement check takes precedence over missing
+# RESOLVED_GENERALIZED_QUERY_STMT in embedded <AS query> statements.
+[supported_statement_kinds=QUERY,CREATE_VIEW]
+CREATE TEMP VIEW v AS
+GRAPH aml
+INSERT (n:Person {name: "John"})
+--
+ERROR: INSERT is only allowed in a standalone graph statement [at 3:1]
+INSERT (n:Person {name: "John"})
+^
+==
+
+# INSERT is not allowed in an EXISTS braced graph subquery inside a standalone
+# graph statement.
+GRAPH aml
+MATCH (p:Person)
+FILTER EXISTS {
+  GRAPH aml
+  INSERT (n:Person {name: "John"})
+}
+RETURN p.id
+--
+ERROR: INSERT is only allowed in a standalone graph statement [at 5:3]
+  INSERT (n:Person {name: "John"})
+  ^
+==
+
+# INSERT is not allowed in braced graph subqueries inside a top-level SELECT.
+SELECT {{EXISTS|ARRAY|VALUE|"John" IN}} {
+  GRAPH aml
+  INSERT (n:Person {name: "John"})
+  RETURN n.name
+}
+--
+ERROR: INSERT is only allowed in a standalone graph statement [at 3:3]
+  INSERT (n:Person {name: "John"})
+  ^
+==
+
+# EXPLAIN on a top-level Graph INSERT statement is allowed.
+EXPLAIN
+GRAPH aml
+INSERT (n:Person {name: "John"})
+--
+ExplainStmt
++-statement=
+  +-GeneralizedQueryStmt
+    +-query=
+      +-GraphTableScan
+        +-property_graph=aml
+        +-input_scan=
+          +-GraphLinearScan
+            +-scan_list=
+              +-GraphLinearScan
+                +-scan_list=
+                  +-GraphInsertScan
+                  | +-input_scan=
+                  | | +-SingleRowScan
+                  | +-insert_node_list=
+                  | | +-n#1 :=
+                  | |   +-GraphInsertElement
+                  | |     +-type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>
+                  | |     +-property_list=
+                  | |     | +-GraphDMLPropertyItem
+                  | |     |   +-property_name="name"
+                  | |     |   +-property=name(STRING)
+                  | |     |   +-property_value=
+                  | |     |     +-Literal(type=STRING, value="John")
+                  | |     +-label_list=
+                  | |     | +-GraphLabel(label=aml.Person)
+                  | |     +-element_table=Person
+                  | +-path_element_list=[$element_table.n#1]
+                  +-FinishScan
+                    +-input_scan=
+                      +-GraphRefScan
+==
+
+# Read-only AS GRAPH ... RETURN ... remains allowed in DDL.
+CREATE TEMP VIEW v AS
+GRAPH aml
+MATCH (n:Person)
+RETURN n.name AS name
+--
+CreateViewStmt
++-name_path=v
++-create_scope=CREATE_TEMP
++-output_column_list=
+| +-$graph_table.name#2 AS name [STRING]
++-query=
+| +-GraphTableScan
+|   +-column_list=[$graph_table.name#2]
+|   +-property_graph=aml
+|   +-input_scan=
+|     +-GraphLinearScan
+|       +-column_list=[$graph_table.name#2]
+|       +-scan_list=
+|         +-GraphLinearScan
+|           +-column_list=[$graph_table.name#2]
+|           +-scan_list=
+|             +-GraphScan
+|             | +-column_list=[$element_table.n#1]
+|             | +-input_scan_list=
+|             | | +-GraphPathScan
+|             | |   +-column_list=[$element_table.n#1]
+|             | |   +-input_scan_list=
+|             | |   | +-GraphNodeScan
+|             | |   |   +-column_list=[$element_table.n#1]
+|             | |   |   +-label_expr=
+|             | |   |   | +-GraphLabel(parse_location=41-47, label=aml.Person)
+|             | |   |   +-target_element_table_list=[aml.Person]
+|             | |   +-head=$element_table.n#1
+|             | |   +-tail=$element_table.n#1
+|             | +-input_scan=
+|             |   +-SingleRowScan
+|             +-ProjectScan
+|               +-column_list=[$graph_table.name#2]
+|               +-expr_list=
+|               | +-name#2 :=
+|               |   +-GraphGetElementProperty
+|               |     +-type=STRING
+|               |     +-expr=
+|               |     | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.n#1)
+|               |     +-property=name(STRING)
+|               +-input_scan=
+|                 +-GraphRefScan(column_list=[$element_table.n#1])
++-sql="GRAPH aml\nMATCH (n:Person)\nRETURN n.name AS name"
++-column_definition_list=
+  +-ColumnDefinition(name="name", type=STRING, column=v.name#3)
 ==
 
 # INSERT inside a composite query with set operation not supported

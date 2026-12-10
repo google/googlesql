@@ -37,7 +37,6 @@
 #include "googlesql/public/types/type.h"
 #include "googlesql/public/with_modifier_mode.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
-#include "googlesql/resolved_ast/resolved_ast_column_visibility_checker.h"
 #include "googlesql/resolved_ast/resolved_ast_enums.pb.h"
 #include "googlesql/resolved_ast/resolved_column.h"
 #include "googlesql/resolved_ast/resolved_node.h"
@@ -57,9 +56,6 @@
 
 // Default for ValidatorOptions::validate_column_visibility.
 ABSL_DECLARE_FLAG(bool, googlesql_validate_resolved_ast_column_visibility);
-// Default for ValidatorOptions::compare_column_visibility. For tests only.
-ABSL_DECLARE_FLAG(bool,
-                  googlesql_validate_resolved_ast_compare_column_visibility);
 
 namespace googlesql {
 
@@ -88,15 +84,6 @@ struct ValidatorOptions {
   // the hand-written validation.
   bool validate_column_visibility =
       absl::GetFlag(FLAGS_googlesql_validate_resolved_ast_column_visibility);
-
-  // For tests only. If true, and `validate_column_visibility` is true, the
-  // validator checks that the column sets computed from the column visibility
-  // annotations match the hand-written ones: the `visible_columns` and
-  // `visible_parameters` sets that the validator passes down the tree, and the
-  // sets passed to CheckColumnList. It returns an error on any difference. This
-  // finds both annotation mistakes and validator bugs.
-  bool compare_column_visibility = absl::GetFlag(
-      FLAGS_googlesql_validate_resolved_ast_compare_column_visibility);
 };
 
 // Used to validate generated Resolved AST structures.
@@ -119,7 +106,6 @@ class Validator {
  private:
   FRIEND_TEST(ValidatorTest, InvalidDynamicGraphGetElementProperty);
   FRIEND_TEST(ValidatorTest, CaseInsensitiveDynamicGraphGetElementProperty);
-  FRIEND_TEST(ValidatorTest, CompareColumnSet);
 
   // Which ArgumentKinds are allowed in the current expression.
   // Set using scoped VarSetters for field `allowed_argument_kinds_`.
@@ -148,8 +134,7 @@ class Validator {
       const ResolvedGeneralizedQueryStmt* query);
   absl::Status ValidateResolvedGeneralizedQuerySubpipeline(
       const ResolvedGeneralizedQuerySubpipeline* subpipeline,
-      const ResolvedScan* input_scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedScan* input_scan);
   absl::Status ValidateResolvedMultiStmt(const ResolvedMultiStmt* multi);
   absl::Status ValidateCreateWithEntryStmt(
       const ResolvedCreateWithEntryStmt* stmt);
@@ -167,8 +152,7 @@ class Validator {
   absl::Status ValidateSingleCloneDataSource(const ResolvedScan* source,
                                              const Table* target);
   absl::Status ValidateResolvedGeneratedColumnInfo(
-      const ResolvedColumnDefinition* column_definition,
-      const std::set<ResolvedColumn>& visible_columns);
+      const ResolvedColumnDefinition* column_definition);
 
   // When <skip_check_type_match> is true, skip checking that the identity
   // column attribute types match the column type. This is used when validating
@@ -178,11 +162,9 @@ class Validator {
       const ResolvedIdentityColumnInfo* identity_column_info,
       bool skip_check_type_match = false);
   absl::Status ValidateResolvedCreateTableAsSelectStmtBase(
-      const ResolvedCreateTableAsSelectStmtBase* stmt,
-      const std::set<ResolvedColumn>& pipe_visible_parameters = {});
+      const ResolvedCreateTableAsSelectStmtBase* stmt);
   absl::Status ValidateResolvedCreateTableAsSelectStmt(
-      const ResolvedCreateTableAsSelectStmt* stmt,
-      const std::set<ResolvedColumn>& pipe_visible_parameters = {});
+      const ResolvedCreateTableAsSelectStmt* stmt);
   absl::Status ValidateResolvedCreateViewBase(
       const ResolvedCreateViewBase* stmt);
   absl::Status ValidateResolvedCreateViewStmt(
@@ -219,8 +201,7 @@ class Validator {
       const ResolvedAlterEntityStmt* stmt);
   absl::Status ValidateResolvedCloneDataStmt(const ResolvedCloneDataStmt* stmt);
   absl::Status ValidateResolvedExportDataStmt(
-      const ResolvedExportDataStmt* stmt,
-      const std::set<ResolvedColumn>& pipe_visible_parameters = {});
+      const ResolvedExportDataStmt* stmt);
   absl::Status ValidateResolvedExportModelStmt(
       const ResolvedExportModelStmt* stmt);
   absl::Status ValidateResolvedExportMetadataStmt(
@@ -276,91 +257,57 @@ class Validator {
       const ResolvedAssignmentStmt* stmt);
 
   // DML Statements, which can also be used as nested operations inside UPDATEs.
-  // When used nested, they take a non-NULL <array_element_column> and
-  // <outer_visible_columns>.
+  // When used nested, they take a non-NULL <array_element_column>.
   absl::Status ValidateResolvedInsertStmt(
       const ResolvedInsertStmt* stmt,
-      const std::set<ResolvedColumn>* outer_visible_columns = nullptr,
-      const ResolvedColumn* array_element_column = nullptr,
-      const std::set<ResolvedColumn>& pipe_visible_parameters = {});
+      const ResolvedColumn* array_element_column = nullptr);
   absl::Status ValidateResolvedInsertColumnUsingItem(
       const ResolvedInsertColumnUsingItem* item,
       const ResolvedColumn& target_column, const ResolvedColumn& input_column);
   absl::Status ValidateResolvedDeleteStmt(
       const ResolvedDeleteStmt* stmt,
-      const std::set<ResolvedColumn>* outer_visible_columns = nullptr,
       const ResolvedColumn* array_element_column = nullptr);
   absl::Status ValidateResolvedUpdateStmt(
       const ResolvedUpdateStmt* stmt,
-      const std::set<ResolvedColumn>* outer_visible_columns = nullptr,
       const ResolvedColumn* array_element_column = nullptr);
 
-  // Can occur as a child of a ResolvedUpdateStmt or a
-  // ResolvedUpdateItemElement. In the latter case, <element_column> is
-  // non-NULL and is in <target_visible_columns> but not
-  // <offset_and_where_visible_columns>.
-  absl::Status ValidateResolvedUpdateItem(
-      const ResolvedUpdateItem* item, bool allow_nested_statements,
-      const ResolvedColumn* element_column,
-      const std::set<ResolvedColumn>& target_visible_columns,
-      const std::set<ResolvedColumn>& offset_and_where_visible_columns);
+  // Can occur as a child of a ResolvedUpdateStmt, ResolvedMergeWhen,
+  // ResolvedOnConflictClause, or ResolvedUpdateItemElement. In the last case,
+  // <element_column> is non-NULL.
+  absl::Status ValidateResolvedUpdateItem(const ResolvedUpdateItem* item,
+                                          bool allow_nested_statements,
+                                          const ResolvedColumn* element_column);
 
-  // <element_column> is not in <target_visible_columns> or
-  // <offset_and_where_visible_columns>.
   // <subscripted_target_type> is the type of the target being subscripted, i.e.
   // the target type of the parent ResolvedUpdateItem.
   absl::Status ValidateResolvedUpdateItemElement(
       const ResolvedUpdateItemElement* item,
       const ResolvedColumn& element_column,
-      const std::set<ResolvedColumn>& target_visible_columns,
-      const std::set<ResolvedColumn>& offset_and_where_visible_columns,
       const Type* subscripted_target_type);
 
   // Merge statement is not supported in nested-DML.
   absl::Status ValidateResolvedMergeStmt(const ResolvedMergeStmt* stmt);
-  // The source_visible_columns and target_visible_columns are visible columns
-  // from source and target tables.
-  // The all_visible_columns is union of source and target columns. Passed as a
-  // parameter to avoid re-computing every time.
-  absl::Status ValidateResolvedMergeWhen(
-      const ResolvedMergeWhen* merge_when,
-      const std::set<ResolvedColumn>& all_visible_columns,
-      const std::set<ResolvedColumn>& source_visible_columns,
-      const std::set<ResolvedColumn>& target_visible_columns);
+  absl::Status ValidateResolvedMergeWhen(const ResolvedMergeWhen* merge_when);
 
   absl::Status ValidateResolvedTruncateStmt(const ResolvedTruncateStmt* stmt);
 
   // Templated common code for all DML statements.
   template <class STMT>
   absl::Status ValidateResolvedDMLStmt(
-      const STMT* stmt, const ResolvedColumn* array_element_column,
-      std::set<ResolvedColumn>* visible_columns);
+      const STMT* stmt, const ResolvedColumn* array_element_column);
 
   // Validation calls for various subtypes of ResolvedScan operations.
-  // If we are validating a potentially-recursive query, <recursive_query_name>
-  // specifies the query name. Otherwise, <recursive_query_name> is empty.
-  absl::Status ValidateResolvedScan(
-      const ResolvedScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedScan(const ResolvedScan* scan);
   absl::Status ValidateResolvedAggregateScanBase(
-      const ResolvedAggregateScanBase* scan,
-      const std::set<ResolvedColumn>& visible_parameters,
-      std::set<ResolvedColumn>* input_scan_visible_columns);
-  absl::Status ValidateResolvedAggregateScan(
-      const ResolvedAggregateScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedAggregateScanBase* scan);
+  absl::Status ValidateResolvedAggregateScan(const ResolvedAggregateScan* scan);
   absl::Status ValidateResolvedAnonymizedAggregateScan(
-      const ResolvedAnonymizedAggregateScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedAnonymizedAggregateScan* scan);
   absl::Status ValidateResolvedDifferentialPrivacyAggregateScan(
-      const ResolvedDifferentialPrivacyAggregateScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedDifferentialPrivacyAggregateScan* scan);
   absl::Status ValidateResolvedAggregationThresholdAggregateScan(
-      const ResolvedAggregationThresholdAggregateScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
-  absl::Status ValidateResolvedTableScan(
-      const ResolvedTableScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedAggregationThresholdAggregateScan* scan);
+  absl::Status ValidateResolvedTableScan(const ResolvedTableScan* scan);
 
   // Performs the following validations for measure columns:
   // 1. FEATURE_ENABLE_MEASURES is enabled.
@@ -369,226 +316,142 @@ class Validator {
   //    the table must have table-level row identity columns.
   absl::Status ValidateMeasureColumns(const ResolvedScan* scan,
                                       const Table* table);
-  absl::Status ValidateResolvedJoinScan(
-      const ResolvedJoinScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
-  absl::Status ValidateResolvedArrayScan(
-      const ResolvedArrayScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedJoinScan(const ResolvedJoinScan* scan);
+  absl::Status ValidateResolvedArrayScan(const ResolvedArrayScan* scan);
   absl::Status ValidateTableNameArrayPathArrayScan(
       const ResolvedArrayScan* node);
-  absl::Status ValidateResolvedFilterScan(
-      const ResolvedFilterScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedFilterScan(const ResolvedFilterScan* scan);
   absl::Status ValidateResolvedSetOperationScan(
-      const ResolvedSetOperationScan* set_op_scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedSetOperationScan* set_op_scan);
   absl::Status ValidateResolvedSetOperationItem(
       const ResolvedSetOperationItem* input_item,
-      const ResolvedColumnList& output_column_list,
-      const std::set<ResolvedColumn>& visible_parameters);
-  absl::Status ValidateResolvedProjectScan(
-      const ResolvedProjectScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedColumnList& output_column_list);
+  absl::Status ValidateResolvedProjectScan(const ResolvedProjectScan* scan);
   absl::Status ValidateTableValuedFunction(const TableValuedFunction* tvf);
   absl::Status ValidateResolvedTVFScan(
-      const ResolvedTVFScan* resolved_tvf_scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedTVFScan* resolved_tvf_scan);
   absl::Status ValidateResolvedExecuteAsRoleScan(
-      const ResolvedExecuteAsRoleScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedExecuteAsRoleScan* scan);
   absl::Status ValidateResolvedRelationArgumentScan(
-      const ResolvedRelationArgumentScan* arg_ref,
-      const std::set<ResolvedColumn>& visible_parameters);
-  absl::Status ValidateResolvedOrderByScan(
-      const ResolvedOrderByScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedRelationArgumentScan* arg_ref);
+  absl::Status ValidateResolvedOrderByScan(const ResolvedOrderByScan* scan);
   absl::Status ValidateResolvedLimitOffsetScan(
-      const ResolvedLimitOffsetScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
-  absl::Status ValidateResolvedAnalyticScan(
-      const ResolvedAnalyticScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
-  absl::Status ValidateResolvedSampleScan(
-      const ResolvedSampleScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedLimitOffsetScan* scan);
+  absl::Status ValidateResolvedAnalyticScan(const ResolvedAnalyticScan* scan);
+  absl::Status ValidateResolvedSampleScan(const ResolvedSampleScan* scan);
   absl::Status ValidateResolvedUnsetArgumentScan(
       const ResolvedUnsetArgumentScan* scan, bool allow_unset_argument_scan);
-  absl::Status ValidateResolvedAlignScan(
-      const ResolvedAlignScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedAlignScan(const ResolvedAlignScan* scan);
   absl::Status ValidateResolvedWithinBoundExpr(
-      const ResolvedWithinBoundExpr* within_bound_expr,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedWithinBoundExpr* within_bound_expr);
   absl::Status ValidateResolvedWithinBounds(
-      const ResolvedWithinBounds* within_bounds,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedWithinBounds* within_bounds);
 
   // For a scan with is_ordered=true, validate that this scan can legally
   // produce ordered output.
   absl::Status ValidateResolvedScanOrdering(const ResolvedScan* scan);
 
-  absl::Status ValidateResolvedWithScan(
-      const ResolvedWithScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedWithScan(const ResolvedWithScan* scan);
 
   absl::Status ValidateResolvedWithRefScan(const ResolvedWithRefScan* scan);
 
   absl::Status ValidateGroupRowsScan(const ResolvedGroupRowsScan* scan);
 
   absl::Status ValidateResolvedReturningClause(
-      const ResolvedReturningClause* returning,
-      std::set<ResolvedColumn>& visible_columns);
+      const ResolvedReturningClause* returning);
 
   absl::Status ValidateResolvedOnConflictClause(
-      const ResolvedOnConflictClause* on_conflict_clause,
-      const std::set<ResolvedColumn>& visible_columns);
+      const ResolvedOnConflictClause* on_conflict_clause);
 
   absl::Status ValidateOrderByAndLimitClausesOfAggregateFunctionCall(
-      const std::set<ResolvedColumn>& input_scan_visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
+      const std::set<ResolvedColumn>* input_scan_visible_columns,
       const ResolvedAggregateFunctionCall* aggregate_function_call);
 
   absl::Status ValidateResolvedAggregateComputedColumn(
       const ResolvedComputedColumnImpl* computed_column,
-      const std::set<ResolvedColumn>& input_scan_visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
+      const std::set<ResolvedColumn>* input_scan_visible_columns,
       const std::set<ResolvedColumn>& available_side_effect_columns);
 
-  // Verifies that all the internal references in <expr> are present in
-  // the <visible_columns> scope.
-  absl::Status ValidateResolvedExpr(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
-      const ResolvedExpr* expr);
+  absl::Status ValidateResolvedExpr(const ResolvedExpr* expr);
 
   absl::Status ValidateTypeParametersOfResolvedType(
       const Type* type, const TypeParameters& type_parameters);
 
   absl::Status ValidateResolvedAggregateFunctionCall(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedAggregateFunctionCall* aggregate_function);
 
   absl::Status ValidateResolvedAnalyticFunctionCall(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedAnalyticFunctionCall* call);
 
   absl::Status ValidateResolvedEstimatorFunctionCall(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedEstimatorFunctionCall* call);
 
-  absl::Status ValidateResolvedMakeStruct(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
-      const ResolvedMakeStruct* expr);
+  absl::Status ValidateResolvedMakeStruct(const ResolvedMakeStruct* expr);
 
-  absl::Status ValidateResolvedMakeMap(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
-      const ResolvedMakeMap* expr);
+  absl::Status ValidateResolvedMakeMap(const ResolvedMakeMap* expr);
 
   absl::Status ValidateResolvedGetProtoFieldExpr(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedGetProtoField* get_proto_field);
 
   absl::Status ValidateResolvedGetJsonFieldExpr(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedGetJsonField* get_json_field);
 
   absl::Status ValidateResolvedGetVariantFieldExpr(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedGetVariantField* get_variant_field);
 
   absl::Status ValidateResolvedGetRowFieldExpr(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedGetRowField* get_row_field);
 
-  absl::Status ValidateResolvedFlatten(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
-      const ResolvedFlatten* flatten);
+  absl::Status ValidateResolvedFlatten(const ResolvedFlatten* flatten);
   absl::Status ValidateResolvedFlattenedArg(
       const ResolvedFlattenedArg* flattened_arg);
 
   absl::Status ValidateResolvedReplaceField(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedReplaceField* replace_field);
 
   absl::Status ValidateResolvedGetProtoOneof(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedGetProtoOneof* get_proto_oneof);
 
   absl::Status ValidateResolvedInlineLambda(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedInlineLambda* resolved_lambda);
 
   absl::Status ValidateResolvedSubqueryExpr(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedSubqueryExpr* resolved_subquery_expr);
 
   absl::Status ValidateResolvedWithExpr(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedWithExpr* resolved_with_expr);
 
-  // Verifies that all the internal references in <expr_list> are present
-  // in the <visible_columns> scope.
   absl::Status ValidateResolvedExprList(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       absl::Span<const std::unique_ptr<const ResolvedExpr>> expr_list);
 
   absl::Status ValidateResolvedFunctionArgumentList(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       absl::Span<const std::unique_ptr<const ResolvedFunctionArgument>>
           expr_list);
 
   absl::Status ValidateResolvedComputedColumn(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedComputedColumnBase* computed_column);
 
   absl::Status ValidateGroupingFunctionCallList(
-      const std::set<ResolvedColumn>& visible_columns,
       absl::Span<const std::unique_ptr<const ResolvedGroupingCall>>
           grouping_call_list,
       const std::set<ResolvedColumn>& group_by_columns);
 
   absl::Status ValidateResolvedComputedColumnList(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       absl::Span<const std::unique_ptr<const ResolvedComputedColumn>>
           computed_column_list);
   absl::Status ValidateResolvedComputedColumnList(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       absl::Span<const std::unique_ptr<const ResolvedComputedColumnBase>>
           computed_column_list);
 
   absl::Status ValidateResolvedOutputColumn(
-      const std::set<ResolvedColumn>& visible_columns,
       const ResolvedOutputColumn* output_column);
 
   absl::Status ValidateResolvedOutputColumnList(
-      absl::Span<const ResolvedColumn> visible_columns,
       absl::Span<const std::unique_ptr<const ResolvedOutputColumn>>
           output_column_list,
       bool is_value_table);
 
   absl::Status ValidateResolvedOutputSchema(
-      absl::Span<const ResolvedColumn> visible_columns,
       const ResolvedOutputSchema* output_schema);
 
   absl::Status ValidateResolvedCreateSchemaStmt(
@@ -601,19 +464,12 @@ class Validator {
       const ResolvedCreateTableStmtBase* stmt,
       std::set<ResolvedColumn>* visible_columns);
 
-  absl::Status ValidateResolvedCast(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
-      const ResolvedCast* resolved_cast);
+  absl::Status ValidateResolvedCast(const ResolvedCast* resolved_cast);
 
   absl::Status ValidateResolvedConstant(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedConstant* resolved_constant);
 
   absl::Status ValidateResolvedFilterField(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedFilterField* filter_field);
 
   absl::Status ValidateTemplatedSqlFunctionCall(
@@ -622,8 +478,6 @@ class Validator {
       const ArgumentKindSet& allowed_argument_kinds);
 
   absl::Status ValidateResolvedFunctionCallBase(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedFunctionCallBase* resolved_function_call);
 
   absl::Status ValidateArgumentAliases(
@@ -637,9 +491,7 @@ class Validator {
   template <class MapType>
   absl::Status ValidateOptionsList(
       absl::Span<const std::unique_ptr<const ResolvedOption>> list,
-      const MapType& allowed_options,
-      const std::set<ResolvedColumn>& visible_columns,
-      absl::string_view option_type);
+      const MapType& allowed_options, absl::string_view option_type);
 
   absl::Status ValidateHintList(
       absl::Span<const std::unique_ptr<const ResolvedOption>> list);
@@ -687,8 +539,6 @@ class Validator {
       const ResolvedExpressionColumn* expression_column);
 
   absl::Status ValidateResolvedFunctionArgument(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedFunctionArgument* resolved_arg,
       bool allow_unset_argument_scan = false);
 
@@ -704,77 +554,12 @@ class Validator {
       const std::set<ResolvedColumn>& visible_columns);
 
   // Runs the generated ColumnVisibilityChecker on `root`, if
-  // `validate_column_visibility` is enabled.
-  absl::Status CheckColumnVisibility(const ResolvedNode* root);
-
-  // In `compare_column_visibility` mode, checks that the VISIBLE and OUTER
-  // sets that the ColumnVisibilityChecker computed for `node` from the
-  // annotations match the hand-written sets that the validator passes down the
-  // tree for `node`: `visible_columns` and `visible_parameters`. Null sets
-  // aren't compared. `what` describes the caller, for error messages.
-  //
-  // Column visibility comparison failures
-  // -------------------------------------
-  // A "Column visibility comparison failed" error (from this method or
-  // CompareColumnListScope) means that a set the hand-written validator uses
-  // differs from the set computed from the column visibility annotations in
-  // gen_resolved_ast.py. The error lists the columns that are only in each
-  // set. Possible causes:
-  //   - The hand-written validator and the annotations disagree. This is the
-  //     usual cause: one of them is wrong.
-  //   - The difference is deliberate, e.g. the validator checks a stricter set
-  //     than the annotations can express.
-  //   - The Resolved AST is malformed in a way that the column visibility
-  //     check doesn't catch, e.g. fields that are inconsistent with each other
-  //     or a node where it isn't allowed. The checker only checks references,
-  //     and the comparison runs before the validator's own structural checks
-  //     for the node. Check the tree around the node in the error.
-  // To fix it, fix the annotation or the validator. If the difference is
-  // deliberate, skip the comparison with ScopedSkipColumnVisibilityComparison
-  // and an "Intended difference:" comment saying why.
-  absl::Status CompareColumnVisibility(
-      const ResolvedNode* node, const std::set<ResolvedColumn>* visible_columns,
-      const std::set<ResolvedColumn>* visible_parameters,
-      absl::string_view what);
-
-  // While an instance is alive, CompareColumnVisibility and
-  // CompareColumnListScope don't compare anything. Use this where the
-  // hand-written validator deliberately uses different column sets than the
-  // annotations, either because it checks a stricter set by hand than the
-  // annotations can express, or because the annotations are a known
-  // approximation. Each use needs a comment saying which case it is, starting
-  // with "Intended difference:", or a TODO for a suspected bug or gap.
-  class ScopedSkipColumnVisibilityComparison {
-   public:
-    explicit ScopedSkipColumnVisibilityComparison(Validator* validator)
-        : validator_(validator) {
-      ++validator_->skip_column_visibility_comparison_;
-    }
-    ~ScopedSkipColumnVisibilityComparison() {
-      --validator_->skip_column_visibility_comparison_;
-    }
-    ScopedSkipColumnVisibilityComparison(
-        const ScopedSkipColumnVisibilityComparison&) = delete;
-    ScopedSkipColumnVisibilityComparison& operator=(
-        const ScopedSkipColumnVisibilityComparison&) = delete;
-
-   private:
-    Validator* validator_;
-  };
-
-  // Returns an error if the column sets `hand_written` and `computed` differ.
-  // `what` and `set_name` describe the sets, for the error message. A null
-  // `computed` set is the empty set (as in ColumnVisibilityChecker::Env).
-  static absl::Status CompareColumnSet(
-      absl::string_view what, absl::string_view set_name,
-      const std::set<ResolvedColumn>& hand_written,
-      const ColumnVisibilityChecker::ColumnSet* computed);
-
-  // Like CompareColumnVisibility, but compares `column_list_scope` with the
-  // computed `column_list_scope` of `scan`.
-  absl::Status CompareColumnListScope(
-      const ResolvedScan* scan,
-      const std::set<ResolvedColumn>& column_list_scope);
+  // `validate_column_visibility` is enabled. When `visible_columns` is
+  // non-null, it overrides the default empty initial visible column set at
+  // `root`.
+  absl::Status CheckColumnVisibility(
+      const ResolvedNode* root,
+      const absl::flat_hash_set<ResolvedColumn>* visible_columns = nullptr);
 
   // Formats a validation error, with a tree dump of `root` annotated at the
   // node where the error was found.
@@ -783,8 +568,9 @@ class Validator {
 
   // Verifies that the scan column list only contains column from the visible
   // set.
-  absl::Status CheckColumnList(const ResolvedScan* scan,
-                               const std::set<ResolvedColumn>& visible_columns);
+  absl::Status CheckColumnList(
+      const ResolvedScan* scan,
+      const absl::flat_hash_set<ResolvedColumn>& visible_columns);
 
   absl::Status AddColumnList(const ResolvedColumnList& column_list,
                              std::set<ResolvedColumn>* visible_columns);
@@ -793,53 +579,32 @@ class Validator {
       absl::flat_hash_set<ResolvedColumn>* visible_columns);
   absl::Status AddColumnFromComputedColumn(
       const ResolvedComputedColumnBase* computed_column,
-      std::set<ResolvedColumn>* visible_columns);
-  absl::Status AddGroupingFunctionCallColumn(
-      ResolvedColumn grouping_call_column,
-      std::set<ResolvedColumn>* visible_columns);
+      absl::flat_hash_set<ResolvedColumn>* visible_columns = nullptr);
   absl::Status AddColumnsFromComputedColumnList(
       absl::Span<const std::unique_ptr<const ResolvedComputedColumn>>
           computed_column_list,
-      std::set<ResolvedColumn>* visible_columns);
+      absl::flat_hash_set<ResolvedColumn>* visible_columns = nullptr);
   absl::Status AddColumnsFromComputedColumnList(
       absl::Span<const std::unique_ptr<const ResolvedComputedColumnBase>>
           computed_column_list,
-      std::set<ResolvedColumn>* visible_columns);
+      absl::flat_hash_set<ResolvedColumn>* visible_columns = nullptr);
 
-  absl::Status AddColumnsFromGroupingCallList(
-      absl::Span<const std::unique_ptr<const ResolvedGroupingCall>>
-          grouping_call_list,
-      std::set<ResolvedColumn>* visible_columns);
-
-  absl::Status ValidateResolvedOrderByItem(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
-      const ResolvedOrderByItem* item);
+  absl::Status ValidateResolvedOrderByItem(const ResolvedOrderByItem* item);
 
   absl::Status ValidateResolvedAnalyticFunctionGroup(
-      const ResolvedAnalyticFunctionGroup* group,
-      const std::set<ResolvedColumn>& input_visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedAnalyticFunctionGroup* group);
 
   absl::Status ValidateResolvedWindowPartitioning(
-      const ResolvedWindowPartitioning* partition_by,
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedWindowPartitioning* partition_by);
 
   absl::Status ValidateResolvedWindowOrdering(
-      const ResolvedWindowOrdering* order_by,
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedWindowOrdering* order_by);
 
   absl::Status ValidateResolvedWindowFrame(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedWindowOrdering* window_ordering,
       const ResolvedWindowFrame* window_frame);
 
   absl::Status ValidateResolvedWindowFrameExpr(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedWindowOrdering* window_ordering,
       const ResolvedWindowFrame::FrameUnit& frame_unit,
       const ResolvedWindowFrameExpr* window_frame_expr);
@@ -852,21 +617,14 @@ class Validator {
   absl::Status ValidateResolvedAlterObjectStmt(
       const ResolvedAlterObjectStmt* stmt);
 
-  // `visible_columns` is used to validate the generated columns for alter table
-  // statements. It contains columns from the table_scan of the target table
-  // and columns added by previous alter actions.
-  absl::Status ValidateResolvedAlterAction(
-      const ResolvedAlterAction* action,
-      std::set<ResolvedColumn>* visible_columns);
+  absl::Status ValidateResolvedAlterAction(const ResolvedAlterAction* action);
 
   absl::Status ValidateAlterIndexActions(const ResolvedAlterObjectStmt* stmt);
 
   absl::Status ValidateResolvedExecuteImmediateStmt(
       const ResolvedExecuteImmediateStmt* stmt);
 
-  absl::Status ValidateResolvedRecursiveScan(
-      const ResolvedRecursiveScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedRecursiveScan(const ResolvedRecursiveScan* scan);
 
   absl::Status ValidateResolvedRecursiveRefScan(
       const ResolvedRecursiveRefScan* scan);
@@ -876,8 +634,7 @@ class Validator {
       const ResolvedColumnList& recursion_column_list);
 
   absl::Status ValidateResolvedMatchRecognizeScan(
-      const ResolvedMatchRecognizeScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedMatchRecognizeScan* scan);
 
   absl::Status ValidateMatchRecognizeVariableName(absl::string_view name);
 
@@ -893,74 +650,44 @@ class Validator {
       const ResolvedMatchRecognizePatternQuantification* quantification,
       const absl::flat_hash_set<absl::string_view>& available_variable_names);
 
-  absl::Status ValidateResolvedPivotScan(
-      const ResolvedPivotScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedPivotScan(const ResolvedPivotScan* scan);
 
-  absl::Status ValidateResolvedUnpivotScan(
-      const ResolvedUnpivotScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedUnpivotScan(const ResolvedUnpivotScan* scan);
 
-  absl::Status ValidateResolvedDescribeScan(
-      const ResolvedDescribeScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedDescribeScan(const ResolvedDescribeScan* scan);
 
   absl::Status ValidateResolvedStaticDescribeScan(
-      const ResolvedStaticDescribeScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedStaticDescribeScan* scan);
 
-  absl::Status ValidateResolvedAssertScan(
-      const ResolvedAssertScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedAssertScan(const ResolvedAssertScan* scan);
 
-  absl::Status ValidateResolvedLogScan(
-      const ResolvedLogScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedLogScan(const ResolvedLogScan* scan);
 
-  absl::Status ValidateResolvedPipeIfScan(
-      const ResolvedPipeIfScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedPipeIfScan(const ResolvedPipeIfScan* scan);
 
-  absl::Status ValidateResolvedFinishScan(
-      const ResolvedFinishScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedFinishScan(const ResolvedFinishScan* scan);
 
-  absl::Status ValidateResolvedPipeForkScan(
-      const ResolvedPipeForkScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedPipeForkScan(const ResolvedPipeForkScan* scan);
 
-  absl::Status ValidateResolvedPipeTeeScan(
-      const ResolvedPipeTeeScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedPipeTeeScan(const ResolvedPipeTeeScan* scan);
 
-  absl::Status ValidateResolvedInsertScan(
-      const ResolvedInsertScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedInsertScan(const ResolvedInsertScan* scan);
 
   absl::Status ValidateResolvedPipeExportDataScan(
-      const ResolvedPipeExportDataScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedPipeExportDataScan* scan);
 
   absl::Status ValidateResolvedPipeCreateTableScan(
-      const ResolvedPipeCreateTableScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedPipeCreateTableScan* scan);
 
-  absl::Status ValidateResolvedUpdateScan(
-      const ResolvedUpdateScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedUpdateScan(const ResolvedUpdateScan* scan);
 
-  absl::Status ValidateResolvedDeleteScan(
-      const ResolvedDeleteScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedDeleteScan(const ResolvedDeleteScan* scan);
 
   absl::Status ValidateResolvedSubpipeline(
-      const ResolvedSubpipeline* subpipeline,
-      absl::Span<const ResolvedColumn> visible_columns, bool input_is_ordered,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedSubpipeline* subpipeline, bool input_is_ordered);
 
   absl::Status ValidateResolvedSubpipelineInputScan(
-      const ResolvedSubpipelineInputScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedSubpipelineInputScan* scan);
 
   absl::Status ValidateResolvedSubpipelineStmt(
       const ResolvedSubpipelineStmt* subpipeline_stmt);
@@ -987,7 +714,6 @@ class Validator {
       absl::flat_hash_set<std::string>* constraint_names);
 
   absl::Status ValidateResolvedAuxLoadDataPartitionFilter(
-      const std::set<ResolvedColumn>& visible_columns,
       const ResolvedAuxLoadDataPartitionFilter* partition_filter);
 
   absl::Status ValidateResolvedAuxLoadDataStmt(
@@ -1034,7 +760,6 @@ class Validator {
 
   absl::Status ValidateResolvedGraphNodeTableReference(
       const ResolvedGraphNodeTableReference* node_reference,
-      const std::set<ResolvedColumn>& edge_visible_columns,
       const absl::flat_hash_map<absl::string_view, const ResolvedScan*,
                                 googlesql_base::StringViewCaseHash,
                                 googlesql_base::StringViewCaseEqual>&
@@ -1048,46 +773,34 @@ class Validator {
 
   absl::Status ValidateResolvedGraphPropertyDefinition(
       const ResolvedGraphPropertyDefinition* property_definition,
-      const std::set<ResolvedColumn>& visible_columns,
       const absl::flat_hash_map<
           absl::string_view, AnnotatedType, googlesql_base::StringViewCaseHash,
           googlesql_base::StringViewCaseEqual>& all_property_name_set);
 
   absl::Status ValidateResolvedGraphDynamicLabelSpecification(
       const ResolvedGraphDynamicLabelSpecification* label_specification,
-      bool is_node_table, const std::set<ResolvedColumn>& visible_columns);
+      bool is_node_table);
 
   absl::Status ValidateResolvedGraphDynamicPropertiesSpecification(
-      const ResolvedGraphDynamicPropertiesSpecification* property_specification,
-      const std::set<ResolvedColumn>& visible_columns);
+      const ResolvedGraphDynamicPropertiesSpecification*
+          property_specification);
 
   absl::Status ValidateResolvedGraphTableScan(
-      const ResolvedGraphTableScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedGraphTableScan* scan);
 
   absl::Status ValidateResolvedGraphElementScan(
-      const ResolvedGraphElementScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedGraphElementScan* scan);
 
-  absl::Status ValidateResolvedGraphNodeScan(
-      const ResolvedGraphNodeScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedGraphNodeScan(const ResolvedGraphNodeScan* scan);
 
-  absl::Status ValidateResolvedGraphEdgeScan(
-      const ResolvedGraphEdgeScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedGraphEdgeScan(const ResolvedGraphEdgeScan* scan);
 
-  absl::Status ValidateResolvedGraphPathScan(
-      const ResolvedGraphPathScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedGraphPathScan(const ResolvedGraphPathScan* scan);
 
-  absl::Status ValidateResolvedGraphScan(
-      const ResolvedGraphScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedGraphScan(const ResolvedGraphScan* scan);
 
   absl::Status ValidateResolvedGraphLinearScan(
-      const ResolvedGraphLinearScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedGraphLinearScan* scan);
 
   absl::Status ValidateLastGraphLinearOperator(const ResolvedScan* scan);
 
@@ -1100,22 +813,14 @@ class Validator {
   absl::Status ValidateGraphSetOperationScanStructure(
       const ResolvedSetOperationScan* scan);
 
-  absl::Status ValidateResolvedGraphRefScan(
-      const ResolvedGraphRefScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedGraphRefScan(const ResolvedGraphRefScan* scan);
 
-  absl::Status ValidateResolvedGraphCallScan(
-      const ResolvedGraphCallScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedGraphCallScan(const ResolvedGraphCallScan* scan);
 
   absl::Status ValidateResolvedGraphGetElementProperty(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedGraphGetElementProperty* get_element_prop_expr);
 
   absl::Status ValidateResolvedGraphDMLPropertyItem(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedGraphDMLPropertyItem* node);
 
   absl::Status ValidateEdgeEndpointProperties(
@@ -1124,30 +829,22 @@ class Validator {
       absl::string_view endpoint_type);
 
   absl::Status ValidateResolvedGraphInsertElement(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedGraphInsertElement* node);
 
   absl::Status ValidateResolvedGraphInsertScan(
-      const ResolvedGraphInsertScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedGraphInsertScan* scan);
 
   absl::Status ValidateResolvedGraphUpdateElement(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedGraphUpdateElement* node);
 
   absl::Status ValidateResolvedGraphUpdateScan(
-      const ResolvedGraphUpdateScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedGraphUpdateScan* scan);
 
   absl::Status ValidateResolvedGraphDeleteScan(
-      const ResolvedGraphDeleteScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedGraphDeleteScan* scan);
 
   absl::Status ValidateResolvedGraphPathPatternQuantifier(
-      const ResolvedGraphPathPatternQuantifier* quantifier,
-      const std::set<ResolvedColumn>& visible_parameters);
+      const ResolvedGraphPathPatternQuantifier* quantifier);
 
   absl::Status ValidateResolvedGraphPathSearchPrefix(
       const ResolvedGraphPathSearchPrefix* search_prefix);
@@ -1168,41 +865,27 @@ class Validator {
       const ResolvedGraphLabelNaryExpr* expr);
 
   absl::Status ValidateResolvedGraphElementIdentifier(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedGraphElementIdentifier* argument, bool is_edge);
 
   absl::Status ValidateResolvedGraphElementProperty(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedGraphElementProperty* argument);
 
   absl::Status ValidateResolvedGraphMakeElement(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedGraphMakeElement* make_graph_element);
 
   absl::Status ValidateResolvedArrayAggregate(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedArrayAggregate* array_aggregate);
 
   absl::Status ValidateResolvedGraphIsLabeledPredicate(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedGraphIsLabeledPredicate* predicate);
 
   absl::Status ValidateGraphPathMode(const ResolvedGraphPathMode* path_mode);
 
   // End of Graph related validations.
 
-  absl::Status ValidateResolvedBarrierScan(
-      const ResolvedBarrierScan* scan,
-      const std::set<ResolvedColumn>& visible_parameters);
+  absl::Status ValidateResolvedBarrierScan(const ResolvedBarrierScan* scan);
 
   absl::Status ValidateResolvedUpdateConstructor(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const ResolvedUpdateConstructor* update_constructor);
 
   // Validates that the type of `update_item_column` matches `leaf_field`, the
@@ -1215,23 +898,13 @@ class Validator {
       const google::protobuf::FieldDescriptor* leaf_field,
       ResolvedUpdateFieldItem::Operation operation);
 
-  absl::Status ValidateResolvedMakeColumnListSpec(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
-      const ResolvedMakeColumnListSpec* column_list_spec);
-
   // Validates that <expr> is a valid expression of bool type.
-  absl::Status ValidateBoolExpr(
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
-      const ResolvedExpr* expr);
+  absl::Status ValidateBoolExpr(const ResolvedExpr* expr);
 
   // Validates group threshold expression for differential privacy scans (called
   // k threshold expression in ResolvedAnonymizedAggregateScan).
   absl::Status ValidateGroupSelectionThresholdExpr(
       const ResolvedExpr* group_threshold_expr,
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       absl::Span<const std::unique_ptr<const ResolvedOption>> scan_options,
       absl::string_view expression_name);
 
@@ -1242,8 +915,6 @@ class Validator {
   // this expression.
   absl::Status ValidateGroupSelectionThresholdExprWithMinPrivacyUnitsPerGroup(
       const ResolvedExpr* group_threshold_expr,
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       const std::unique_ptr<const ResolvedOption>&
           min_privacy_units_per_group_option,
       absl::string_view expression_name);
@@ -1258,8 +929,6 @@ class Validator {
   absl::Status
   ValidateGroupSelectionThresholdExprWithoutMinPrivacyUnitsPerGroup(
       const ResolvedExpr* group_threshold_expr,
-      const std::set<ResolvedColumn>& visible_columns,
-      const std::set<ResolvedColumn>& visible_parameters,
       absl::string_view expression_name);
 
   // Validates GroupingSet and grouping columns are empty.
@@ -1453,17 +1122,6 @@ class Validator {
   // Options that disable validation of certain invariants.
   const ValidatorOptions options_;
 
-  // Checks column visibility, if `options_.validate_column_visibility` is
-  // set. Created on first use.
-  std::unique_ptr<ColumnVisibilityChecker> column_visibility_checker_;
-
-  // The number of live ScopedSkipColumnVisibilityComparison instances. When
-  // > 0, column visibility comparisons are skipped. This is a count, not a
-  // bool, because skips nest: a skipped region can validate subtrees that
-  // contain other skipped regions. ValidateFinalState checks that it's back
-  // to 0.
-  int skip_column_visibility_comparison_ = 0;
-
   ArgumentKindSet allowed_argument_kinds_;
 
   // This points to the current CREATE TABLE FUNCTION statement being validated,
@@ -1483,12 +1141,9 @@ class Validator {
 
   // State used while validating a ResolvedSubpipeline.
   struct SubpipelineInfo {
-    explicit SubpipelineInfo(absl::Span<const ResolvedColumn> input_column_list,
-                             bool input_is_ordered)
-        : column_list(input_column_list.begin(), input_column_list.end()),
-          is_ordered(input_is_ordered) {}
+    explicit SubpipelineInfo(bool input_is_ordered)
+        : is_ordered(input_is_ordered) {}
 
-    ResolvedColumnList column_list;
     bool is_ordered;
     bool saw_subpipeline_input_scan = false;
   };
@@ -1509,10 +1164,6 @@ class Validator {
   // Stack of templated call sites (functions or TVFs) that led to the body
   // currently being validated.
   std::vector<TemplatedCallInfo> templated_call_stack_;
-
-  // Pre-aggregation columns, reflecting the columns available from the related
-  // FROM clause. Captured by WITH GROUP ROWS alias.
-  std::set<ResolvedColumn> input_columns_for_group_rows_;
 
   // List of column ids seen so far. Used to ensure that every unique column
   // has a distinct id.
@@ -1563,12 +1214,9 @@ class Validator {
   // set to the formatted call stack and is printed in the error message.
   std::string templated_call_stack_string_;
 
-  // A stack set by the current GraphLinearScan(s) under validation to track
-  // their current scan that can be referenced by its child scan as input scan.
-  // The stack size increases whenever there is a new level of nested graph
-  // linear scan.
-  std::vector<const ResolvedScan*>
-      current_input_scan_in_graph_linear_scan_stack_;
+  // True if a preceding scan in an enclosing GraphLinearScan is available to be
+  // referenced by a ResolvedGraphRefScan.
+  bool has_graph_ref_input_ = false;
 
   // If true, disallow references to AGGREGATE ResolvedArgumentRefs.
   // This is set to true when validating arguments to a multi-level aggregate

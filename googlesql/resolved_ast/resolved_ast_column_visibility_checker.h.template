@@ -25,7 +25,6 @@
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "googlesql/resolved_ast/resolved_column.h"
 #include "googlesql/resolved_ast/resolved_node.h"
-#include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
 #include "absl/strings/string_view.h"
@@ -53,17 +52,7 @@ namespace googlesql {
 //
 // Column sets only flow down the tree, so a set built for a field is owned by
 // the Check method that built it, and is freed when that method returns,
-// after the field's subtree has been checked. The exception is when
-// `record_environments` is set: then all built sets are owned by the checker
-// until the next CheckRoot call, because the recorded environments are read
-// after the check.
-//
-// Recorded environments are for the Validator's comparison mode
-// (ValidatorOptions::compare_column_visibility, for tests). With
-// `record_environments`, the checker records each node's Env and each scan's
-// column_list_scope. The hand-written validator then reads them with
-// GetRecordedEnv() and checks that its own `visible_columns`,
-// `visible_parameters` and CheckColumnList sets match.
+// after the field's subtree has been checked.
 class ColumnVisibilityChecker {
  public:
   using ColumnSet = absl::flat_hash_set<ResolvedColumn>;
@@ -83,32 +72,13 @@ class ColumnVisibilityChecker {
 # endfor
   };
 
-  // The environment recorded for a node, when `record_environments` is set.
-  // See the class comment.
-  struct RecordedEnv {
-    Env env;
-    // True for scans whose column_list is checked against a
-    // `column_list_scope` (scans whose column_list isn't created).
-    bool has_column_list_scope = false;
-    // The value of `column_list_scope`, if `has_column_list_scope`. Null
-    // means the empty set.
-    const ColumnSet* column_list_scope = nullptr;
-  };
-
-  struct Options {
-    // If true, record the environment for each node checked, which can be
-    // read with GetRecordedEnv(). See the class comment.
-    bool record_environments = false;
-  };
-
-  ColumnVisibilityChecker();
-  explicit ColumnVisibilityChecker(Options options);
+  ColumnVisibilityChecker() = default;
   ColumnVisibilityChecker(const ColumnVisibilityChecker&) = delete;
   ColumnVisibilityChecker& operator=(const ColumnVisibilityChecker&) = delete;
 
   // Checks `node` (a statement, or a standalone expression) as a root, with
-  // empty VISIBLE and OUTER sets. Clears any previously recorded
-  // environments.
+  // `visible_columns` (if non-null) as the initial VISIBLE set and an empty
+  // OUTER set.
   //
   // Column visibility check failures
   // --------------------------------
@@ -122,15 +92,11 @@ class ColumnVisibilityChecker {
   //     reference, check the enclosing subquery's or lambda's parameter_list.
   //   - A scan's column_list: the scan's `column_list_scope` annotation.
   //   - Any other ResolvedColumn field: that field's `scope` annotation.
-  absl::Status CheckRoot(const ResolvedNode* node);
+  absl::Status CheckRoot(const ResolvedNode* node,
+                         const ColumnSet* visible_columns = nullptr);
 
   // The node where the last error was detected, or null.
   const ResolvedNode* error_node() const { return error_node_; }
-
-  // Returns the environment recorded for `node`, or null if it wasn't
-  // recorded. Requires `record_environments`. The result is valid until the
-  // next CheckRoot call.
-  const RecordedEnv* GetRecordedEnv(const ResolvedNode* node) const;
 
  private:
   // Owns column sets built during the check. See the class comment.
@@ -159,12 +125,6 @@ class ColumnVisibilityChecker {
   absl::Status CheckColumnList(const ResolvedScan* node,
                                const ColumnSet* scope);
 
-  // Returns the storage for sets built by a Check method: `local`, which the
-  // Check method owns, or `recorded_sets_` when recording environments.
-  ColumnSetStorage& Storage(ColumnSetStorage& local) {
-    return options_.record_environments ? recorded_sets_ : local;
-  }
-
   // Returns the column_list of `scan`'s pipe input scan as a set, or null
   // (the empty set) if it has none. A new set is stored in `owned_sets`.
   static const ColumnSet* GetPipeInputColumns(const ResolvedScan* scan,
@@ -174,11 +134,7 @@ class ColumnVisibilityChecker {
                          const ResolvedColumn& column,
                          absl::string_view set_name, const ColumnSet* set);
 
-  const Options options_;
   const ResolvedNode* error_node_ = nullptr;
-  absl::flat_hash_map<const ResolvedNode*, RecordedEnv> recorded_envs_;
-  // Owns all sets built during a check, when recording environments.
-  ColumnSetStorage recorded_sets_;
 };
 
 }  // namespace googlesql

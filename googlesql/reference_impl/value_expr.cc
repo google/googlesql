@@ -208,7 +208,7 @@ static bool MakeSubsetStructValue(
       !array_of_structs_value.type()->AsArray()->element_type()->IsStruct()) {
     return false;
   }
-  if (!column_index_list.has_value() || column_index_list.value().empty()) {
+  if (!column_index_list.has_value()) {
     return false;
   }
 

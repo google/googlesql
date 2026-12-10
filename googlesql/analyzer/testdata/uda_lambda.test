@@ -1591,9 +1591,12 @@ AS ((SELECT AggPreMap(v, FUNCTION g) FROM t_items));
 --
 ALTERNATION GROUP: FUNCTION<INT64 -> STRING>
 --
-ERROR: Lambda result type mismatch: expected INT64, found STRING [at 3:26]
+ERROR: No matching signature for aggregate function Lazy_resolution_function:AggPreMap
+  Argument types: INT64, LAMBDA
+  Signature: AggPreMap(INT64, FUNCTION<INT64->INT64>)
+    Argument 2: Lambda result type mismatch: expected INT64, found STRING [at 3:13]
 AS ((SELECT AggPreMap(v, FUNCTION g) FROM t_items));
-                         ^
+            ^
 ==
 
 # Missing lambda argument, a non-lambda where a lambda is expected, and a
@@ -1840,12 +1843,15 @@ SELECT AggPreMap(1, FUNCTION abs GROUP BY k)
 
 ==
 
-# FUNCTION reference with a coercible but different parameter type: signature
-# matching accepts it, and the lambda signature check rejects it.
+# FUNCTION reference with a coercible but different parameter type is rejected
+# by signature matching (function types require exact matches).
 [use_database=uda_lambda_db]
 CREATE TEMP FUNCTION ForwardCoercible(g FUNCTION<INT32 -> INT64>)
 AS ((SELECT AggPreMap(v, FUNCTION g) FROM t_items))
 --
-ERROR: Lambda argument type mismatch at index 0: expected INT64, found INT32 [at 2:26]
+ERROR: No matching signature for aggregate function Lazy_resolution_function:AggPreMap
+  Argument types: INT64, LAMBDA
+  Signature: AggPreMap(INT64, FUNCTION<INT64->INT64>)
+    Argument 2: Lambda argument type mismatch at index 0: expected INT64, found INT32 [at 2:13]
 AS ((SELECT AggPreMap(v, FUNCTION g) FROM t_items))
-                         ^
+            ^

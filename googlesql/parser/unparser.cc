@@ -4154,6 +4154,9 @@ void Unparser::visitASTMergeStatement(const ASTMergeStatement* node,
   println();
   print("MERGE INTO");
   node->target_path()->Accept(this, data);
+  if (node->at_version() != nullptr) {
+    node->at_version()->Accept(this, data);
+  }
   if (node->alias() != nullptr) {
     node->alias()->Accept(this, data);
   }

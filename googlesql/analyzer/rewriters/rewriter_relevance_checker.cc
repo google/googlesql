@@ -33,6 +33,7 @@
 #include "googlesql/resolved_ast/resolved_ast_visitor.h"
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "googlesql/resolved_ast/resolved_node_kind.pb.h"
+#include "absl/cleanup/cleanup.h"
 #include "absl/container/btree_set.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
@@ -69,6 +70,12 @@ class RewriteApplicabilityChecker : public ResolvedASTVisitor {
       absl::btree_set<ResolvedASTRewrite>* applicable_rewrites)
       : check_templated_function_calls_(check_templated_function_calls),
         applicable_rewrites_(applicable_rewrites) {}
+
+  // Verifies that all `VisitResolvedDeleteScan` scopes exited cleanly.
+  absl::Status CheckFinalState() const {
+    GOOGLESQL_RET_CHECK_EQ(delete_scan_count_, 0);
+    return absl::OkStatus();
+  }
 
   absl::Status VisitResolvedFlatten(const ResolvedFlatten* node) override {
     applicable_rewrites_->insert(REWRITE_FLATTEN);
@@ -414,7 +421,8 @@ class RewriteApplicabilityChecker : public ResolvedASTVisitor {
     std::vector<const ResolvedNode*> dml_scans;
     node->GetDescendantsWithKinds(
         {RESOLVED_GRAPH_INSERT_SCAN, RESOLVED_GRAPH_UPDATE_SCAN,
-         RESOLVED_GRAPH_DELETE_SCAN},
+         RESOLVED_GRAPH_DELETE_SCAN, RESOLVED_UPDATE_SCAN,
+         RESOLVED_DELETE_SCAN},
         &dml_scans);
     if (dml_scans.empty()) {
       applicable_rewrites_->insert(REWRITE_GENERALIZED_QUERY_STMT);
@@ -430,12 +438,23 @@ class RewriteApplicabilityChecker : public ResolvedASTVisitor {
     return DefaultVisit(node);
   }
 
+  absl::Status VisitResolvedDeleteScan(
+      const ResolvedDeleteScan* node) override {
+    // Track active `ResolvedDeleteScan` count with `absl::Cleanup` so every
+    // `ResolvedDeleteScan` subtree entered is decremented on exit (including on
+    // early error return), restoring the count for the enclosing tree. Still
+    // call `DefaultVisit` to detect other rewrites inside `using_scan`,
+    // `where_expr`, `returning`, etc.
+    ++delete_scan_count_;
+    absl::Cleanup cleanup = [this] { --delete_scan_count_; };
+    return DefaultVisit(node);
+  }
+
   absl::Status VisitResolvedDeleteStmt(
       const ResolvedDeleteStmt* node) override {
-    // TODO: b/535677131 - Skip `ResolvedDeleteScan` once GQL `DELETE` is
-    // supported, as `REWRITE_DML_DELETE_WITH_JOIN` only applies to top-level
-    // `DELETE` statements.
-    if (node->using_scan() != nullptr) {
+    // `REWRITE_DML_DELETE_WITH_JOIN` only applies to top-level `DELETE`
+    // statements, not `ResolvedDeleteScan` operators.
+    if (delete_scan_count_ == 0 && node->using_scan() != nullptr) {
       applicable_rewrites_->insert(REWRITE_DML_DELETE_WITH_JOIN);
     }
     return DefaultVisit(node);
@@ -452,6 +471,11 @@ class RewriteApplicabilityChecker : public ResolvedASTVisitor {
   // If true, traverse into the resolved function call for TemplatedSQLFunction
   // and TemplatedSQLTVF to check for applicable rewrites.
   bool check_templated_function_calls_;
+
+  // Count of active `ResolvedDeleteScan` visits. Because a `ResolvedDeleteScan`
+  // holds a `ResolvedDeleteStmt` in its `delete_stmt` field, skip enabling
+  // `REWRITE_DML_DELETE_WITH_JOIN` whenever this count is non-zero.
+  int delete_scan_count_ = 0;
 
   absl::btree_set<ResolvedASTRewrite>* applicable_rewrites_;
 
@@ -500,6 +524,7 @@ absl::StatusOr<absl::btree_set<ResolvedASTRewrite>> FindRelevantRewriters(
   RewriteApplicabilityChecker checker(check_templated_function_calls,
                                       &applicable_rewrites_);
   GOOGLESQL_RETURN_IF_ERROR(node->Accept(&checker));
+  GOOGLESQL_RETURN_IF_ERROR(checker.CheckFinalState());
   return applicable_rewrites_;
 }
 

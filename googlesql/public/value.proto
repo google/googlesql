@@ -135,7 +135,6 @@ message ValueProto {
     // (must have a oneof field set).
     optional ValueProto inner_value = 4;
 
-    // Dropped tag numbers from an earlier add/rollback cycle.
     reserved 1, 2;
   }
 

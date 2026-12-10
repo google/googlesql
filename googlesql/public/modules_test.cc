@@ -67,6 +67,8 @@
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "googlesql/base/file_util.h"
+#include "google/protobuf/compiler/importer.h"
+#include "google/protobuf/descriptor_database.h"
 
 namespace googlesql {
 namespace {
@@ -866,6 +868,69 @@ static std::string StatusVectorToString(absl::Span<const absl::Status> errors) {
     absl::StrAppend(&out_string, internal::StatusToString(error));
   }
   return out_string;
+}
+
+// Reports google::protobuf::compiler::Importer errors as test failures.
+class FailingMultiFileErrorCollector
+    : public google::protobuf::compiler::MultiFileErrorCollector {
+ public:
+  void RecordError(absl::string_view filename, int line, int column,
+                   absl::string_view message) override {
+    ADD_FAILURE() << "Proto import error in " << filename << ":" << line << ":"
+                  << column << ": " << message;
+  }
+};
+
+// IMPORT PROTO adds the types that the imported file exposes through 'import
+// public' unless FEATURE_DISABLE_TRANSITIVE_PUBLIC_PROTO_IMPORTS is enabled.
+TEST_F(ModuleTest, ImportProtoFollowsPublicImportsUnlessDisabled) {
+  // 'public_import_schema.proto' does not declare TestReferencedPB itself, it
+  // publicly imports 'referenced_schema.proto', which does.
+  const std::vector<std::string> module_name = {"foo", "bar"};
+  const std::string module_contents = R"sql(MODULE foo.bar;
+    IMPORT PROTO "googlesql/testdata/public_import_schema.proto";
+    CREATE PUBLIC FUNCTION ReferencedPB(a INT64) AS (
+      NEW googlesql_test.TestReferencedPB(a AS id));)sql";
+
+  const std::string source_directory =
+      googlesql_base::JoinPath(::testing::SrcDir(), "_main");
+  google::protobuf::compiler::DiskSourceTree source_tree;
+  source_tree.MapPath("", source_directory);
+  FailingMultiFileErrorCollector error_collector;
+  google::protobuf::compiler::Importer importer(&source_tree, &error_collector);
+  ASSERT_NE(
+      importer.Import("googlesql/testdata/public_import_schema.proto"),
+      nullptr);
+  google::protobuf::DescriptorPoolDatabase descriptor_database(*importer.pool());
+  google::protobuf::DescriptorPool descriptor_pool(&descriptor_database);
+
+  for (const bool disable_public_imports : {false, true}) {
+    SCOPED_TRACE(
+        absl::StrCat("disable_public_imports=", disable_public_imports));
+    if (disable_public_imports) {
+      mutable_analyzer_options()->mutable_language()->EnableLanguageFeature(
+          FEATURE_DISABLE_TRANSITIVE_PUBLIC_PROTO_IMPORTS);
+    }
+    auto fetcher = std::make_unique<testing::TestModuleContentsFetcher>(
+        &descriptor_pool, source_directory);
+    GOOGLESQL_ASSERT_OK(fetcher->AddInMemoryModule(module_name, module_contents));
+    InitModuleFactory(std::move(fetcher));
+    ModuleCatalog* module_catalog = nullptr;
+    GOOGLESQL_ASSERT_OK(module_factory()->CreateOrReturnModuleCatalog(module_name,
+                                                            &module_catalog));
+    EXPECT_TRUE(module_catalog->module_errors().empty());
+
+    const Function* function = nullptr;
+    const absl::Status status =
+        module_catalog->FindFunction({"ReferencedPB"}, &function);
+    if (disable_public_imports) {
+      EXPECT_THAT(internal::StatusToString(status),
+                  HasSubstr("googlesql_test.TestReferencedPB"));
+    } else {
+      GOOGLESQL_ASSERT_OK(status);
+      EXPECT_TRUE(function->GetSignature(0)->result_type().type()->IsProto());
+    }
+  }
 }
 
 // A ConstantEvaluator that returns an error for a specific constant value.

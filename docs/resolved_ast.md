@@ -220,7 +220,6 @@ Additional non-generated classes that are documented separately:
     <a id="ResolvedGraphIsLabeledPredicate-toc" href="#ResolvedGraphIsLabeledPredicate">ResolvedGraphIsLabeledPredicate</a>
     <a id="ResolvedGraphMakeElement-toc" href="#ResolvedGraphMakeElement">ResolvedGraphMakeElement</a>
     <a id="ResolvedLiteral-toc" href="#ResolvedLiteral">ResolvedLiteral</a>
-    <a id="ResolvedMakeColumnListSpec-toc" href="#ResolvedMakeColumnListSpec">ResolvedMakeColumnListSpec</a>
     <a id="ResolvedMakeMap-toc" href="#ResolvedMakeMap">ResolvedMakeMap</a>
     <a id="ResolvedMakeProto-toc" href="#ResolvedMakeProto">ResolvedMakeProto</a>
     <a id="ResolvedMakeStruct-toc" href="#ResolvedMakeStruct">ResolvedMakeStruct</a>
@@ -921,7 +920,13 @@ class ResolvedAggregateFunctionCall : public <a href="#ResolvedNonScalarFunction
   const <a href="#ResolvedAggregateHavingModifier">ResolvedAggregateHavingModifier</a>* having_modifier() const;
 
 <font color="brown">  // Apply ordering to the stream of input values before calling
-  // function.</font>
+  // function.
+  //
+  // When `group_by_list` is empty and this call is in a
+  // <a href="#ResolvedAggregateScanBase">ResolvedAggregateScanBase</a>&#39;s `aggregate_list`, uncorrelated column
+  // references here may only reference columns from the enclosing
+  // AggregateScan&#39;s `input_scan`, not its `group_by_list` (enforced by
+  // the validator).</font>
   const std::vector&lt;std::unique_ptr&lt;const <a href="#ResolvedOrderByItem">ResolvedOrderByItem</a>&gt;&gt;&amp; order_by_item_list() const;
   int order_by_item_list_size() const;
   const <a href="#ResolvedOrderByItem">ResolvedOrderByItem</a>* order_by_item_list(int i) const;
@@ -3860,12 +3865,15 @@ class ResolvedTerminalQueryStmt : public <a href="#ResolvedStatement">ResolvedSt
 //
 // This is used for any query containing pipe syntax operators like FORK
 // (that splits the query into multiple output tables) or terminal operators
-// like CREATE TABLE (that consume the output without returning a table).
-// See (broken link).
+// like CREATE TABLE (that consume the output without returning a table; see
+// (broken link)), or Graph DML operators (that have
+// side-effects and may either return a table or be terminal).
 //
 // This node can only occur if:
-// * FEATURE_PIPES is enabled,
-// * Some pipe operator that produces generalized output is enabled,
+// * Either:
+//   - FEATURE_PIPES is enabled and some pipe operator that produces
+//     generalized output is enabled, or
+//   - A Graph DML language feature is enabled,
 // * One of those operators occurs in the query, and
 // * <a href="#ResolvedGeneralizedQueryStmt">ResolvedGeneralizedQueryStmt</a> is in SupportedStatementKinds in
 //   LanguageOptions.
@@ -3880,7 +3888,8 @@ class ResolvedTerminalQueryStmt : public <a href="#ResolvedStatement">ResolvedSt
 //
 // Additional output tables or statement side-effects can be found
 // while traversing `query`, looking at <a href="#ResolvedGeneralizedQuerySubpipeline">ResolvedGeneralizedQuerySubpipeline</a>
-// nodes.</font>
+// nodes or scans with side-effects (such as pipe DDL/export/DML scans or
+// Graph DML scans).</font>
 class ResolvedGeneralizedQueryStmt : public <a href="#ResolvedStatement">ResolvedStatement</a> {
   static const ResolvedNodeKind TYPE = RESOLVED_GENERALIZED_QUERY_STMT;
 
@@ -5817,7 +5826,13 @@ class ResolvedInsertColumnUsingItem : public <a href="#ResolvedArgument">Resolve
   // insertion value based on an input value representing an existing
   // or default value, and the incoming new value from the insert
   // source clause.
-  // If not set, this column does not have a USING clause.</font>
+  // If not set, this column does not have a USING clause.
+  //
+  // Although the column visibility annotation on
+  // <a href="#ResolvedInsertStmt">ResolvedInsertStmt</a>::insert_column_using_list includes all target
+  // table and incoming row columns, each item&#39;s `using_expr` may only
+  // reference its own positional target and input columns (enforced by
+  // the validator).</font>
   const <a href="#ResolvedExpr">ResolvedExpr</a>* using_expr() const;
 
 <font color="brown">  // Optional inline DEFAULT expression from
@@ -5858,8 +5873,8 @@ class ResolvedInsertColumnUsingItem : public <a href="#ResolvedArgument">Resolve
 // will wrap this node to express the terminal behavior.
 //
 // For top-level INSERT statements, `table_scan` gives the table to
-// scan and creates <a href="#ResolvedColumn">ResolvedColumns</a> for its columns.  Those columns can be
-// referenced in `insert_column_list`.
+// insert into and creates <a href="#ResolvedColumn">ResolvedColumns</a> for its columns.  Those columns
+// can be referenced in `insert_column_list`.
 //
 // For nested INSERTS, there is no `table_scan` or `insert_column_list`.
 // There is implicitly a single column to insert, and its type is the
@@ -6053,7 +6068,7 @@ class ResolvedInsertStmt : public <a href="#ResolvedStatement">ResolvedStatement
 //
 // `table_scan` must be present for DELETE statement and DELETE scan, but
 // must not be present for nested DELETE. `table_scan` gives the target
-// table to scan for rows to delete.
+// table to scan to delete rows from.
 //
 // `where_expr` is required for all cases.
 //   - For DELETE statement and DELETE scan, `where_expr` acts as the join
@@ -6350,7 +6365,7 @@ class ResolvedUpdateItemElement : public <a href="#ResolvedArgument">ResolvedArg
 // UPDATE statement.
 //
 // For top-level UPDATE statements, &lt;table_scan&gt; gives the table to
-// scan and creates <a href="#ResolvedColumn">ResolvedColumns</a> for its columns.  Those columns can be
+// update and creates <a href="#ResolvedColumn">ResolvedColumns</a> for its columns.  Those columns can be
 // referenced in the &lt;update_item_list&gt;. The top-level UPDATE statement may
 // also have &lt;from_scan&gt;, the output of which is joined with
 // the &lt;table_scan&gt; using expressions in the &lt;where_expr&gt;. The columns
@@ -10040,7 +10055,10 @@ class ResolvedGraphElementType : public <a href="#ResolvedArgument">ResolvedArgu
 // &lt;node_table_identifier&gt; must be a defined node table&#39;s alias.
 // &lt;edge_table_column_list&gt; contains columns from the edge table referencing
 // corresponding node table columns at the same ordinal position in
-// &lt;node_table_column_list&gt;.</font>
+// &lt;node_table_column_list&gt;.
+// &lt;node_table_column_list&gt; may only reference columns from the `input_scan`
+// of the node table in `node_table_list` whose `alias` matches
+// &lt;node_table_identifier&gt; case-insensitively (enforced by the validator).</font>
 class ResolvedGraphNodeTableReference : public <a href="#ResolvedArgument">ResolvedArgument</a> {
   static const ResolvedNodeKind TYPE = RESOLVED_GRAPH_NODE_TABLE_REFERENCE;
 
@@ -10676,7 +10694,10 @@ class ResolvedGraphMakeElement : public <a href="#ResolvedExpr">ResolvedExpr</a>
 //  - Compute the expressions in &lt;pre_aggregate_computed_column_list&gt;,
 //    which may refer to &lt;element_column&gt; and &lt;array&gt;.
 // Then evaluate &lt;aggregate&gt; over these rows.  It may reference these
-// new columns, or any other columns in scope for this node.
+// new columns, or any other columns in scope for this node, and must
+// contain at least one uncorrelated reference to &lt;element_column&gt; or a
+// column in &lt;pre_aggregate_computed_column_list&gt; (enforced by the
+// validator).
 //
 // The aggregate input rows use the original &lt;array&gt;&#39;s order unless
 // &lt;aggregate&gt; has an ORDER BY modifier.
@@ -11107,8 +11128,10 @@ class ResolvedLogScan : public <a href="#ResolvedScan">ResolvedScan</a> {
 //
 // The subpipeline for the selected case runs over `input_scan`.
 // Its output is this node&#39;s output.
-// This node&#39;s `column_list` must be a subset of the subpipeline&#39;s final
-// column list.
+// When `selected_case` is -1, `column_list` must be a subset of
+// `input_scan`&#39;s `column_list`; otherwise, `column_list` must be a subset
+// of `if_case_list[selected_case]`&#39;s subpipeline final `column_list`
+// (enforced by the validator).
 //
 // `if_case_list` is ignorable because if `selected_case` is -1, it&#39;s
 // not necessary to look at any cases.</font>
@@ -11804,7 +11827,9 @@ class ResolvedGraphInsertElement : public <a href="#ResolvedExpr">ResolvedExpr</
 // When executed, `<a href="#ResolvedGraphInsertScan">ResolvedGraphInsertScan</a>` applies the side effects of
 // inserting these new nodes or edges into the current property graph.
 //
-// See (broken link):dml-insert for the design.</font>
+// This node is enabled by FEATURE_SQL_GRAPH_TERMINAL_INSERT and only occurs
+// inside a `<a href="#ResolvedGeneralizedQueryStmt">ResolvedGeneralizedQueryStmt</a>`, which must be enabled in
+// SupportedStatementKinds. See (broken link):dml-insert for the design.</font>
 class ResolvedGraphInsertScan : public <a href="#ResolvedScan">ResolvedScan</a> {
   static const ResolvedNodeKind TYPE = RESOLVED_GRAPH_INSERT_SCAN;
 
@@ -11947,8 +11972,9 @@ class ResolvedUpdateScan : public <a href="#ResolvedScan">ResolvedScan</a> {
 //    - Each item in `property_list` must have `property_value` set.
 //  - PROPERTY_REPLACE:
 //    - Replaces all properties on the element.
-//    - Updatable static properties not in `property_list` are set to NULL;
-//      unlisted dynamic properties are discarded.
+//    - Updatable static properties not in `property_list` are reset to
+//      DEFAULT (or NULL if no explicit default is defined); unlisted dynamic
+//      properties are discarded.
 //    - Each item in `property_list` (if any) must have `property_value` set.
 //  - PROPERTY_REMOVE:
 //    - Deletes specified dynamic properties.
@@ -12024,8 +12050,9 @@ class ResolvedGraphUpdateElement : public <a href="#ResolvedArgument">ResolvedAr
  &nbsp;(<a href="#ResolvedGraphUpdateScan-toc">tree</a>)
 
 <p><pre><code class="lang-c++"><font color="brown">// Represents a GQL SET statement or REMOVE statement. Used only when
-// FEATURE_SQL_GRAPH_TERMINAL_NON_RETURNING_UPDATE is enabled. See
-// (broken link):dml-update for more details.
+// FEATURE_SQL_GRAPH_TERMINAL_NON_RETURNING_UPDATE is enabled, and only
+// occurs inside a `<a href="#ResolvedGeneralizedQueryStmt">ResolvedGeneralizedQueryStmt</a>` (which must be enabled in
+// SupportedStatementKinds). See (broken link):dml-update for more details.
 //
 // For each input row from `input_scan`, evaluates the modifications in
 // `update_element_list` to apply property/label updates to graph elements.
@@ -12060,25 +12087,6 @@ class ResolvedGraphUpdateScan : public <a href="#ResolvedScan">ResolvedScan</a> 
 };
 </code></pre></p>
 
-### ResolvedMakeColumnListSpec
-<a id="ResolvedMakeColumnListSpec"></a>
-
-<a href="#ResolvedNode">ResolvedNode</a> &rsaquo; <a href="#ResolvedExpr">ResolvedExpr</a>  &rsaquo; ResolvedMakeColumnListSpec
- &nbsp;(<a href="#ResolvedMakeColumnListSpec-toc">tree</a>)
-
-<p><pre><code class="lang-c++"><font color="brown">// Constructs a column_list_spec object.
-// A column_list_spec is a list of unresolved column names, allowed as an
-// argument in TVFs and UNPACK expressions. The enclosed expression must
-// resolve to an array of non-empty non-null strings.
-//
-// It has type COLUMN_LIST_SPEC.</font>
-class ResolvedMakeColumnListSpec : public <a href="#ResolvedExpr">ResolvedExpr</a> {
-  static const ResolvedNodeKind TYPE = RESOLVED_MAKE_COLUMN_LIST_SPEC;
-
-  const <a href="#ResolvedExpr">ResolvedExpr</a>* column_name_list() const;
-};
-</code></pre></p>
-
 ### ResolvedGraphDeleteScan
 <a id="ResolvedGraphDeleteScan"></a>
 
@@ -12092,10 +12100,13 @@ class ResolvedMakeColumnListSpec : public <a href="#ResolvedExpr">ResolvedExpr</
 // For each row of the `input_scan`, compute columns in `delete_item_list`
 // and apply deletions to the target graph elements. The output `column_list`
 // must be a subset of the union of `input_scan`&#39;s `column_list` (excluding
-// columns referenced in `delete_item_list`) and `delete_item_list`&#39;s
-// computed columns.
+// columns referenced in `delete_item_list`, enforced by the validator) and
+// `delete_item_list`&#39;s computed columns.
 //
-// This node is enabled by FEATURE_SQL_GRAPH_TERMINAL_NON_RETURNING_DELETE.
+// This node is enabled by FEATURE_SQL_GRAPH_TERMINAL_NON_RETURNING_DELETE
+// and only occurs inside a `<a href="#ResolvedGeneralizedQueryStmt">ResolvedGeneralizedQueryStmt</a>`, which must be
+// enabled in SupportedStatementKinds.
+//
 // See (broken link):dml-delete for more details.</font>
 class ResolvedGraphDeleteScan : public <a href="#ResolvedScan">ResolvedScan</a> {
   static const ResolvedNodeKind TYPE = RESOLVED_GRAPH_DELETE_SCAN;

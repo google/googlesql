@@ -1332,6 +1332,13 @@ TEST(CreateIteratorTest, AggregateLimit) {
               StatusIs(absl::StatusCode::kOutOfRange,
                        "Limit requires non-negative count"));
 
+  // If the LIMIT is NULL, aggregation will return an error.
+  params_data = CreateTestTupleData({Int64(0), Int64(2), NullInt64()});
+  EXPECT_THAT(
+      aggregate_op->CreateIterator({&params_data},
+                                   /*num_extra_slots=*/0, &context),
+      StatusIs(absl::StatusCode::kOutOfRange, "Limit requires non-null count"));
+
   // A case without errors.
   params_data = CreateTestTupleData({Int64(0), Int64(2), Int64(100)});
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<TupleIterator> iter,

@@ -55,6 +55,7 @@
 #include "googlesql/public/types/value_equality_check_options.h"
 #include "googlesql/public/types/value_representations.h"
 #include "googlesql/public/value_content.h"
+#include "googlesql/public/variant_serialization.h"
 #include "googlesql/public/variant_value.h"
 #include "googlesql/base/case.h"
 #include "absl/algorithm/container.h"
@@ -214,28 +215,6 @@ absl::Status ValidateGraphPathElements(const GraphPathType* graph_path_type,
         next_node.GetIdentifier() == edge.GetSourceNodeIdentifier();
     GOOGLESQL_RET_CHECK(forward || backward) << "Edge must connect the previous node to "
                                       "the next node in some direction";
-  }
-  return absl::OkStatus();
-}
-
-absl::Status ValidateTypeForVariant(const Type* type,
-                                    const Type* root_type = nullptr) {
-  GOOGLESQL_RET_CHECK(type != nullptr);
-  if (root_type == nullptr) {
-    root_type = type;
-  }
-  // At the root level, direct nesting of a VARIANT is disallowed (nested
-  // variants are flattened). VARIANT is permitted inside container types (e.g.
-  // ARRAY<VARIANT>). MEASURE, ROW, and TABLE types are disallowed both at the
-  // root level and recursively within any container types.
-  if ((type == root_type && type->IsVariant()) || type->IsMeasureType() ||
-      type->IsRow() || type->IsTable()) {
-    return absl::InternalError(
-        absl::StrCat("Variant cannot be constructed using type: ",
-                     root_type->ShortTypeName(PRODUCT_INTERNAL)));
-  }
-  for (const Type* component_type : type->ComponentTypes()) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateTypeForVariant(component_type, root_type));
   }
   return absl::OkStatus();
 }
@@ -2099,6 +2078,21 @@ absl::Status Value::Serialize(ValueProto* value_proto) const {
 
 absl::StatusOr<Value> Value::Deserialize(const ValueProto& value_proto,
                                          const Type* type) {
+  return DeserializeInternal(value_proto, type, /*type_deserializer=*/nullptr);
+}
+
+absl::StatusOr<Value> Value::Deserialize(
+    const ValueProto& value_proto, const Type* type,
+    const TypeDeserializer& type_deserializer) {
+  return DeserializeInternal(value_proto, type, &type_deserializer);
+}
+
+absl::StatusOr<Value> Value::DeserializeInternal(
+    const ValueProto& value_proto, const Type* type,
+    const TypeDeserializer* type_deserializer) {
+  // TODO: Reject SQL NULL values whose type is or contains
+  // TYPE_VARIANT when `type_deserializer == nullptr` once existing internal
+  // callers migrate to the TypeDeserializer overload.
   if (value_proto.value_case() == ValueProto::VALUE_NOT_SET) {
     return Null(type);
   }
@@ -2110,8 +2104,8 @@ absl::StatusOr<Value> Value::Deserialize(const ValueProto& value_proto,
       std::vector<Value> elements;
       elements.reserve(value_proto.array_value().element().size());
       for (const auto& element : value_proto.array_value().element()) {
-        auto status_or_value =
-            Deserialize(element, type->AsArray()->element_type());
+        auto status_or_value = DeserializeInternal(
+            element, type->AsArray()->element_type(), type_deserializer);
         GOOGLESQL_RETURN_IF_ERROR(status_or_value.status());
         elements.push_back(std::move(status_or_value.value()));
       }
@@ -2132,8 +2126,9 @@ absl::StatusOr<Value> Value::Deserialize(const ValueProto& value_proto,
       }
       std::vector<Value> fields;
       for (int i = 0; i < struct_type->num_fields(); i++) {
-        auto status_or_value = Deserialize(value_proto.struct_value().field(i),
-                                           struct_type->field(i).type);
+        auto status_or_value =
+            DeserializeInternal(value_proto.struct_value().field(i),
+                                struct_type->field(i).type, type_deserializer);
         GOOGLESQL_RETURN_IF_ERROR(status_or_value.status());
         fields.emplace_back(std::move(*status_or_value));
       }
@@ -2146,12 +2141,12 @@ absl::StatusOr<Value> Value::Deserialize(const ValueProto& value_proto,
         return type->TypeMismatchError(value_proto);
       }
       const Type* element_type = type->AsRange()->element_type();
-      GOOGLESQL_ASSIGN_OR_RETURN(
-          const Value& start,
-          Deserialize(value_proto.range_value().start(), element_type));
-      GOOGLESQL_ASSIGN_OR_RETURN(
-          const Value& end,
-          Deserialize(value_proto.range_value().end(), element_type));
+      GOOGLESQL_ASSIGN_OR_RETURN(const Value& start,
+                       DeserializeInternal(value_proto.range_value().start(),
+                                           element_type, type_deserializer));
+      GOOGLESQL_ASSIGN_OR_RETURN(const Value& end,
+                       DeserializeInternal(value_proto.range_value().end(),
+                                           element_type, type_deserializer));
       return MakeRange(start, end);
     }
     case TYPE_MAP: {
@@ -2166,11 +2161,14 @@ absl::StatusOr<Value> Value::Deserialize(const ValueProto& value_proto,
                  << "Invalid MapEntry could not be deserialized: entry must "
                     "set both key and value.";
         }
-        GOOGLESQL_ASSIGN_OR_RETURN(auto deserialized_key,
-                         Deserialize(entry.key(), type->AsMap()->key_type()));
+        GOOGLESQL_ASSIGN_OR_RETURN(
+            auto deserialized_key,
+            DeserializeInternal(entry.key(), type->AsMap()->key_type(),
+                                type_deserializer));
         GOOGLESQL_ASSIGN_OR_RETURN(
             auto deserialized_value,
-            Deserialize(entry.value(), type->AsMap()->value_type()));
+            DeserializeInternal(entry.value(), type->AsMap()->value_type(),
+                                type_deserializer));
         map_entries.push_back(std::make_pair(std::move(deserialized_key),
                                              std::move(deserialized_value)));
       }
@@ -2182,9 +2180,21 @@ absl::StatusOr<Value> Value::Deserialize(const ValueProto& value_proto,
     // cannot yet delegate to the backing type.
     case TYPE_DECLARATIVE: {
       const DeclarativeType* decl_type = type->AsDeclarativeType();
-      GOOGLESQL_ASSIGN_OR_RETURN(Value backing_value,
-                       Deserialize(value_proto, decl_type->backing_type()));
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          Value backing_value,
+          DeserializeInternal(value_proto, decl_type->backing_type(),
+                              type_deserializer));
       return Declarative(decl_type, backing_value);
+    }
+    case TYPE_VARIANT: {
+      if (type_deserializer == nullptr) {
+        return absl::InvalidArgumentError(
+            "Deserializing TYPE_VARIANT requires passing a TypeDeserializer");
+      }
+      if (!value_proto.has_variant_value()) {
+        return type->TypeMismatchError(value_proto);
+      }
+      return internal::DeserializeVariantValue(value_proto, *type_deserializer);
     }
     case TYPE_COLUMN_LIST_SPEC: {
       if (!value_proto.has_column_list_spec_value()) {
@@ -2195,6 +2205,7 @@ absl::StatusOr<Value> Value::Deserialize(const ValueProto& value_proto,
           value_proto.column_list_spec_value().column_names().end());
       return MakeColumnListSpec(values::StringArray(column_names));
     }
+
     // TODO: b/365163099 - The cases above are tech debt, and should be moved
     // into their respective DeserializeValueContent implementations.
     default: {
@@ -2516,6 +2527,10 @@ class VariantRefImpl final
     return sizeof(VariantRefImpl) + inner_value_.physical_byte_size();
   }
 
+  absl::Status Serialize(ValueProto* value_proto) const override {
+    return SerializeVariantValue(inner_value_, value_proto);
+  }
+
   bool Equals(const VariantRef* other,
               const ValueEqualityCheckOptions& options) const override {
     if (this == other) return true;
@@ -2542,7 +2557,7 @@ absl::StatusOr<Value> Value::Variant(Value inner_value) {
     return inner_value;
   }
 
-  GOOGLESQL_RETURN_IF_ERROR(ValidateTypeForVariant(inner_value.type()));
+  GOOGLESQL_RETURN_IF_ERROR(internal::ValidateTypeForVariant(inner_value.type()));
   // If `inner_value` is a SQL NULL of any supported type, it is canonicalized
   // to a SQL NULL of type VARIANT (`Value::NullVariant()`).
   if (inner_value.is_null()) {

@@ -50,6 +50,8 @@ absl::btree_set<ResolvedASTRewrite> MinimalRewritesForReference() {
       REWRITE_AGGREGATION_THRESHOLD,
       REWRITE_GENERALIZED_QUERY_STMT,
       REWRITE_INLINE_SQL_VIEWS,
+      // TODO: Remove once RowType has a native implementation.
+      REWRITE_ROW_TYPE,
       // (broken link) end
       // clang-format on
   };

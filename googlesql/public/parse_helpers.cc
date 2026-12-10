@@ -324,6 +324,8 @@ absl::Status GetNextStatementProperties(
 
   statement_properties->is_create_temporary_object =
       (ast_statement_properties.create_scope == ASTCreateStatement::TEMPORARY);
+  statement_properties->is_top_level_graph_statement =
+      ast_statement_properties.is_top_level_graph_statement_syntax;
 
   // Set the statement type (DDL, DML, etc.)
   switch (ast_statement_properties.node_kind) {
@@ -456,18 +458,18 @@ absl::Status GetNextStatementProperties(
     std::unique_ptr<ASTNode> output;
     auto runtime_info = std::make_unique<ParserRuntimeInfo>();
     WarningSink warning_sink(/*consider_location=*/true);
+    int statement_end_byte_offset = 0;
     // We ignore parser errors here. GetNextStatementProperties is expected to
     // succeed and return properties on a best-effort basis even for
     // syntactically invalid statements.
     auto status = parser::ParseInternal(
-        parser::ParserMode::kStatement, resume_location.filename(),
+        parser::ParserMode::kNextStatement, resume_location.filename(),
         resume_location.input(), resume_location.byte_position(),
         parser_options.id_string_pool().get(), parser_options.arena().get(),
         parser_options.language_options(),
         parser_options.macro_expansion_mode(), parser_options.catalog(),
         &output, *runtime_info, warning_sink, &allocated_ast_nodes,
-        &ast_statement_properties,
-        /*statement_end_byte_offset=*/nullptr);
+        &ast_statement_properties, &statement_end_byte_offset);
     if (!status.ok()) {
       // Only swallow syntax errors. Any other error should be returned.
       if (status.code() != absl::StatusCode::kInvalidArgument) {
@@ -475,8 +477,8 @@ absl::Status GetNextStatementProperties(
       }
     } else {
       GOOGLESQL_RET_CHECK(output != nullptr);
-      GOOGLESQL_ASSIGN_OR_RETURN(bool has_graph_dml, HasGraphDml(output.get()));
-      if (has_graph_dml) {
+      if (HasGraphDml(output.get())) {
+        statement_properties->node_kind = RESOLVED_GENERALIZED_QUERY_STMT;
         statement_properties->statement_category = StatementProperties::DML;
       }
     }

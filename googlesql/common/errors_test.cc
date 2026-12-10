@@ -187,4 +187,25 @@ TEST(Errors, FirstCharLower) {
   EXPECT_EQ("ABC", FirstCharLower("ABC"));
 }
 
+TEST(Errors, IsSafeModeConvertibleError) {
+  EXPECT_TRUE(IsSafeModeConvertibleError(absl::InvalidArgumentError("bad")));
+  EXPECT_TRUE(IsSafeModeConvertibleError(absl::OutOfRangeError("bad")));
+
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::OkStatus()));
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::CancelledError("c")));
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::UnknownError("u")));
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::DeadlineExceededError("d")));
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::PermissionDeniedError("p")));
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::UnauthenticatedError("a")));
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::ResourceExhaustedError("r")));
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::AbortedError("ab")));
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::UnimplementedError("un")));
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::InternalError("i")));
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::UnavailableError("uv")));
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::DataLossError("dl")));
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::FailedPreconditionError("fp")));
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::NotFoundError("nf")));
+  EXPECT_FALSE(IsSafeModeConvertibleError(absl::AlreadyExistsError("ae")));
+}
+
 }  // namespace googlesql

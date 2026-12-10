@@ -141,6 +141,41 @@ absl::StatusOr<const Column*> ValidatePropertyIsWritable(
   return col;
 }
 
+// Validates that `target_column` is not an edge endpoint key column or an
+// element key column of `table`. `target_desc` describes the target being
+// modified (e.g., "update property 'id'" or "set dynamic label 'Vip'").
+absl::Status ValidateColumnIsNotKeyOrEndpointKey(
+    const Column& target_column, const GraphElementTable& table,
+    const absl::flat_hash_set<const Column*>& element_key_columns,
+    const EdgeEndpointBackingColumns& edge_endpoint_columns,
+    absl::string_view target_desc, const ASTNode* error_location) {
+  // Edge source and destination key columns cannot be updated.
+  const bool is_source_key =
+      edge_endpoint_columns.source_key_columns.contains(&target_column);
+  const bool is_dest_key =
+      edge_endpoint_columns.dest_key_columns.contains(&target_column);
+  if (is_source_key || is_dest_key) {
+    absl::string_view key_kind =
+        (is_source_key && is_dest_key)
+            ? "source and destination"
+            : (is_source_key ? "source" : "destination");
+    return MakeSqlErrorAt(error_location)
+           << "Cannot " << target_desc << " because it is backed by edge "
+           << key_kind << " key column '" << target_column.Name()
+           << "' in element table '" << table.Name() << "'";
+  }
+
+  // Element key columns cannot be updated.
+  if (element_key_columns.contains(&target_column)) {
+    return MakeSqlErrorAt(error_location)
+           << "Cannot " << target_desc
+           << " because it is backed by element key column '"
+           << target_column.Name() << "' in element table '" << table.Name()
+           << "'";
+  }
+  return absl::OkStatus();
+}
+
 // Returns an ordered de-duplicated list of requested unique label names in the
 // label filter.
 // Returns an error if the label filter is not present.
@@ -1047,31 +1082,11 @@ GraphDmlResolver::ResolveSetPropertyItemValue(
           ValidatePropertyIsWritable(*static_prop_def, ast_prop_name,
                                      /*is_insert=*/false));
 
-      // Edge source and destination key columns cannot be updated.
-      const bool is_source_key =
-          ctx.edge_endpoint_columns.source_key_columns.contains(target_column);
-      const bool is_dest_key =
-          ctx.edge_endpoint_columns.dest_key_columns.contains(target_column);
-      if (is_source_key || is_dest_key) {
-        absl::string_view key_kind =
-            (is_source_key && is_dest_key)
-                ? "source and destination"
-                : (is_source_key ? "source" : "destination");
-        return MakeSqlErrorAt(ast_prop_name)
-               << "Cannot update property '" << prop_id
-               << "' because it is backed by edge " << key_kind
-               << " key column '" << target_column->Name()
-               << "' in element table '" << ctx.table->Name() << "'";
-      }
-
-      // Element key columns cannot be updated.
-      if (ctx.element_key_columns.contains(target_column)) {
-        return MakeSqlErrorAt(ast_prop_name)
-               << "Cannot update property '" << prop_id
-               << "' because it is backed by element key column '"
-               << target_column->Name() << "' in element table '"
-               << ctx.table->Name() << "'";
-      }
+      GOOGLESQL_RETURN_IF_ERROR(ValidateColumnIsNotKeyOrEndpointKey(
+          *target_column, *ctx.table, ctx.element_key_columns,
+          ctx.edge_endpoint_columns,
+          absl::StrCat("update property '", prop_id.ToStringView(), "'"),
+          ast_prop_name));
 
       // Reject static properties that map to the dynamic label or dynamic
       // properties backing columns when those dynamic columns are also updated
@@ -1201,7 +1216,7 @@ GraphDmlResolver::ResolveSetLabelItems(
       ++dynamic_label_count;
       if (dynamic_label_count == 1) {
         // Verify once that every candidate element table supports dynamic
-        // labels with a writable backing column.
+        // labels with a writable, non-key backing column.
         for (const TargetTableUpdateContext& ctx : table_contexts) {
           if (!ctx.table->HasDynamicLabel()) {
             return MakeSqlErrorAt(label_item->label_name())
@@ -1218,6 +1233,11 @@ GraphDmlResolver::ResolveSetLabelItems(
                    << "' in element table '" << ctx.table->Name()
                    << "' is read-only";
           }
+          GOOGLESQL_RETURN_IF_ERROR(ValidateColumnIsNotKeyOrEndpointKey(
+              *ctx.updated_dynamic_label_column, *ctx.table,
+              ctx.element_key_columns, ctx.edge_endpoint_columns,
+              absl::StrCat("set dynamic label '", label_id.ToStringView(), "'"),
+              label_item->label_name()));
         }
       } else if (dynamic_label_count == 2) {
         // Verify once that no candidate element table restricts dynamic labels
@@ -1680,7 +1700,7 @@ GraphDmlResolver::ResolveRemoveLabelItems(
     }
 
     // Verify once that every candidate element table supports dynamic labels
-    // with a writable backing column.
+    // with a writable, non-key backing column.
     if (!validated_dynamic_label_tables) {
       for (const GraphElementTable* table : target_tables) {
         GOOGLESQL_RET_CHECK_NE(table, nullptr);
@@ -1700,6 +1720,17 @@ GraphDmlResolver::ResolveRemoveLabelItems(
                  << label_col->Name() << "' in element table '" << table->Name()
                  << "' is read-only";
         }
+        GOOGLESQL_ASSIGN_OR_RETURN(std::vector<const Column*> key_columns,
+                         GetElementKeyColumns(*table));
+        GOOGLESQL_ASSIGN_OR_RETURN(EdgeEndpointBackingColumns edge_endpoint_columns,
+                         GetEdgeEndpointBackingColumns(*table));
+        absl::flat_hash_set<const Column*> element_key_columns(
+            key_columns.begin(), key_columns.end());
+        GOOGLESQL_RETURN_IF_ERROR(ValidateColumnIsNotKeyOrEndpointKey(
+            *label_col, *table, element_key_columns, edge_endpoint_columns,
+            absl::StrCat("remove dynamic label '", label_id.ToStringView(),
+                         "'"),
+            label_item->label_name()));
       }
       validated_dynamic_label_tables = true;
     }

@@ -35,6 +35,7 @@
 #include "absl/memory/memory.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "googlesql/base/ret_check.h"
 #include "googlesql/base/status_macros.h"
@@ -319,7 +320,7 @@ void LookaheadTransformer::FetchNextToken(
   }
 }
 
-// Returns whether `token1` and `token2` are adjacent and `token` precedes
+// Returns whether `token1` and `token2` are adjacent and `token1` precedes
 // `token2`.
 static bool IsAdjacentPrecedingToken(
     const std::optional<TokenWithOverrideError>& token1,
@@ -332,29 +333,49 @@ static bool IsAdjacentPrecedingToken(
   if (token1->token.kind == Token::EOI || token2->token.kind == Token::EOI) {
     return false;
   }
+  // TODO: b/592302800 - Replace this temporary memory-contiguity check with
+  // proper token source tracking.
+  // If two non-empty token texts are not contiguous in memory, they cannot be
+  // adjacent in the same source buffer (e.g., separate macro/query buffers or
+  // synthesized macro tokens such as `$$IDENTIFIER`, `$0`, or spliced tokens).
+  if (!token1->token.text.empty() && !token2->token.text.empty() &&
+      token1->token.text.data() + token1->token.text.size() !=
+          token2->token.text.data()) {
+    return false;
+  }
   return token1->token.AdjacentlyPrecedes(token2->token);
 }
 
-// Merges the token texts of `token1` and `token2` into a single text. `token1`
-// and `token2` must be adjacent.
-static absl::string_view GetFusedText(const TokenWithLocation& token1,
-                                      const TokenWithLocation& token2) {
+// Merges the token texts of `token1` and `token2` into a single view.
+// Returns the other token's text directly if either is empty; otherwise
+// requires `token1.text` and `token2.text` to be contiguous in memory so the
+// returned view stays within the buffer backing `token1.text`.
+static absl::StatusOr<absl::string_view> GetFusedText(
+    const TokenWithLocation& token1, const TokenWithLocation& token2) {
+  if (token1.text.empty()) {
+    return token2.text;
+  }
+  if (token2.text.empty()) {
+    return token1.text;
+  }
+  GOOGLESQL_RET_CHECK(token1.text.data() + token1.text.size() == token2.text.data());
   absl::string_view::size_type total_size =
       token1.text.size() + token2.text.size();
   return absl::string_view(token1.text.data(), total_size);
 }
 
 // Fuses `token1` and `token2` into a new token with token kind being
-// `target_token_kind`. `token1` must precede `token2` and they must be
-// adjacent.
-static TokenWithLocation FuseTokensIntoTokenKind(
+// `target_token_kind`. `token1` must precede `token2`, they must be adjacent,
+// and if both texts are non-empty they must be contiguous in memory.
+static absl::StatusOr<TokenWithLocation> FuseTokensIntoTokenKind(
     Token target_token_kind, const TokenWithLocation& token1,
     const TokenWithLocation& token2) {
-  ABSL_DCHECK(token1.AdjacentlyPrecedes(token2));
-  return {
+  GOOGLESQL_RET_CHECK(token1.AdjacentlyPrecedes(token2));
+  GOOGLESQL_ASSIGN_OR_RETURN(absl::string_view fused_text, GetFusedText(token1, token2));
+  return TokenWithLocation{
       .kind = target_token_kind,
       .location = Location(token1.location.start(), token2.location.end()),
-      .text = GetFusedText(token1, token2),
+      .text = fused_text,
       .preceding_whitespaces = token1.preceding_whitespaces,
       // Prefer the first token's macro invocation location and stack frame if
       // present, otherwise fall back to the second token's. This matches the
@@ -368,14 +389,18 @@ static TokenWithLocation FuseTokensIntoTokenKind(
   };
 }
 
-void LookaheadTransformer::FuseLookahead1IntoCurrent(Token fused_token_kind) {
-  ABSL_DCHECK(current_token_.has_value());
-  ABSL_DCHECK(IsAdjacentPrecedingToken(current_token_, lookahead_1_));
-  current_token_->token = FuseTokensIntoTokenKind(
-      fused_token_kind, current_token_->token, lookahead_1_->token);
+absl::Status LookaheadTransformer::FuseLookahead1IntoCurrent(
+    Token fused_token_kind) {
+  GOOGLESQL_RET_CHECK(current_token_.has_value());
+  GOOGLESQL_RET_CHECK(lookahead_1_.has_value());
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      current_token_->token,
+      FuseTokensIntoTokenKind(fused_token_kind, current_token_->token,
+                              lookahead_1_->token));
   lookahead_1_ = std::move(lookahead_2_);
   lookahead_2_ = std::move(lookahead_3_);
   FetchNextToken(lookahead_2_, lookahead_3_);
+  return absl::OkStatus();
 }
 
 // Detects whether a token that could be a literal (in `lookback_token`) is
@@ -429,7 +454,8 @@ static bool IsLiteralBeforeAdjacentUnquotedIdentifier(
 // accept the sequence of tokens are identified to verify that changing the kind
 // of `token` does not break any unanticipated cases where that sequence would
 // currently be accepted.
-Token LookaheadTransformer::ApplyTokenDisambiguation(const Token token) {
+absl::StatusOr<Token> LookaheadTransformer::ApplyTokenDisambiguation(
+    const Token token) {
   switch (mode_) {
     case ParserMode::kTokenizer:
     case ParserMode::kTokenizerPreserveComments:
@@ -466,7 +492,7 @@ Token LookaheadTransformer::ApplyTokenDisambiguation(const Token token) {
         // reimplement fusions of floating point literals.
         case Token::DECIMAL_INTEGER_LITERAL:
         case Token::HEX_INTEGER_LITERAL:
-          TransformIntegerLiteral();
+          GOOGLESQL_RETURN_IF_ERROR(TransformIntegerLiteral());
           return current_token_->token.kind;
         case Token::DOT:
           return TransformDotSymbol();
@@ -912,7 +938,8 @@ Token LookaheadTransformer::ApplyTokenDisambiguation(const Token token) {
       // Adjacent "<" and ">" become "<>".
       if (Lookback1() != Token::KW_STRUCT && Lookahead1() == Token::GT &&
           IsAdjacentPrecedingToken(current_token_, lookahead_1_)) {
-        FuseLookahead1IntoCurrent(Token::KW_NOT_EQUALS_SQL_STYLE);
+        GOOGLESQL_RETURN_IF_ERROR(
+            FuseLookahead1IntoCurrent(Token::KW_NOT_EQUALS_SQL_STYLE));
       }
       return current_token_->token.kind;
     }
@@ -920,7 +947,7 @@ Token LookaheadTransformer::ApplyTokenDisambiguation(const Token token) {
       // Adjacent ">" and ">" become ">>".
       if (!IsInTemplatedTypeState() && Lookahead1() == Token::GT &&
           IsAdjacentPrecedingToken(current_token_, lookahead_1_)) {
-        FuseLookahead1IntoCurrent(Token::KW_SHIFT_RIGHT);
+        GOOGLESQL_RETURN_IF_ERROR(FuseLookahead1IntoCurrent(Token::KW_SHIFT_RIGHT));
       }
       return current_token_->token.kind;
     }
@@ -943,7 +970,7 @@ Token LookaheadTransformer::ApplyTokenDisambiguation(const Token token) {
     }
     case Token::DECIMAL_INTEGER_LITERAL:
     case Token::HEX_INTEGER_LITERAL: {
-      TransformIntegerLiteral();
+      GOOGLESQL_RETURN_IF_ERROR(TransformIntegerLiteral());
       return current_token_->token.kind;
     }
     case Token::DOT: {
@@ -1113,9 +1140,9 @@ static bool IsPlusOrMinus(Token token_kind) {
   return token_kind == Token::PLUS || token_kind == Token::MINUS;
 }
 
-bool LookaheadTransformer::FuseExponentPartIntoFloatingPointLiteral() {
+absl::Status LookaheadTransformer::FuseExponentPartIntoFloatingPointLiteral() {
   if (!IsAdjacentPrecedingToken(current_token_, lookahead_1_)) {
-    return false;
+    return absl::OkStatus();
   }
   switch (Lookahead1()) {
     case Token::STANDALONE_EXPONENT_SIGN: {
@@ -1123,32 +1150,32 @@ bool LookaheadTransformer::FuseExponentPartIntoFloatingPointLiteral() {
       // integer following it to form floats like "E+10".
       if (!IsPlusOrMinus(Lookahead2()) ||
           !IsAdjacentPrecedingToken(lookahead_1_, lookahead_2_)) {
-        return false;
+        return absl::OkStatus();
       }
       if (Lookahead3() != Token::DECIMAL_INTEGER_LITERAL ||
           !IsAdjacentPrecedingToken(lookahead_2_, lookahead_3_)) {
-        return false;
+        return absl::OkStatus();
       }
       // Now we have adjacent tokens that can form the exponential part of a
       // floating point literal, for example "E+10". Fuse the three tokens
       // together.
-      FuseLookahead1IntoCurrent(Token::FLOATING_POINT_LITERAL);
-      FuseLookahead1IntoCurrent(Token::FLOATING_POINT_LITERAL);
-      FuseLookahead1IntoCurrent(Token::FLOATING_POINT_LITERAL);
-      return true;
+      GOOGLESQL_RETURN_IF_ERROR(FuseLookahead1IntoCurrent(Token::FLOATING_POINT_LITERAL));
+      GOOGLESQL_RETURN_IF_ERROR(FuseLookahead1IntoCurrent(Token::FLOATING_POINT_LITERAL));
+      GOOGLESQL_RETURN_IF_ERROR(FuseLookahead1IntoCurrent(Token::FLOATING_POINT_LITERAL));
+      return absl::OkStatus();
     }
     case Token::EXP_IN_FLOAT_NO_SIGN: {
       // For example "E10".
-      FuseLookahead1IntoCurrent(Token::FLOATING_POINT_LITERAL);
-      return true;
+      GOOGLESQL_RETURN_IF_ERROR(FuseLookahead1IntoCurrent(Token::FLOATING_POINT_LITERAL));
+      return absl::OkStatus();
     }
     default: {
-      return false;
+      return absl::OkStatus();
     }
   }
 }
 
-Token LookaheadTransformer::TransformDotSymbol() {
+absl::StatusOr<Token> LookaheadTransformer::TransformDotSymbol() {
   if (LookbackTokenCanBeBeforeDotInPathExpression(Lookback1())) {
     // This dot is part of a path expression, return '.' directly.
     current_token_->lookback_override = Token::LB_DOT_IN_PATH_EXPRESSION;
@@ -1159,28 +1186,28 @@ Token LookaheadTransformer::TransformDotSymbol() {
     // This dot is the start of a floating point literal, e.g. ".1". Fuse it
     // with the integer literal and potentially an exponent part after it, if it
     // exists.
-    FuseLookahead1IntoCurrent(Token::FLOATING_POINT_LITERAL);
-    FuseExponentPartIntoFloatingPointLiteral();
+    GOOGLESQL_RETURN_IF_ERROR(FuseLookahead1IntoCurrent(Token::FLOATING_POINT_LITERAL));
+    GOOGLESQL_RETURN_IF_ERROR(FuseExponentPartIntoFloatingPointLiteral());
     return Token::FLOATING_POINT_LITERAL;
   }
   return Token::DOT;
 }
 
-void LookaheadTransformer::TransformIntegerLiteral() {
+absl::Status LookaheadTransformer::TransformIntegerLiteral() {
   Token initial_kind = current_token_->token.kind;
-  ABSL_DCHECK(initial_kind == Token::DECIMAL_INTEGER_LITERAL ||
-         initial_kind == Token::HEX_INTEGER_LITERAL);
+  GOOGLESQL_RET_CHECK(initial_kind == Token::DECIMAL_INTEGER_LITERAL ||
+            initial_kind == Token::HEX_INTEGER_LITERAL);
 
   if (Lookback1() == Token::LB_DOT_IN_PATH_EXPRESSION) {
     // Integer literals, for example "123" or "0x01", and identifiers that start
     // with digits, for example "123abc" are allowed in path expressions.
     if (IsKeywordOrUnquotedIdentifier(lookahead_1_->token) &&
         IsAdjacentPrecedingToken(current_token_, lookahead_1_)) {
-      FuseLookahead1IntoCurrent(Token::IDENTIFIER);
+      GOOGLESQL_RETURN_IF_ERROR(FuseLookahead1IntoCurrent(Token::IDENTIFIER));
     } else {
       current_token_->token.kind = Token::IDENTIFIER;
     }
-    return;
+    return absl::OkStatus();
   }
   // Converts Token::DECIMAL_INTEGER_LITERAL and Token::HEX_INTEGER_LITERAL to
   // be Token::INTEGER_LITERAL.
@@ -1188,32 +1215,34 @@ void LookaheadTransformer::TransformIntegerLiteral() {
   // Decimal integers can be the start of a floating point literal, hex integers
   // cannot.
   if (initial_kind != Token::DECIMAL_INTEGER_LITERAL) {
-    return;
+    return absl::OkStatus();
   }
   switch (Lookahead1()) {
     case Token::DOT:
       if (!IsAdjacentPrecedingToken(current_token_, lookahead_1_)) {
-        return;
+        return absl::OkStatus();
       }
       // This is a floating point literal, for example "1.". Check whether it
       // has (1) digits after the floating point, and (2) an exponent part.
-      FuseLookahead1IntoCurrent(Token::FLOATING_POINT_LITERAL);
+      GOOGLESQL_RETURN_IF_ERROR(FuseLookahead1IntoCurrent(Token::FLOATING_POINT_LITERAL));
       if (Lookahead1() == Token::DECIMAL_INTEGER_LITERAL &&
           IsAdjacentPrecedingToken(current_token_, lookahead_1_)) {
         // The floating point literal has digits after the dot, e.g. "1.1".
-        FuseLookahead1IntoCurrent(Token::FLOATING_POINT_LITERAL);
+        GOOGLESQL_RETURN_IF_ERROR(
+            FuseLookahead1IntoCurrent(Token::FLOATING_POINT_LITERAL));
       }
       // Check whether it has an exponent part as well.
-      FuseExponentPartIntoFloatingPointLiteral();
-      return;
+      GOOGLESQL_RETURN_IF_ERROR(FuseExponentPartIntoFloatingPointLiteral());
+      return absl::OkStatus();
     case Token::EXP_IN_FLOAT_NO_SIGN:
     case Token::STANDALONE_EXPONENT_SIGN:
       // This can be a floating point literal without dot, e.g. "2E10".
-      FuseExponentPartIntoFloatingPointLiteral();
+      GOOGLESQL_RETURN_IF_ERROR(FuseExponentPartIntoFloatingPointLiteral());
       break;
     default:
       break;
   }
+  return absl::OkStatus();
 }
 
 Token LookaheadTransformer::Lookahead1() const {
@@ -1269,8 +1298,14 @@ Token LookaheadTransformer::GetNextToken(absl::string_view* text,
   lookahead_2_ = std::move(lookahead_3_);
   FetchNextToken(lookahead_2_, lookahead_3_);
 
-  current_token_->token.kind =
+  absl::StatusOr<Token> disambiguated_kind =
       ApplyTokenDisambiguation(current_token_->token.kind);
+  if (disambiguated_kind.ok()) {
+    current_token_->token.kind = *disambiguated_kind;
+  } else {
+    current_token_->token.kind = Token::EOI;
+    current_token_->error = std::move(disambiguated_kind).status();
+  }
   // If the current token is Token::EOI after disambiguation, set all the
   // lookaheads to be the same as `current_token_` so that future calls to
   // GetNextToken() and GetOverrideError() return the same token kind and error.

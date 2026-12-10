@@ -409,8 +409,9 @@ message ResolvedGraphUpdateElementEnums {
     PROPERTY_NO_UPDATE = 1;
     // Update existing properties or add dynamic properties.
     PROPERTY_SET = 2;
-    // Replace all properties, setting unlisted static properties to NULL and
-    // discarding unlisted dynamic properties.
+    // Replace all properties, resetting unlisted updatable static properties to
+    // DEFAULT (or NULL if no explicit default is defined) and discarding
+    // unlisted dynamic properties.
     PROPERTY_REPLACE = 3;
     // Delete specified dynamic properties.
     PROPERTY_REMOVE = 4;

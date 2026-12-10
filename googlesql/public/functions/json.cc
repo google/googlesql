@@ -39,6 +39,7 @@
 #include "googlesql/public/value.h"
 #include "absl/base/optimization.h"
 #include "absl/container/btree_set.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/functional/function_ref.h"
 #include "googlesql/base/check.h"
@@ -76,6 +77,10 @@ struct JsonPathStackFrame {
   // The JSON node in the input document currently being inspected at
   // `step_idx`.
   JSONValueConstRef node;
+  // When set, this frame is a post-order exit marker for `(step_idx, node)`
+  // recording `matches.size()` before expanding its subtree, so dead (0-match)
+  // states can be memoized without altering duplicate-match semantics.
+  std::optional<size_t> exit_matches_before = std::nullopt;
 };
 
 // Pushes the direct child matches of `path.steps()[step_idx]` at `node` onto
@@ -366,14 +371,39 @@ class WildcardJsonPathEvaluator final : public JsonPathEvaluator {
 
 namespace json_internal {
 
-std::vector<JSONValueConstRef> EvaluateJsonPath(
-    const ParsedJsonPath& path, JSONValueConstRef input,
-    std::optional<size_t> max_matches) {
+struct JsonPathNodeIdentity {
+  static const void* Get(JSONValueConstRef ref) { return ref.impl_; }
+};
+
+std::vector<JSONValueConstRef> EvaluateJsonPath(const ParsedJsonPath& path,
+                                                JSONValueConstRef input,
+                                                size_t max_matches) {
   ABSL_DCHECK(!path.steps().empty() && path.steps()[0].is_root());
   std::vector<JSONValueConstRef> matches;
-  if (max_matches.has_value() && *max_matches == 0) {
+  if (max_matches == 0) {
     return matches;
   }
+
+  // Only container nodes at descendant (`..`) steps from the 2nd descendant
+  // step onward can reconverge on the same `(step_idx, node)` state via
+  // multiple stay/advance combinations. To preserve RFC 9535 duplicate-match
+  // semantics (no deduplication of overlapping subtrees), we memoize only dead
+  // (0-match) states. Any live state produces at least 1 match per expansion,
+  // so it can be re-expanded at most `max_matches` times, bounding total work
+  // to O(max_matches * |steps| * |nodes|). Because dead-state memoization does
+  // not alter results, we lazily activate it only after
+  // `kLazyMemoizationPopThreshold` pops at eligible states, avoiding hash-table
+  // overhead on small documents.
+  //
+  // NOTE: states are keyed by underlying node pointer identity rather than
+  // `JSONValueConstRef` (whose `==` compares deep JSON values, not node
+  // identity).
+  constexpr size_t kLazyMemoizationPopThreshold = 64;
+  const std::optional<size_t> second_descendant_step_idx =
+      path.second_descendant_step_idx();
+  size_t eligible_pops = 0;
+  absl::flat_hash_set<std::pair<size_t, const void*>> dead_states;
+
   std::vector<JsonPathStackFrame> stack;
   stack.push_back({.step_idx = 1, .node = input});
 
@@ -381,18 +411,45 @@ std::vector<JSONValueConstRef> EvaluateJsonPath(
     JsonPathStackFrame frame = stack.back();
     stack.pop_back();
 
+    // Post-order exit: record as dead if this subtree yielded 0 matches.
+    if (frame.exit_matches_before.has_value()) {
+      if (matches.size() == *frame.exit_matches_before) {
+        dead_states.emplace(frame.step_idx,
+                            JsonPathNodeIdentity::Get(frame.node));
+      }
+      continue;
+    }
+
+    // Record match when all path steps have been satisfied.
     if (frame.step_idx >= path.steps().size()) {
       matches.push_back(frame.node);
-      if (max_matches.has_value() && matches.size() >= *max_matches) {
+      if (matches.size() >= max_matches) {
         break;
       }
       continue;
     }
 
+    // Lazily memoize dead states on reconvergent container steps.
+    const bool is_descendant_step =
+        path.steps()[frame.step_idx].is_descendant();
+    if (second_descendant_step_idx.has_value() &&
+        frame.step_idx >= *second_descendant_step_idx && is_descendant_step &&
+        (frame.node.IsObject() || frame.node.IsArray()) &&
+        ++eligible_pops >= kLazyMemoizationPopThreshold) {
+      if (dead_states.contains(
+              {frame.step_idx, JsonPathNodeIdentity::Get(frame.node)})) {
+        continue;
+      }
+      // Push post-order exit marker to pop once this subtree finishes.
+      stack.push_back({.step_idx = frame.step_idx,
+                       .node = frame.node,
+                       .exit_matches_before = matches.size()});
+    }
+
     // Push descendant recursion frames first so they are popped *after* any
     // direct matches of `steps[frame.step_idx]` at `frame.node` (preserving
     // depth-first pre-order traversal).
-    if (path.steps()[frame.step_idx].is_descendant()) {
+    if (is_descendant_step) {
       PushDescendantChildFrames(frame.step_idx, frame.node, stack);
     }
     PushDirectStepMatches(path, frame.step_idx, frame.node, stack);
@@ -2028,23 +2085,20 @@ std::vector<JSONValueConstRef> JsonFlatten(JSONValueConstRef input) {
   stack.push({input, 0});
 
   while (!stack.empty()) {
-    ArrayContext& top = stack.top();
-    while (top.index < top.array.GetArraySize()) {
-      JSONValueConstRef element = top.array.GetArrayElement(top.index++);
-      if (top.index >= top.array.GetArraySize()) {
-        // Pop the current array context off the stack once we have visited all
-        // of its elements.
-        stack.pop();
-      }
+    JSONValueConstRef element =
+        stack.top().array.GetArrayElement(stack.top().index++);
+    if (stack.top().index >= stack.top().array.GetArraySize()) {
+      // Pop the current array context off the stack once we have visited all
+      // of its elements.
+      stack.pop();
+    }
 
-      if (!element.IsArray()) {
-        result.push_back(element);
-      } else if (element.GetArraySize() > 0) {
-        // Push a new context onto the stack, and break out of this loop so we
-        // start traversing the nested array.
-        stack.push({element, 0});
-        break;
-      }
+    if (!element.IsArray()) {
+      result.push_back(element);
+    } else if (element.GetArraySize() > 0) {
+      // Push a new context onto the stack so the next iteration starts
+      // traversing the nested array.
+      stack.push({element, 0});
     }
   }
 

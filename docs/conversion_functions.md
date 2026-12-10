@@ -1621,29 +1621,31 @@ GoogleSQL supports [casting][con-func-cast] to `MAP`. The
 **Examples**
 
 ```googlesql
+WITH t AS
+  (SELECT MAP_FROM_ARRAY([('x', 1), ('y', 2), ('z', 3)]) AS input_map)
 SELECT
   CAST(input_map AS MAP<BYTES, INT64>) AS results
-FROM
-  MAP_FROM_ARRAY([('x', 1), ('y', 2), ('z', 3)]) AS input_map;
+FROM t;
 
 /*-----------------------------+
  | results                     |
  +-----------------------------+
- | {b'x': 1, b'y': 2, b'z': 3} |
+ | {b"x": 1, b"y": 2, b"z": 3} |
  +-----------------------------*/
 ```
 
 ```googlesql
+WITH t AS
+  (SELECT MAP_FROM_ARRAY([(b'x', b'\x41'), (b'y', b'\x42')]) AS input_map)
 SELECT
   CAST(input_map AS MAP<STRING, STRING>) AS results
-FROM
-  MAP_FROM_ARRAY([(b'x', b'\x41'), (b'y', b'\x42')]) AS input_map;
+FROM t;
 
-/*----------------------------+
- | results                    |
- +----------------------------+
- | {"x": "\x41", "y": "\x42"} |
- +----------------------------*/
+/*----------------------+
+ | results              |
+ +----------------------+
+ | {"x": "A", "y": "B"} |
+ +----------------------*/
 ```
 
 ### CAST AS NUMERIC 

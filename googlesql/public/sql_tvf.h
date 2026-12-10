@@ -25,11 +25,14 @@
 #include "googlesql/public/catalog.h"
 #include "googlesql/public/error_helpers.h"
 #include "googlesql/public/function_signature.h"
+#include "googlesql/public/id_string.h"
 #include "googlesql/public/parse_resume_location.h"
 #include "googlesql/public/table_valued_function.h"
 #include "googlesql/public/types/type_factory.h"
+#include "googlesql/public/value.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 
 // This file is includes interfaces and classes related to NON-templated SQL
@@ -116,6 +119,18 @@ class SQLTableValuedFunctionInterface : public TableValuedFunction {
   // (for example, if it is a CREATE TABLE instead of a SELECT statement).
   // If 'message' is not empty, appends it to the end of the error string.
   absl::Status MakeTVFQueryAnalysisError(absl::string_view message = "") const;
+
+  // Returns the call-site value of the scalar argument `tvf_arg_type` of type
+  // COLUMN_LIST_SPEC, named `tvf_arg_name` in the signature. The value is
+  // needed to resolve UNPACK (`**`) expressions over the argument in the body;
+  // values of other argument types are intentionally not passed into body
+  // resolution. Returns an error if the argument has no literal value: an
+  // analysis-constant expression of type COLUMN_LIST_SPEC that is not folded
+  // into a literal (e.g. a field of a STRUCT constructor) satisfies
+  // `must_be_analysis_constant`, but the body cannot be resolved without the
+  // concrete column names.
+  absl::StatusOr<Value> GetColumnListSpecArgumentValue(
+      const TVFInputArgumentType& tvf_arg_type, IdString tvf_arg_name) const;
 
   // Performs some quick sanity checks on the function signature before starting
   // nested analysis.

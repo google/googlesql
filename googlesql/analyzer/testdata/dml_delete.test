@@ -2027,8 +2027,8 @@ DeleteStmt
                   |       +-type=BOOL
                   |       +-subquery_type=EXISTS
                   |       +-parameter_list=
-                  |       | +-ColumnRef(type=ARRAY<INT64>, column=$subquery1.array_to_search#25)
                   |       | +-ColumnRef(type=INT32, column=SimpleTypes.int32#1, is_correlated=TRUE)
+                  |       | +-ColumnRef(type=ARRAY<INT64>, column=$subquery1.array_to_search#25)
                   |       +-subquery=
                   |         +-ProjectScan
                   |           +-column_list=[$expr_subquery.$col1#27]
@@ -2116,6 +2116,101 @@ WHERE
                          1 AS a_8
                   )) AS a_6
          )
+    |> SELECT
+         NULL
+  );
+==
+
+# EXPLAIN DELETE with USING and REWRITE_DML_DELETE_WITH_JOIN
+[language_features=MAXIMUM,+DML_DELETE_WITH_JOIN]
+[enabled_ast_rewrites=DEFAULTS,+DML_DELETE_WITH_JOIN]
+[show_sqlbuilder_output]
+EXPLAIN DELETE SimpleTypes USING KeyValue
+WHERE SimpleTypes.int64 = KeyValue.Key
+--
+ExplainStmt
++-statement=
+  +-DeleteStmt
+    +-table_scan=
+    | +-TableScan(column_list=[SimpleTypes.int64#2], table=SimpleTypes, column_index_list=[1])
+    +-column_access_list=READ
+    +-where_expr=
+    | +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+    |   +-ColumnRef(type=INT64, column=SimpleTypes.int64#2)
+    |   +-ColumnRef(type=INT64, column=KeyValue.Key#20)
+    +-using_scan=
+      +-TableScan(column_list=[KeyValue.Key#20], table=KeyValue, column_index_list=[0])
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+EXPLAIN
+DELETE SimpleTypes AS simpletypes_1
+USING
+  KeyValue
+WHERE
+  (simpletypes_1.int64) = (KeyValue.Key);
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+EXPLAIN
+DELETE SimpleTypes AS simpletypes_1
+USING
+  (
+    FROM
+      KeyValue
+    |> SELECT
+         KeyValue.Key AS a_2
+    |> AS keyvalue_3
+  )
+WHERE
+  (simpletypes_1.int64) = (keyvalue_3.a_2);
+
+[REWRITTEN AST]
+ExplainStmt
++-statement=
+  +-DeleteStmt
+    +-table_scan=
+    | +-TableScan(column_list=[SimpleTypes.int64#2], table=SimpleTypes, column_index_list=[1])
+    +-column_access_list=READ
+    +-where_expr=
+      +-SubqueryExpr
+        +-type=BOOL
+        +-subquery_type=EXISTS
+        +-parameter_list=
+        | +-ColumnRef(type=INT64, column=SimpleTypes.int64#2)
+        +-subquery=
+          +-FilterScan
+            +-input_scan=
+            | +-TableScan(column_list=[KeyValue.Key#20], table=KeyValue, column_index_list=[0])
+            +-filter_expr=
+              +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+                +-ColumnRef(type=INT64, column=SimpleTypes.int64#2, is_correlated=TRUE)
+                +-ColumnRef(type=INT64, column=KeyValue.Key#20)
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+EXPLAIN
+DELETE SimpleTypes AS simpletypes_1
+WHERE
+  EXISTS(
+    SELECT
+      NULL
+    FROM
+      KeyValue
+    WHERE
+      (simpletypes_1.int64) = (KeyValue.Key)
+  );
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+EXPLAIN
+DELETE SimpleTypes AS simpletypes_1
+WHERE
+  EXISTS(
+    FROM
+      KeyValue
+    |> WHERE
+         (simpletypes_1.int64) = (KeyValue.Key)
     |> SELECT
          NULL
   );

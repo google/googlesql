@@ -17,6 +17,9 @@
 #ifndef GOOGLESQL_PUBLIC_FUNCTIONS_JARO_WINKLER_H_
 #define GOOGLESQL_PUBLIC_FUNCTIONS_JARO_WINKLER_H_
 
+#include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <optional>
 
 #include "absl/status/statusor.h"
@@ -29,7 +32,8 @@ namespace functions {
 // as a value in the range [0.0, 1.0].
 //
 // Strings are decoded and compared as UTF-8 Unicode code points. Returns an
-// `absl::OutOfRangeError` if either input string contains invalid UTF-8.
+// `absl::OutOfRangeError` if either input string contains invalid UTF-8 or is
+// longer than INT32_MAX bytes.
 //
 // Optional parameters:
 // - `prefix_scaling_factor`: Scaling factor `p` for the Winkler prefix boost.
@@ -47,7 +51,8 @@ absl::StatusOr<double> JaroWinklerSimilarity(
 // Returns the Jaro-Winkler similarity score between two byte sequences `s0` and
 // `s1` as a value in the range [0.0, 1.0].
 //
-// Sequences are compared byte-by-byte.
+// Sequences are compared byte-by-byte. Returns an `absl::OutOfRangeError` if
+// either sequence is longer than INT32_MAX bytes.
 //
 // Optional parameters:
 // - `prefix_scaling_factor`: Scaling factor `p` for the Winkler prefix boost.
@@ -61,6 +66,29 @@ absl::StatusOr<double> JaroWinklerSimilarityBytes(
     absl::string_view s0, absl::string_view s1,
     std::optional<double> prefix_scaling_factor = std::nullopt,
     std::optional<double> prefix_boost_threshold = std::nullopt);
+
+namespace internal {
+
+// The longest input supported by JaroWinklerSimilarity and
+// JaroWinklerSimilarityBytes, in bytes. Positions inside an input are stored in
+// 32 bits, and the ICU macros that decode UTF-8 take int32_t offsets.
+inline constexpr size_t kJaroWinklerMaxInputSize =
+    std::numeric_limits<int32_t>::max();
+
+// Internal entry points accepting a configurable maximum input size (clamped to
+// kJaroWinklerMaxInputSize) so tests can exercise input-size validation without
+// allocating >2 GiB inputs.
+absl::StatusOr<double> JaroWinklerSimilarityWithMaxInputSize(
+    absl::string_view s0, absl::string_view s1,
+    std::optional<double> prefix_scaling_factor,
+    std::optional<double> prefix_boost_threshold, size_t max_input_size);
+
+absl::StatusOr<double> JaroWinklerSimilarityBytesWithMaxInputSize(
+    absl::string_view s0, absl::string_view s1,
+    std::optional<double> prefix_scaling_factor,
+    std::optional<double> prefix_boost_threshold, size_t max_input_size);
+
+}  // namespace internal
 
 }  // namespace functions
 }  // namespace googlesql

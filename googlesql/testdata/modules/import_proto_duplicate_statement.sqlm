@@ -1,0 +1,16 @@
+-- A module for use in test case:
+--
+--    googlesql/common/testdata/import_public_proto.module_test
+--
+-- The same proto file appears in two IMPORT PROTO statements.  Duplicate
+-- imports of equivalent types are allowed without error.
+
+MODULE import_proto_duplicate_statement;
+
+IMPORT PROTO 'googlesql/testdata/referenced_schema.proto';
+IMPORT PROTO 'googlesql/testdata/referenced_schema.proto';
+
+CREATE PUBLIC FUNCTION TestReferencedPB(a int64)
+AS (
+  NEW googlesql_test.TestReferencedPB(a AS id)
+);

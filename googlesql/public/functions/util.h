@@ -17,10 +17,12 @@
 #ifndef GOOGLESQL_PUBLIC_FUNCTIONS_UTIL_H_
 #define GOOGLESQL_PUBLIC_FUNCTIONS_UTIL_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
 #include "absl/base/attributes.h"
+#include "absl/base/optimization.h"
 #include "absl/numeric/int128.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
@@ -124,6 +126,47 @@ absl::Status CreateFunctionError(absl::string_view msg);
 // else returns an error.
 absl::Status ValidatePositionAndOccurrence(int64_t position,
                                            int64_t occurrence);
+
+// Maximum capacity retained when reusing a SPLIT output buffer across calls.
+// Larger buffers (from outlier rows or failed bounded splits) are freed so one
+// large row does not pin memory for subsequent calls.
+inline constexpr size_t kMaxRetainedSplitCapacity = 4096;
+
+template <class Container>
+void PrepareSplitOutput(Container* out) {
+  if (ABSL_PREDICT_FALSE(out->capacity() > kMaxRetainedSplitCapacity)) {
+    Container().swap(*out);
+  } else {
+    out->clear();
+  }
+}
+
+// Exceeding `max_elements` is a resource limit rather than a data error, so it
+// returns RESOURCE_EXHAUSTED (which SAFE error modes do not convert to NULL)
+// instead of the OUT_OF_RANGE used for invalid inputs.
+template <class Container>
+ABSL_ATTRIBUTE_NOINLINE bool SplitMaxElementsExceededError(
+    int64_t max_elements, Container* out, absl::Status* error) {
+  PrepareSplitOutput(out);
+  if (error != nullptr) {
+    error->Update(absl::ResourceExhaustedError(absl::StrCat(
+        "Result of SPLIT function exceeds the maximum allowed number of "
+        "elements (",
+        max_elements, ")")));
+  }
+  return false;
+}
+
+template <class Container>
+ABSL_ATTRIBUTE_NOINLINE bool SplitNegativeMaxElementsError(
+    int64_t max_elements, Container* out, absl::Status* error) {
+  PrepareSplitOutput(out);
+  if (error != nullptr) {
+    error->Update(absl::InternalError(absl::StrCat(
+        "Invalid max_elements (", max_elements, "): must be non-negative")));
+  }
+  return false;
+}
 
 }  // namespace internal
 }  // namespace functions

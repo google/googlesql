@@ -1042,6 +1042,9 @@ static absl::Status SaveToImpl(
       TVFGraphProto* graph_proto = arg_proto->mutable_graph_argument();
       graph_proto->set_name(arg.graph().graph()->Name());
       graph_proto->set_full_name(arg.graph().graph()->FullName());
+    } else if (arg.is_lambda()) {
+      GOOGLESQL_RETURN_IF_ERROR(arg.lambda().Serialize(
+          file_descriptor_set_map, arg_proto->mutable_lambda_argument()));
     } else {
       GOOGLESQL_ASSIGN_OR_RETURN(const InputArgumentType& arg_type,
                        arg.GetScalarArgType());
@@ -1116,6 +1119,14 @@ absl::StatusOr<std::shared_ptr<TVFSignature>> RestoreFromImpl(
         argument.graph_argument().full_name(), '.');
       GOOGLESQL_RETURN_IF_ERROR(params.catalog->FindPropertyGraph(path, graph));
       input_args.push_back(TVFInputArgumentType(TVFGraphArgument(graph)));
+    } else if (argument.has_lambda_argument()) {
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          std::unique_ptr<FunctionArgumentType> lambda_type,
+          FunctionArgumentType::Deserialize(
+              argument.lambda_argument(),
+              TypeDeserializer(params.type_factory, params.pools)));
+      GOOGLESQL_RET_CHECK(lambda_type->IsLambda());
+      input_args.push_back(TVFInputArgumentType::MakeLambda(*lambda_type));
     } else {
       const ValueWithTypeProto& scalar_arg = argument.scalar_argument();
       GOOGLESQL_ASSIGN_OR_RETURN(
@@ -1413,6 +1424,10 @@ static std::string ToStringImpl(ResolvedUpdateFieldItemEnums::Operation operatio
   return absl::StrCat("INVALID_OPERATION(", operation, ")");
 }
 
+}  // anonymous namespace
+
+namespace resolved_ast_internal {
+
 absl::Status AcceptCorrelationChild(
     bool enters_scope, const ResolvedNode* child,
     absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list,
@@ -1420,12 +1435,21 @@ absl::Status AcceptCorrelationChild(
   if (!enters_scope) {
     return child->Accept(visitor);
   }
+  if (!visitor->options_.visit_correlation_children) {
+    return absl::OkStatus();
+  }
+  struct ScopedDepth {
+    int& depth;
+    explicit ScopedDepth(int& depth) : depth(depth) { ++depth; }
+    ~ScopedDepth() { --depth; }
+  };
+  ScopedDepth depth_guard(visitor->correlation_scope_depth_);
   GOOGLESQL_RETURN_IF_ERROR(visitor->EnterCorrelationScope(parameter_list));
   GOOGLESQL_RETURN_IF_ERROR(child->Accept(visitor));
   return visitor->ExitCorrelationScope(parameter_list);
 }
 
-}  // anonymous namespace
+}  // namespace resolved_ast_internal
 
 {#
    This is used in RestoreFrom nodes to access fields that are defined in
@@ -1698,7 +1722,7 @@ absl::Status {{node.name}}::ChildrenAccept(ResolvedASTVisitor* visitor) const {
   # if field.is_node_ptr
   if ({{field.member_name}} != nullptr) {
    # if field.enters_correlation_scope
-    GOOGLESQL_RETURN_IF_ERROR(AcceptCorrelationChild(
+    GOOGLESQL_RETURN_IF_ERROR(resolved_ast_internal::AcceptCorrelationChild(
         {{field.enters_correlation_scope_condition + '_untracked()' if field.enters_correlation_scope_condition else 'true'}},
         {{field.member_accessor}}, parameter_list_untracked(), visitor));
    # else

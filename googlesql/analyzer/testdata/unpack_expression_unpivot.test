@@ -1203,9 +1203,9 @@ SELECT * FROM KeyValue UNPIVOT(a for b in (**COLUMNS(['Key', 'Value'])))
 # Non-existent column in UNPIVOT
 SELECT * FROM KeyValue UNPIVOT(a for b in (**COLUMNS(['NonExistent'])))
 --
-ERROR: Name NonExistent not found in the current scope [at 1:44]
+ERROR: Name NonExistent not found in the current scope [at 1:46]
 SELECT * FROM KeyValue UNPIVOT(a for b in (**COLUMNS(['NonExistent'])))
-                                           ^
+                                             ^
 ==
 
 # Mismatched columns due to empty unpack in IN item
@@ -1231,3 +1231,14 @@ ERROR: All column groups in UNPIVOT IN clause must have the same number of colum
 ...UNPIVOT((a, b) for c in ((int_a, int_b), (**COLUMNS(['int_c', 'int_d', 'st...
                                              ^
 
+==
+
+# A name that exists only in an outer query is an error, not a correlated
+# reference.
+SELECT (SELECT 1 FROM (SELECT 1 AS x, 2 AS y)
+        UNPIVOT(v FOR n IN (**COLUMNS(['Key']))))
+FROM KeyValue
+--
+ERROR: Name Key provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 2:31]
+        UNPIVOT(v FOR n IN (**COLUMNS(['Key']))))
+                              ^

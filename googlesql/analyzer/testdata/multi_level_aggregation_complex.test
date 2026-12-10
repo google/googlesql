@@ -1170,7 +1170,6 @@ QueryStmt
     |         +-input_scan=
     |           +-OrderByScan
     |             +-column_list=$aggregate.[v1#30, v2#35]
-    |             +-is_ordered=TRUE
     |             +-input_scan=
     |             | +-ProjectScan
     |             |   +-column_list=[$aggregate.v1#30, $aggregate.v2#35, $aggregate.$agg3#36, $orderby.$orderbycol1#37]

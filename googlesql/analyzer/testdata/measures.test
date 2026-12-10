@@ -7,7 +7,7 @@
 # ExpressionAttributesProto on columns. The Java serialization/deserialization
 # code needs to be updated to be aware of this field.
 [default no_java]
-[default language_features=NONE,+ENABLE_MEASURES,+MULTILEVEL_AGGREGATION,+GROUP_BY_STRUCT,+AGGREGATE_FILTERING,+CREATE_TABLE_FUNCTION,+PIPES,+HAVING_IN_AGGREGATE,+FIRST_AND_LAST_N]
+[default language_features=NONE,+ENABLE_MEASURES,+MULTILEVEL_AGGREGATION,+GROUP_BY_STRUCT,+AGGREGATE_FILTERING,+CREATE_TABLE_FUNCTION,+PIPES,+HAVING_IN_AGGREGATE,+FIRST_AND_LAST_N,+LATERAL_JOIN,+INLINE_LAMBDA_ARGUMENT]
 [default enabled_ast_rewrites=DEFAULTS,+MEASURE_TYPE]
 [default sql_builder_target_syntax_mode=standard]
 [default show_sqlbuilder_output]
@@ -14529,3 +14529,1570 @@ WHERE
           ) AS aggregatescan_11
       ) AS projectscan_14
   );
+==
+
+# StructColumnReferenceRewriter: in_expr (outer scope) does not add closure
+# parameter to subquery.
+[no_show_sqlbuilder_output]
+SELECT AGG(measure_with_subquery_in_expr)
+FROM MeasureTable_CorrelationBoundaries;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#11 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#11]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#11]
+        +-input_scan=
+        | +-TableScan(column_list=[MeasureTable_CorrelationBoundaries.measure_with_subquery_in_expr#5], table=MeasureTable_CorrelationBoundaries, column_index_list=[4])
+        +-aggregate_list=
+          +-$agg1#11 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_CorrelationBoundaries.measure_with_subquery_in_expr#5)
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#11 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#11]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#11]
+        +-expr_list=
+        | +-$agg1#11 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#16)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.constituent_aggregate_1#16]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14]
+            |   +-expr_list=
+            |   | +-struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14 :=
+            |   |   +-MakeStruct
+            |   |     +-type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>
+            |   |     +-field_list=
+            |   |       +-MakeStruct
+            |   |       | +-type=STRUCT<price INT64>
+            |   |       | +-field_list=
+            |   |       |   +-ColumnRef(type=INT64, column=MeasureTable_CorrelationBoundaries.price#12)
+            |   |       +-MakeStruct
+            |   |         +-type=STRUCT<key INT64>
+            |   |         +-field_list=
+            |   |           +-ColumnRef(type=INT64, column=MeasureTable_CorrelationBoundaries.key#13)
+            |   +-input_scan=
+            |     +-TableScan(column_list=MeasureTable_CorrelationBoundaries.[key#13, price#12], table=MeasureTable_CorrelationBoundaries, column_index_list=[0, 3])
+            +-aggregate_list=
+              +-constituent_aggregate_1#16 :=
+                +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                  +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#17)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |     +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                  +-group_by_list=
+                  | +-grain_lock_key_0#18 :=
+                  |   +-GetStructField
+                  |     +-type=INT64
+                  |     +-expr=
+                  |     | +-GetStructField
+                  |     |   +-type=STRUCT<key INT64>
+                  |     |   +-expr=
+                  |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                  |     |   +-field_idx=1
+                  |     +-field_idx=0
+                  +-group_by_aggregate_list=
+                    +-$any_value_grain_lock_0#17 :=
+                      +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                        +-FunctionCall(GoogleSQL:if(BOOL, INT64, INT64) -> INT64)
+                          +-SubqueryExpr
+                          | +-type=BOOL
+                          | +-subquery_type=IN
+                          | +-in_expr=
+                          | | +-GetStructField
+                          | |   +-type=INT64
+                          | |   +-expr=
+                          | |   | +-GetStructField
+                          | |   |   +-type=STRUCT<price INT64>
+                          | |   |   +-expr=
+                          | |   |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                          | |   |   +-field_idx=0
+                          | |   +-field_idx=0
+                          | +-subquery=
+                          |   +-ProjectScan
+                          |     +-column_list=[$array.x#15]
+                          |     +-input_scan=
+                          |       +-ArrayScan
+                          |         +-column_list=[$array.x#15]
+                          |         +-array_expr_list=
+                          |         | +-Literal(type=ARRAY<INT64>, value=[1, 2])
+                          |         +-element_column_list=[$array.x#15]
+                          +-GetStructField
+                          | +-type=INT64
+                          | +-expr=
+                          | | +-GetStructField
+                          | |   +-type=STRUCT<price INT64>
+                          | |   +-expr=
+                          | |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                          | |   +-field_idx=0
+                          | +-field_idx=0
+                          +-Literal(type=INT64, value=0)
+
+
+==
+
+# StructColumnReferenceRewriter: subquery body (inner scope) adds closure
+# parameter and marks correlated.
+[no_show_sqlbuilder_output]
+SELECT AGG(measure_with_subquery_in_expr_and_body)
+FROM MeasureTable_CorrelationBoundaries;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#11 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#11]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#11]
+        +-input_scan=
+        | +-TableScan(column_list=[MeasureTable_CorrelationBoundaries.measure_with_subquery_in_expr_and_body#6], table=MeasureTable_CorrelationBoundaries, column_index_list=[5])
+        +-aggregate_list=
+          +-$agg1#11 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_CorrelationBoundaries.measure_with_subquery_in_expr_and_body#6)
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#11 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#11]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#11]
+        +-expr_list=
+        | +-$agg1#11 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#16)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.constituent_aggregate_1#16]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14]
+            |   +-expr_list=
+            |   | +-struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14 :=
+            |   |   +-MakeStruct
+            |   |     +-type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>
+            |   |     +-field_list=
+            |   |       +-MakeStruct
+            |   |       | +-type=STRUCT<price INT64>
+            |   |       | +-field_list=
+            |   |       |   +-ColumnRef(type=INT64, column=MeasureTable_CorrelationBoundaries.price#12)
+            |   |       +-MakeStruct
+            |   |         +-type=STRUCT<key INT64>
+            |   |         +-field_list=
+            |   |           +-ColumnRef(type=INT64, column=MeasureTable_CorrelationBoundaries.key#13)
+            |   +-input_scan=
+            |     +-TableScan(column_list=MeasureTable_CorrelationBoundaries.[key#13, price#12], table=MeasureTable_CorrelationBoundaries, column_index_list=[0, 3])
+            +-aggregate_list=
+              +-constituent_aggregate_1#16 :=
+                +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                  +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#17)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |     +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                  +-group_by_list=
+                  | +-grain_lock_key_0#18 :=
+                  |   +-GetStructField
+                  |     +-type=INT64
+                  |     +-expr=
+                  |     | +-GetStructField
+                  |     |   +-type=STRUCT<key INT64>
+                  |     |   +-expr=
+                  |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                  |     |   +-field_idx=1
+                  |     +-field_idx=0
+                  +-group_by_aggregate_list=
+                    +-$any_value_grain_lock_0#17 :=
+                      +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                        +-FunctionCall(GoogleSQL:if(BOOL, INT64, INT64) -> INT64)
+                          +-SubqueryExpr
+                          | +-type=BOOL
+                          | +-subquery_type=IN
+                          | +-parameter_list=
+                          | | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                          | +-in_expr=
+                          | | +-GetStructField
+                          | |   +-type=INT64
+                          | |   +-expr=
+                          | |   | +-GetStructField
+                          | |   |   +-type=STRUCT<price INT64>
+                          | |   |   +-expr=
+                          | |   |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                          | |   |   +-field_idx=0
+                          | |   +-field_idx=0
+                          | +-subquery=
+                          |   +-ProjectScan
+                          |     +-column_list=[$array.x#15]
+                          |     +-input_scan=
+                          |       +-FilterScan
+                          |         +-column_list=[$array.x#15]
+                          |         +-input_scan=
+                          |         | +-ArrayScan
+                          |         |   +-column_list=[$array.x#15]
+                          |         |   +-array_expr_list=
+                          |         |   | +-Literal(type=ARRAY<INT64>, value=[1, 2])
+                          |         |   +-element_column_list=[$array.x#15]
+                          |         +-filter_expr=
+                          |           +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+                          |             +-ColumnRef(type=INT64, column=$array.x#15)
+                          |             +-GetStructField
+                          |               +-type=INT64
+                          |               +-expr=
+                          |               | +-GetStructField
+                          |               |   +-type=STRUCT<price INT64>
+                          |               |   +-expr=
+                          |               |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14, is_correlated=TRUE)
+                          |               |   +-field_idx=0
+                          |               +-field_idx=0
+                          +-GetStructField
+                          | +-type=INT64
+                          | +-expr=
+                          | | +-GetStructField
+                          | |   +-type=STRUCT<price INT64>
+                          | |   +-expr=
+                          | |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                          | |   +-field_idx=0
+                          | +-field_idx=0
+                          +-Literal(type=INT64, value=0)
+
+
+==
+
+# StructColumnReferenceRewriter: InlineLambda body adds closure parameter and
+# marks correlated.
+[enabled_ast_rewrites=DEFAULTS,+MEASURE_TYPE,-BUILTIN_FUNCTION_INLINER]
+[no_show_sqlbuilder_output]
+SELECT AGG(measure_with_inline_lambda)
+FROM MeasureTable_CorrelationBoundaries;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#11 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#11]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#11]
+        +-input_scan=
+        | +-TableScan(column_list=[MeasureTable_CorrelationBoundaries.measure_with_inline_lambda#7], table=MeasureTable_CorrelationBoundaries, column_index_list=[6])
+        +-aggregate_list=
+          +-$agg1#11 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_CorrelationBoundaries.measure_with_inline_lambda#7)
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#11 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#11]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#11]
+        +-expr_list=
+        | +-$agg1#11 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#16)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.constituent_aggregate_1#16]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14]
+            |   +-expr_list=
+            |   | +-struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14 :=
+            |   |   +-MakeStruct
+            |   |     +-type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>
+            |   |     +-field_list=
+            |   |       +-MakeStruct
+            |   |       | +-type=STRUCT<price INT64>
+            |   |       | +-field_list=
+            |   |       |   +-ColumnRef(type=INT64, column=MeasureTable_CorrelationBoundaries.price#12)
+            |   |       +-MakeStruct
+            |   |         +-type=STRUCT<key INT64>
+            |   |         +-field_list=
+            |   |           +-ColumnRef(type=INT64, column=MeasureTable_CorrelationBoundaries.key#13)
+            |   +-input_scan=
+            |     +-TableScan(column_list=MeasureTable_CorrelationBoundaries.[key#13, price#12], table=MeasureTable_CorrelationBoundaries, column_index_list=[0, 3])
+            +-aggregate_list=
+              +-constituent_aggregate_1#16 :=
+                +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                  +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#17)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |     +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                  +-group_by_list=
+                  | +-grain_lock_key_0#18 :=
+                  |   +-GetStructField
+                  |     +-type=INT64
+                  |     +-expr=
+                  |     | +-GetStructField
+                  |     |   +-type=STRUCT<key INT64>
+                  |     |   +-expr=
+                  |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                  |     |   +-field_idx=1
+                  |     +-field_idx=0
+                  +-group_by_aggregate_list=
+                    +-$any_value_grain_lock_0#17 :=
+                      +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                        +-FunctionCall(GoogleSQL:array_length(ARRAY<INT64>) -> INT64)
+                          +-FunctionCall(GoogleSQL:array_filter(ARRAY<INT64> array_to_filter, FUNCTION<INT64->BOOL> condition) -> ARRAY<INT64>)
+                            +-FunctionArgument
+                            | +-expr=
+                            |   +-Literal(type=ARRAY<INT64>, value=[1, 2])
+                            +-FunctionArgument
+                              +-inline_lambda=
+                                +-InlineLambda
+                                  +-argument_list=[$lambda_arg.e#15]
+                                  +-parameter_list=
+                                  | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                                  +-body=
+                                    +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+                                      +-ColumnRef(type=INT64, column=$lambda_arg.e#15)
+                                      +-GetStructField
+                                        +-type=INT64
+                                        +-expr=
+                                        | +-GetStructField
+                                        |   +-type=STRUCT<price INT64>
+                                        |   +-expr=
+                                        |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14, is_correlated=TRUE)
+                                        |   +-field_idx=0
+                                        +-field_idx=0
+
+
+==
+
+# StructColumnReferenceRewriter: non-lateral JoinScan does not add closure
+# parameter.
+[no_show_sqlbuilder_output]
+SELECT AGG(measure_with_non_lateral_join_subquery)
+FROM MeasureTable_CorrelationBoundaries;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#11 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#11]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#11]
+        +-input_scan=
+        | +-TableScan(column_list=[MeasureTable_CorrelationBoundaries.measure_with_non_lateral_join_subquery#8], table=MeasureTable_CorrelationBoundaries, column_index_list=[7])
+        +-aggregate_list=
+          +-$agg1#11 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_CorrelationBoundaries.measure_with_non_lateral_join_subquery#8)
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#11 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#11]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#11]
+        +-expr_list=
+        | +-$agg1#11 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#18)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.constituent_aggregate_1#18]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14]
+            |   +-expr_list=
+            |   | +-struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14 :=
+            |   |   +-MakeStruct
+            |   |     +-type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>
+            |   |     +-field_list=
+            |   |       +-MakeStruct
+            |   |       | +-type=STRUCT<price INT64>
+            |   |       | +-field_list=
+            |   |       |   +-ColumnRef(type=INT64, column=MeasureTable_CorrelationBoundaries.price#12)
+            |   |       +-MakeStruct
+            |   |         +-type=STRUCT<key INT64>
+            |   |         +-field_list=
+            |   |           +-ColumnRef(type=INT64, column=MeasureTable_CorrelationBoundaries.key#13)
+            |   +-input_scan=
+            |     +-TableScan(column_list=MeasureTable_CorrelationBoundaries.[key#13, price#12], table=MeasureTable_CorrelationBoundaries, column_index_list=[0, 3])
+            +-aggregate_list=
+              +-constituent_aggregate_1#18 :=
+                +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                  +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#19)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |     +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                  +-group_by_list=
+                  | +-grain_lock_key_0#20 :=
+                  |   +-GetStructField
+                  |     +-type=INT64
+                  |     +-expr=
+                  |     | +-GetStructField
+                  |     |   +-type=STRUCT<key INT64>
+                  |     |   +-expr=
+                  |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                  |     |   +-field_idx=1
+                  |     +-field_idx=0
+                  +-group_by_aggregate_list=
+                    +-$any_value_grain_lock_0#19 :=
+                      +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                        +-FunctionCall(GoogleSQL:if(BOOL, INT64, INT64) -> INT64)
+                          +-SubqueryExpr
+                          | +-type=BOOL
+                          | +-subquery_type=EXISTS
+                          | +-parameter_list=
+                          | | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                          | +-subquery=
+                          |   +-ProjectScan
+                          |     +-column_list=[$expr_subquery.$col1#15]
+                          |     +-expr_list=
+                          |     | +-$col1#15 := Literal(type=INT64, value=1)
+                          |     +-input_scan=
+                          |       +-JoinScan
+                          |         +-column_list=[a.x#16, b.y#17]
+                          |         +-left_scan=
+                          |         | +-ProjectScan
+                          |         |   +-column_list=[a.x#16]
+                          |         |   +-expr_list=
+                          |         |   | +-x#16 :=
+                          |         |   |   +-GetStructField
+                          |         |   |     +-type=INT64
+                          |         |   |     +-expr=
+                          |         |   |     | +-GetStructField
+                          |         |   |     |   +-type=STRUCT<price INT64>
+                          |         |   |     |   +-expr=
+                          |         |   |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14, is_correlated=TRUE)
+                          |         |   |     |   +-field_idx=0
+                          |         |   |     +-field_idx=0
+                          |         |   +-input_scan=
+                          |         |     +-SingleRowScan
+                          |         +-right_scan=
+                          |         | +-ProjectScan
+                          |         |   +-column_list=[b.y#17]
+                          |         |   +-expr_list=
+                          |         |   | +-y#17 := Literal(type=INT64, value=1)
+                          |         |   +-input_scan=
+                          |         |     +-SingleRowScan
+                          |         +-join_expr=
+                          |           +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+                          |             +-ColumnRef(type=INT64, column=a.x#16)
+                          |             +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                          |               +-GetStructField
+                          |               | +-type=INT64
+                          |               | +-expr=
+                          |               | | +-GetStructField
+                          |               | |   +-type=STRUCT<price INT64>
+                          |               | |   +-expr=
+                          |               | |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14, is_correlated=TRUE)
+                          |               | |   +-field_idx=0
+                          |               | +-field_idx=0
+                          |               +-ColumnRef(type=INT64, column=b.y#17)
+                          +-GetStructField
+                          | +-type=INT64
+                          | +-expr=
+                          | | +-GetStructField
+                          | |   +-type=STRUCT<price INT64>
+                          | |   +-expr=
+                          | |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                          | |   +-field_idx=0
+                          | +-field_idx=0
+                          +-Literal(type=INT64, value=0)
+
+
+==
+
+# StructColumnReferenceRewriter: nested InlineLambda inside SubqueryExpr marks
+# inner parameter correlated.
+[enabled_ast_rewrites=DEFAULTS,+MEASURE_TYPE,-BUILTIN_FUNCTION_INLINER]
+[no_show_sqlbuilder_output]
+SELECT AGG(measure_with_nested_lambda_in_subquery)
+FROM MeasureTable_CorrelationBoundaries;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#11 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#11]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#11]
+        +-input_scan=
+        | +-TableScan(column_list=[MeasureTable_CorrelationBoundaries.measure_with_nested_lambda_in_subquery#9], table=MeasureTable_CorrelationBoundaries, column_index_list=[8])
+        +-aggregate_list=
+          +-$agg1#11 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_CorrelationBoundaries.measure_with_nested_lambda_in_subquery#9)
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#11 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#11]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#11]
+        +-expr_list=
+        | +-$agg1#11 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#18)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.constituent_aggregate_1#18]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14]
+            |   +-expr_list=
+            |   | +-struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14 :=
+            |   |   +-MakeStruct
+            |   |     +-type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>
+            |   |     +-field_list=
+            |   |       +-MakeStruct
+            |   |       | +-type=STRUCT<price INT64>
+            |   |       | +-field_list=
+            |   |       |   +-ColumnRef(type=INT64, column=MeasureTable_CorrelationBoundaries.price#12)
+            |   |       +-MakeStruct
+            |   |         +-type=STRUCT<key INT64>
+            |   |         +-field_list=
+            |   |           +-ColumnRef(type=INT64, column=MeasureTable_CorrelationBoundaries.key#13)
+            |   +-input_scan=
+            |     +-TableScan(column_list=MeasureTable_CorrelationBoundaries.[key#13, price#12], table=MeasureTable_CorrelationBoundaries, column_index_list=[0, 3])
+            +-aggregate_list=
+              +-constituent_aggregate_1#18 :=
+                +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                  +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#19)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |     +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                  +-group_by_list=
+                  | +-grain_lock_key_0#20 :=
+                  |   +-GetStructField
+                  |     +-type=INT64
+                  |     +-expr=
+                  |     | +-GetStructField
+                  |     |   +-type=STRUCT<key INT64>
+                  |     |   +-expr=
+                  |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                  |     |   +-field_idx=1
+                  |     +-field_idx=0
+                  +-group_by_aggregate_list=
+                    +-$any_value_grain_lock_0#19 :=
+                      +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                        +-FunctionCall(GoogleSQL:if(BOOL, INT64, INT64) -> INT64)
+                          +-SubqueryExpr
+                          | +-type=BOOL
+                          | +-subquery_type=EXISTS
+                          | +-parameter_list=
+                          | | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                          | +-subquery=
+                          |   +-ProjectScan
+                          |     +-column_list=[$expr_subquery.$col1#15]
+                          |     +-expr_list=
+                          |     | +-$col1#15 := Literal(type=INT64, value=1)
+                          |     +-input_scan=
+                          |       +-FilterScan
+                          |         +-column_list=[$array.$unnest1#16]
+                          |         +-input_scan=
+                          |         | +-ArrayScan
+                          |         |   +-column_list=[$array.$unnest1#16]
+                          |         |   +-array_expr_list=
+                          |         |   | +-Literal(type=ARRAY<INT64>, value=[1])
+                          |         |   +-element_column_list=[$array.$unnest1#16]
+                          |         +-filter_expr=
+                          |           +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+                          |             +-FunctionCall(GoogleSQL:array_length(ARRAY<INT64>) -> INT64)
+                          |             | +-FunctionCall(GoogleSQL:array_filter(ARRAY<INT64> array_to_filter, FUNCTION<INT64->BOOL> condition) -> ARRAY<INT64>)
+                          |             |   +-FunctionArgument
+                          |             |   | +-expr=
+                          |             |   |   +-Literal(type=ARRAY<INT64>, value=[1, 2])
+                          |             |   +-FunctionArgument
+                          |             |     +-inline_lambda=
+                          |             |       +-InlineLambda
+                          |             |         +-argument_list=[$lambda_arg.e#17]
+                          |             |         +-parameter_list=
+                          |             |         | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14, is_correlated=TRUE)
+                          |             |         +-body=
+                          |             |           +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+                          |             |             +-ColumnRef(type=INT64, column=$lambda_arg.e#17)
+                          |             |             +-GetStructField
+                          |             |               +-type=INT64
+                          |             |               +-expr=
+                          |             |               | +-GetStructField
+                          |             |               |   +-type=STRUCT<price INT64>
+                          |             |               |   +-expr=
+                          |             |               |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14, is_correlated=TRUE)
+                          |             |               |   +-field_idx=0
+                          |             |               +-field_idx=0
+                          |             +-Literal(type=INT64, value=0)
+                          +-GetStructField
+                          | +-type=INT64
+                          | +-expr=
+                          | | +-GetStructField
+                          | |   +-type=STRUCT<price INT64>
+                          | |   +-expr=
+                          | |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                          | |   +-field_idx=0
+                          | +-field_idx=0
+                          +-Literal(type=INT64, value=0)
+
+
+==
+
+# StructColumnReferenceRewriter: lateral JoinScan::right_scan adds closure parameter and marks correlated.
+[no_show_sqlbuilder_output]
+SELECT AGG(measure_with_lateral_join_subquery)
+FROM MeasureTable_CorrelationBoundaries;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#11 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#11]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#11]
+        +-input_scan=
+        | +-TableScan(column_list=[MeasureTable_CorrelationBoundaries.measure_with_lateral_join_subquery#10], table=MeasureTable_CorrelationBoundaries, column_index_list=[9])
+        +-aggregate_list=
+          +-$agg1#11 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_CorrelationBoundaries.measure_with_lateral_join_subquery#10)
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#11 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#11]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#11]
+        +-expr_list=
+        | +-$agg1#11 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#18)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.constituent_aggregate_1#18]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14]
+            |   +-expr_list=
+            |   | +-struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14 :=
+            |   |   +-MakeStruct
+            |   |     +-type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>
+            |   |     +-field_list=
+            |   |       +-MakeStruct
+            |   |       | +-type=STRUCT<price INT64>
+            |   |       | +-field_list=
+            |   |       |   +-ColumnRef(type=INT64, column=MeasureTable_CorrelationBoundaries.price#12)
+            |   |       +-MakeStruct
+            |   |         +-type=STRUCT<key INT64>
+            |   |         +-field_list=
+            |   |           +-ColumnRef(type=INT64, column=MeasureTable_CorrelationBoundaries.key#13)
+            |   +-input_scan=
+            |     +-TableScan(column_list=MeasureTable_CorrelationBoundaries.[key#13, price#12], table=MeasureTable_CorrelationBoundaries, column_index_list=[0, 3])
+            +-aggregate_list=
+              +-constituent_aggregate_1#18 :=
+                +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                  +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#19)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |     +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                  +-group_by_list=
+                  | +-grain_lock_key_0#20 :=
+                  |   +-GetStructField
+                  |     +-type=INT64
+                  |     +-expr=
+                  |     | +-GetStructField
+                  |     |   +-type=STRUCT<key INT64>
+                  |     |   +-expr=
+                  |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                  |     |   +-field_idx=1
+                  |     +-field_idx=0
+                  +-group_by_aggregate_list=
+                    +-$any_value_grain_lock_0#19 :=
+                      +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                        +-FunctionCall(GoogleSQL:if(BOOL, INT64, INT64) -> INT64)
+                          +-SubqueryExpr
+                          | +-type=BOOL
+                          | +-subquery_type=EXISTS
+                          | +-parameter_list=
+                          | | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                          | +-subquery=
+                          |   +-ProjectScan
+                          |     +-column_list=[$expr_subquery.$col1#15]
+                          |     +-expr_list=
+                          |     | +-$col1#15 := Literal(type=INT64, value=1)
+                          |     +-input_scan=
+                          |       +-JoinScan
+                          |         +-column_list=[$array.a#16, t.b#17]
+                          |         +-left_scan=
+                          |         | +-ArrayScan
+                          |         |   +-column_list=[$array.a#16]
+                          |         |   +-array_expr_list=
+                          |         |   | +-Literal(type=ARRAY<INT64>, value=[1])
+                          |         |   +-element_column_list=[$array.a#16]
+                          |         +-right_scan=
+                          |         | +-ProjectScan
+                          |         |   +-column_list=[t.b#17]
+                          |         |   +-expr_list=
+                          |         |   | +-b#17 :=
+                          |         |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                          |         |   |     +-ColumnRef(type=INT64, column=$array.a#16, is_correlated=TRUE)
+                          |         |   |     +-GetStructField
+                          |         |   |       +-type=INT64
+                          |         |   |       +-expr=
+                          |         |   |       | +-GetStructField
+                          |         |   |       |   +-type=STRUCT<price INT64>
+                          |         |   |       |   +-expr=
+                          |         |   |       |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14, is_correlated=TRUE)
+                          |         |   |       |   +-field_idx=0
+                          |         |   |       +-field_idx=0
+                          |         |   +-input_scan=
+                          |         |     +-SingleRowScan
+                          |         +-is_lateral=TRUE
+                          |         +-parameter_list=
+                          |           +-ColumnRef(type=INT64, column=$array.a#16)
+                          |           +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14, is_correlated=TRUE)
+                          +-GetStructField
+                          | +-type=INT64
+                          | +-expr=
+                          | | +-GetStructField
+                          | |   +-type=STRUCT<price INT64>
+                          | |   +-expr=
+                          | |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_CorrelationBoundaries.struct_for_measures_from_table_MeasureTable_CorrelationBoundaries#14)
+                          | |   +-field_idx=0
+                          | +-field_idx=0
+                          +-Literal(type=INT64, value=0)
+
+
+==
+
+# StructColumnReferenceRewriter: GraphCallScan::subquery adds closure parameter
+# and marks correlated.
+[no_run_sqlbuilder]
+SELECT AGG(measure_with_graph_call_subquery)
+FROM MeasureTable_GraphCall;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#4 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#4]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#4]
+        +-input_scan=
+        | +-TableScan(column_list=[MeasureTable_GraphCall.measure_with_graph_call_subquery#3], table=MeasureTable_GraphCall, column_index_list=[2])
+        +-aggregate_list=
+          +-$agg1#4 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_GraphCall.measure_with_graph_call_subquery#3)
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#4 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#4]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#4]
+        +-expr_list=
+        | +-$agg1#4 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#11)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.constituent_aggregate_1#11]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[MeasureTable_GraphCall.struct_for_measures_from_table_MeasureTable_GraphCall#7]
+            |   +-expr_list=
+            |   | +-struct_for_measures_from_table_MeasureTable_GraphCall#7 :=
+            |   |   +-MakeStruct
+            |   |     +-type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>
+            |   |     +-field_list=
+            |   |       +-MakeStruct
+            |   |       | +-type=STRUCT<price INT64>
+            |   |       | +-field_list=
+            |   |       |   +-ColumnRef(type=INT64, column=MeasureTable_GraphCall.price#5)
+            |   |       +-MakeStruct
+            |   |         +-type=STRUCT<key INT64>
+            |   |         +-field_list=
+            |   |           +-ColumnRef(type=INT64, column=MeasureTable_GraphCall.key#6)
+            |   +-input_scan=
+            |     +-TableScan(column_list=MeasureTable_GraphCall.[key#6, price#5], table=MeasureTable_GraphCall, column_index_list=[0, 1])
+            +-aggregate_list=
+              +-constituent_aggregate_1#11 :=
+                +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                  +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#12)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |     +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_GraphCall.struct_for_measures_from_table_MeasureTable_GraphCall#7)
+                  +-group_by_list=
+                  | +-grain_lock_key_0#13 :=
+                  |   +-GetStructField
+                  |     +-type=INT64
+                  |     +-expr=
+                  |     | +-GetStructField
+                  |     |   +-type=STRUCT<key INT64>
+                  |     |   +-expr=
+                  |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_GraphCall.struct_for_measures_from_table_MeasureTable_GraphCall#7)
+                  |     |   +-field_idx=1
+                  |     +-field_idx=0
+                  +-group_by_aggregate_list=
+                    +-$any_value_grain_lock_0#12 :=
+                      +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                        +-FunctionCall(GoogleSQL:if(BOOL, INT64, INT64) -> INT64)
+                          +-SubqueryExpr
+                          | +-type=BOOL
+                          | +-subquery_type=EXISTS
+                          | +-parameter_list=
+                          | | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_GraphCall.struct_for_measures_from_table_MeasureTable_GraphCall#7)
+                          | +-subquery=
+                          |   +-ProjectScan
+                          |     +-column_list=[$graph_table.a#10]
+                          |     +-input_scan=
+                          |       +-GraphTableScan
+                          |         +-column_list=[$graph_table.a#10]
+                          |         +-property_graph=aml
+                          |         +-input_scan=
+                          |           +-GraphLinearScan
+                          |             +-column_list=[$graph_table.a#10]
+                          |             +-scan_list=
+                          |               +-GraphLinearScan
+                          |                 +-column_list=[$graph_table.a#10]
+                          |                 +-scan_list=
+                          |                   +-GraphScan
+                          |                   | +-column_list=[$element_table.n#8]
+                          |                   | +-input_scan_list=
+                          |                   | | +-GraphPathScan
+                          |                   | |   +-column_list=[$element_table.n#8]
+                          |                   | |   +-input_scan_list=
+                          |                   | |   | +-GraphNodeScan
+                          |                   | |   |   +-column_list=[$element_table.n#8]
+                          |                   | |   |   +-label_expr=
+                          |                   | |   |   | +-GraphLabel(parse_location=56-62, label=aml.Person)
+                          |                   | |   |   +-target_element_table_list=[aml.Person]
+                          |                   | |   +-head=$element_table.n#8
+                          |                   | |   +-tail=$element_table.n#8
+                          |                   | +-input_scan=
+                          |                   |   +-SingleRowScan
+                          |                   +-GraphCallScan
+                          |                   | +-column_list=[$element_table.n#8, $graph_table.a#9]
+                          |                   | +-optional=FALSE
+                          |                   | +-subquery=
+                          |                   | | +-GraphTableScan
+                          |                   | |   +-column_list=[$graph_table.a#9]
+                          |                   | |   +-property_graph=aml
+                          |                   | |   +-input_scan=
+                          |                   | |     +-GraphLinearScan
+                          |                   | |       +-column_list=[$graph_table.a#9]
+                          |                   | |       +-scan_list=
+                          |                   | |         +-GraphLinearScan
+                          |                   | |           +-column_list=[$graph_table.a#9]
+                          |                   | |           +-scan_list=
+                          |                   | |             +-ProjectScan
+                          |                   | |               +-column_list=[$graph_table.a#9]
+                          |                   | |               +-expr_list=
+                          |                   | |               | +-a#9 :=
+                          |                   | |               |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                          |                   | |               |     +-Cast(UINT32 -> INT64)
+                          |                   | |               |     | +-GraphGetElementProperty
+                          |                   | |               |     |   +-type=UINT32
+                          |                   | |               |     |   +-expr=
+                          |                   | |               |     |   | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.n#8, is_correlated=TRUE)
+                          |                   | |               |     |   +-property=age(UINT32)
+                          |                   | |               |     +-GetStructField
+                          |                   | |               |       +-type=INT64
+                          |                   | |               |       +-expr=
+                          |                   | |               |       | +-GetStructField
+                          |                   | |               |       |   +-type=STRUCT<price INT64>
+                          |                   | |               |       |   +-expr=
+                          |                   | |               |       |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_GraphCall.struct_for_measures_from_table_MeasureTable_GraphCall#7, is_correlated=TRUE)
+                          |                   | |               |       |   +-field_idx=0
+                          |                   | |               |       +-field_idx=0
+                          |                   | |               +-input_scan=
+                          |                   | |                 +-SingleRowScan
+                          |                   | +-input_scan=
+                          |                   | | +-GraphRefScan(column_list=[$element_table.n#8])
+                          |                   | +-parameter_list=
+                          |                   |   +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.n#8)
+                          |                   |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_GraphCall.struct_for_measures_from_table_MeasureTable_GraphCall#7, is_correlated=TRUE)
+                          |                   +-ProjectScan
+                          |                     +-column_list=[$graph_table.a#10]
+                          |                     +-expr_list=
+                          |                     | +-a#10 := ColumnRef(type=INT64, column=$graph_table.a#9)
+                          |                     +-input_scan=
+                          |                       +-GraphRefScan(column_list=[$element_table.n#8, $graph_table.a#9])
+                          +-GetStructField
+                          | +-type=INT64
+                          | +-expr=
+                          | | +-GetStructField
+                          | |   +-type=STRUCT<price INT64>
+                          | |   +-expr=
+                          | |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_GraphCall.struct_for_measures_from_table_MeasureTable_GraphCall#7)
+                          | |   +-field_idx=0
+                          | +-field_idx=0
+                          +-Literal(type=INT64, value=0)
+==
+
+# Prune unused parameter from InlineLambda::parameter_list.
+[no_show_sqlbuilder_output]
+[enabled_ast_rewrites=DEFAULTS,+MEASURE_TYPE,-BUILTIN_FUNCTION_INLINER]
+SELECT
+  ARRAY_FILTER(
+    [1, 2, 3],
+    e -> (SELECT AGG(measure_literal_one) FROM UNNEST([1])) = 1)
+FROM MeasureTable_WithSubqueryMeasureExprs;
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#16 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#16]
+    +-expr_list=
+    | +-$col1#16 :=
+    |   +-FunctionCall(GoogleSQL:array_filter(ARRAY<INT64> array_to_filter, FUNCTION<INT64->BOOL> condition) -> ARRAY<INT64>)
+    |     +-FunctionArgument
+    |     | +-expr=
+    |     |   +-Literal(type=ARRAY<INT64>, value=[1, 2, 3])
+    |     +-FunctionArgument
+    |       +-inline_lambda=
+    |         +-InlineLambda
+    |           +-argument_list=[$lambda_arg.e#13]
+    |           +-parameter_list=
+    |           | +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_WithSubqueryMeasureExprs.measure_literal_one#10)
+    |           +-body=
+    |             +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+    |               +-SubqueryExpr
+    |               | +-type=INT64
+    |               | +-subquery_type=SCALAR
+    |               | +-parameter_list=
+    |               | | +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_WithSubqueryMeasureExprs.measure_literal_one#10, is_correlated=TRUE)
+    |               | +-subquery=
+    |               |   +-ProjectScan
+    |               |     +-column_list=[$aggregate.$agg1#15]
+    |               |     +-input_scan=
+    |               |       +-AggregateScan
+    |               |         +-column_list=[$aggregate.$agg1#15]
+    |               |         +-input_scan=
+    |               |         | +-ArrayScan
+    |               |         |   +-array_expr_list=
+    |               |         |   | +-Literal(type=ARRAY<INT64>, value=[1])
+    |               |         |   +-element_column_list=[$array.$unnest1#14]
+    |               |         +-aggregate_list=
+    |               |           +-$agg1#15 :=
+    |               |             +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+    |               |               +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_WithSubqueryMeasureExprs.measure_literal_one#10, is_correlated=TRUE)
+    |               +-Literal(type=INT64, value=1)
+    +-input_scan=
+      +-TableScan(column_list=[MeasureTable_WithSubqueryMeasureExprs.measure_literal_one#10], table=MeasureTable_WithSubqueryMeasureExprs, column_index_list=[9])
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$query.$col1#16 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#16]
+    +-expr_list=
+    | +-$col1#16 :=
+    |   +-FunctionCall(GoogleSQL:array_filter(ARRAY<INT64> array_to_filter, FUNCTION<INT64->BOOL> condition) -> ARRAY<INT64>)
+    |     +-FunctionArgument
+    |     | +-expr=
+    |     |   +-Literal(type=ARRAY<INT64>, value=[1, 2, 3])
+    |     +-FunctionArgument
+    |       +-inline_lambda=
+    |         +-InlineLambda
+    |           +-argument_list=[$lambda_arg.e#13]
+    |           +-body=
+    |             +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+    |               +-SubqueryExpr
+    |               | +-type=INT64
+    |               | +-subquery_type=SCALAR
+    |               | +-subquery=
+    |               |   +-ProjectScan
+    |               |     +-column_list=[$aggregate.$agg1#15]
+    |               |     +-input_scan=
+    |               |       +-ProjectScan
+    |               |         +-column_list=[$aggregate.$agg1#15]
+    |               |         +-expr_list=
+    |               |         | +-$agg1#15 := Literal(type=INT64, value=1)
+    |               |         +-input_scan=
+    |               |           +-AggregateScan
+    |               |             +-input_scan=
+    |               |               +-ArrayScan
+    |               |                 +-array_expr_list=
+    |               |                 | +-Literal(type=ARRAY<INT64>, value=[1])
+    |               |                 +-element_column_list=[$array.$unnest1#14]
+    |               +-Literal(type=INT64, value=1)
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[MeasureTable_WithSubqueryMeasureExprs.struct_for_measures_from_table_MeasureTable_WithSubqueryMeasureExprs#18]
+        +-expr_list=
+        | +-struct_for_measures_from_table_MeasureTable_WithSubqueryMeasureExprs#18 :=
+        |   +-MakeStruct
+        |     +-type=STRUCT<referenced_columns STRUCT<>, key_columns STRUCT<key INT64>>
+        |     +-field_list=
+        |       +-MakeStruct(type=STRUCT<>)
+        |       +-MakeStruct
+        |         +-type=STRUCT<key INT64>
+        |         +-field_list=
+        |           +-ColumnRef(type=INT64, column=MeasureTable_WithSubqueryMeasureExprs.key#17)
+        +-input_scan=
+          +-TableScan(column_list=[MeasureTable_WithSubqueryMeasureExprs.key#17], table=MeasureTable_WithSubqueryMeasureExprs, column_index_list=[0])
+==
+
+# Deduplicate closure struct parameter in InlineLambda::parameter_list.
+[no_show_sqlbuilder_output]
+[enabled_ast_rewrites=DEFAULTS,+MEASURE_TYPE,-BUILTIN_FUNCTION_INLINER]
+SELECT
+  ARRAY_FILTER(
+    [1, 2, 3],
+    e -> (
+      SELECT AGG(measure_sum_quantity) + AGG(measure_sum_price)
+      FROM UNNEST([1])
+    ) > 0)
+FROM MeasureTable_SingleKey;
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#20 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#20]
+    +-expr_list=
+    | +-$col1#20 :=
+    |   +-FunctionCall(GoogleSQL:array_filter(ARRAY<INT64> array_to_filter, FUNCTION<INT64->BOOL> condition) -> ARRAY<INT64>)
+    |     +-FunctionArgument
+    |     | +-expr=
+    |     |   +-Literal(type=ARRAY<INT64>, value=[1, 2, 3])
+    |     +-FunctionArgument
+    |       +-inline_lambda=
+    |         +-InlineLambda
+    |           +-argument_list=[$lambda_arg.e#15]
+    |           +-parameter_list=
+    |           | +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_sum_quantity#9)
+    |           | +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_sum_price#10)
+    |           +-body=
+    |             +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+    |               +-SubqueryExpr
+    |               | +-type=INT64
+    |               | +-subquery_type=SCALAR
+    |               | +-parameter_list=
+    |               | | +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_sum_quantity#9, is_correlated=TRUE)
+    |               | | +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_sum_price#10, is_correlated=TRUE)
+    |               | +-subquery=
+    |               |   +-ProjectScan
+    |               |     +-column_list=[$expr_subquery.$col1#19]
+    |               |     +-expr_list=
+    |               |     | +-$col1#19 :=
+    |               |     |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |               |     |     +-ColumnRef(type=INT64, column=$aggregate.$agg1#17)
+    |               |     |     +-ColumnRef(type=INT64, column=$aggregate.$agg2#18)
+    |               |     +-input_scan=
+    |               |       +-AggregateScan
+    |               |         +-column_list=$aggregate.[$agg1#17, $agg2#18]
+    |               |         +-input_scan=
+    |               |         | +-ArrayScan
+    |               |         |   +-array_expr_list=
+    |               |         |   | +-Literal(type=ARRAY<INT64>, value=[1])
+    |               |         |   +-element_column_list=[$array.$unnest1#16]
+    |               |         +-aggregate_list=
+    |               |           +-$agg1#17 :=
+    |               |           | +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+    |               |           |   +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_sum_quantity#9, is_correlated=TRUE)
+    |               |           +-$agg2#18 :=
+    |               |             +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+    |               |               +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_sum_price#10, is_correlated=TRUE)
+    |               +-Literal(type=INT64, value=0)
+    +-input_scan=
+      +-TableScan(column_list=MeasureTable_SingleKey.[measure_sum_quantity#9, measure_sum_price#10], table=MeasureTable_SingleKey, column_index_list=[8, 9])
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$query.$col1#20 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#20]
+    +-expr_list=
+    | +-$col1#20 :=
+    |   +-FunctionCall(GoogleSQL:array_filter(ARRAY<INT64> array_to_filter, FUNCTION<INT64->BOOL> condition) -> ARRAY<INT64>)
+    |     +-FunctionArgument
+    |     | +-expr=
+    |     |   +-Literal(type=ARRAY<INT64>, value=[1, 2, 3])
+    |     +-FunctionArgument
+    |       +-inline_lambda=
+    |         +-InlineLambda
+    |           +-argument_list=[$lambda_arg.e#15]
+    |           +-parameter_list=
+    |           | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24)
+    |           +-body=
+    |             +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+    |               +-SubqueryExpr
+    |               | +-type=INT64
+    |               | +-subquery_type=SCALAR
+    |               | +-parameter_list=
+    |               | | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24, is_correlated=TRUE)
+    |               | +-subquery=
+    |               |   +-ProjectScan
+    |               |     +-column_list=[$expr_subquery.$col1#19]
+    |               |     +-expr_list=
+    |               |     | +-$col1#19 :=
+    |               |     |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |               |     |     +-ColumnRef(type=INT64, column=$aggregate.$agg1#17)
+    |               |     |     +-ColumnRef(type=INT64, column=$aggregate.$agg2#18)
+    |               |     +-input_scan=
+    |               |       +-ProjectScan
+    |               |         +-column_list=$aggregate.[$agg1#17, $agg2#18]
+    |               |         +-expr_list=
+    |               |         | +-$agg1#17 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#25)
+    |               |         | +-$agg2#18 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#28)
+    |               |         +-input_scan=
+    |               |           +-AggregateScan
+    |               |             +-column_list=$aggregate.[constituent_aggregate_1#25, constituent_aggregate_1#28]
+    |               |             +-input_scan=
+    |               |             | +-ArrayScan
+    |               |             |   +-array_expr_list=
+    |               |             |   | +-Literal(type=ARRAY<INT64>, value=[1])
+    |               |             |   +-element_column_list=[$array.$unnest1#16]
+    |               |             +-aggregate_list=
+    |               |               +-constituent_aggregate_1#25 :=
+    |               |               | +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+    |               |               |   +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#26)
+    |               |               |   +-where_expr=
+    |               |               |   | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+    |               |               |   |   +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+    |               |               |   |     +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24, is_correlated=TRUE)
+    |               |               |   +-group_by_list=
+    |               |               |   | +-grain_lock_key_0#27 :=
+    |               |               |   |   +-GetStructField
+    |               |               |   |     +-type=INT64
+    |               |               |   |     +-expr=
+    |               |               |   |     | +-GetStructField
+    |               |               |   |     |   +-type=STRUCT<key INT64>
+    |               |               |   |     |   +-expr=
+    |               |               |   |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24, is_correlated=TRUE)
+    |               |               |   |     |   +-field_idx=1
+    |               |               |   |     +-field_idx=0
+    |               |               |   +-group_by_aggregate_list=
+    |               |               |     +-$any_value_grain_lock_0#26 :=
+    |               |               |       +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+    |               |               |         +-GetStructField
+    |               |               |           +-type=INT64
+    |               |               |           +-expr=
+    |               |               |           | +-GetStructField
+    |               |               |           |   +-type=STRUCT<quantity INT64, price INT64>
+    |               |               |           |   +-expr=
+    |               |               |           |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24, is_correlated=TRUE)
+    |               |               |           |   +-field_idx=0
+    |               |               |           +-field_idx=0
+    |               |               +-constituent_aggregate_1#28 :=
+    |               |                 +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+    |               |                   +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#29)
+    |               |                   +-where_expr=
+    |               |                   | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+    |               |                   |   +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+    |               |                   |     +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24, is_correlated=TRUE)
+    |               |                   +-group_by_list=
+    |               |                   | +-grain_lock_key_0#30 :=
+    |               |                   |   +-GetStructField
+    |               |                   |     +-type=INT64
+    |               |                   |     +-expr=
+    |               |                   |     | +-GetStructField
+    |               |                   |     |   +-type=STRUCT<key INT64>
+    |               |                   |     |   +-expr=
+    |               |                   |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24, is_correlated=TRUE)
+    |               |                   |     |   +-field_idx=1
+    |               |                   |     +-field_idx=0
+    |               |                   +-group_by_aggregate_list=
+    |               |                     +-$any_value_grain_lock_0#29 :=
+    |               |                       +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+    |               |                         +-GetStructField
+    |               |                           +-type=INT64
+    |               |                           +-expr=
+    |               |                           | +-GetStructField
+    |               |                           |   +-type=STRUCT<quantity INT64, price INT64>
+    |               |                           |   +-expr=
+    |               |                           |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24, is_correlated=TRUE)
+    |               |                           |   +-field_idx=0
+    |               |                           +-field_idx=1
+    |               +-Literal(type=INT64, value=0)
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24]
+        +-expr_list=
+        | +-struct_for_measures_from_table_MeasureTable_SingleKey#24 :=
+        |   +-MakeStruct
+        |     +-type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>
+        |     +-field_list=
+        |       +-MakeStruct
+        |       | +-type=STRUCT<quantity INT64, price INT64>
+        |       | +-field_list=
+        |       |   +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.quantity#21)
+        |       |   +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.price#22)
+        |       +-MakeStruct
+        |         +-type=STRUCT<key INT64>
+        |         +-field_list=
+        |           +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#23)
+        +-input_scan=
+          +-TableScan(column_list=MeasureTable_SingleKey.[key#23, quantity#21, price#22], table=MeasureTable_SingleKey, column_index_list=[0, 2, 3])
+==
+
+# Prune unused closure struct parameter from lateral JoinScan::parameter_list
+# (and enclosing SubqueryExpr).
+[no_show_sqlbuilder_output]
+SELECT
+  (
+    SELECT r.x
+    FROM
+      UNNEST([1]) AS a
+      CROSS JOIN LATERAL (
+        SELECT AGG(measure_literal_one) AS x FROM UNNEST([a])
+      ) AS r
+  )
+FROM MeasureTable_WithSubqueryMeasureExprs;
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#16 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#16]
+    +-expr_list=
+    | +-$col1#16 :=
+    |   +-SubqueryExpr
+    |     +-type=INT64
+    |     +-subquery_type=SCALAR
+    |     +-parameter_list=
+    |     | +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_WithSubqueryMeasureExprs.measure_literal_one#10)
+    |     +-subquery=
+    |       +-ProjectScan
+    |         +-column_list=[$aggregate.x#15]
+    |         +-input_scan=
+    |           +-JoinScan
+    |             +-column_list=[$array.a#13, $aggregate.x#15]
+    |             +-left_scan=
+    |             | +-ArrayScan
+    |             |   +-column_list=[$array.a#13]
+    |             |   +-array_expr_list=
+    |             |   | +-Literal(type=ARRAY<INT64>, value=[1])
+    |             |   +-element_column_list=[$array.a#13]
+    |             +-right_scan=
+    |             | +-ProjectScan
+    |             |   +-column_list=[$aggregate.x#15]
+    |             |   +-input_scan=
+    |             |     +-AggregateScan
+    |             |       +-column_list=[$aggregate.x#15]
+    |             |       +-input_scan=
+    |             |       | +-ArrayScan
+    |             |       |   +-array_expr_list=
+    |             |       |   | +-FunctionCall(GoogleSQL:$make_array(repeated(1) INT64) -> ARRAY<INT64>)
+    |             |       |   |   +-ColumnRef(type=INT64, column=$array.a#13, is_correlated=TRUE)
+    |             |       |   +-element_column_list=[$array.$unnest1#14]
+    |             |       +-aggregate_list=
+    |             |         +-x#15 :=
+    |             |           +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+    |             |             +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_WithSubqueryMeasureExprs.measure_literal_one#10, is_correlated=TRUE)
+    |             +-is_lateral=TRUE
+    |             +-parameter_list=
+    |               +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_WithSubqueryMeasureExprs.measure_literal_one#10, is_correlated=TRUE)
+    |               +-ColumnRef(type=INT64, column=$array.a#13)
+    +-input_scan=
+      +-TableScan(column_list=[MeasureTable_WithSubqueryMeasureExprs.measure_literal_one#10], table=MeasureTable_WithSubqueryMeasureExprs, column_index_list=[9])
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$query.$col1#16 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#16]
+    +-expr_list=
+    | +-$col1#16 :=
+    |   +-SubqueryExpr
+    |     +-type=INT64
+    |     +-subquery_type=SCALAR
+    |     +-subquery=
+    |       +-ProjectScan
+    |         +-column_list=[$aggregate.x#15]
+    |         +-input_scan=
+    |           +-JoinScan
+    |             +-column_list=[$array.a#13, $aggregate.x#15]
+    |             +-left_scan=
+    |             | +-ArrayScan
+    |             |   +-column_list=[$array.a#13]
+    |             |   +-array_expr_list=
+    |             |   | +-Literal(type=ARRAY<INT64>, value=[1])
+    |             |   +-element_column_list=[$array.a#13]
+    |             +-right_scan=
+    |             | +-ProjectScan
+    |             |   +-column_list=[$aggregate.x#15]
+    |             |   +-input_scan=
+    |             |     +-ProjectScan
+    |             |       +-column_list=[$aggregate.x#15]
+    |             |       +-expr_list=
+    |             |       | +-x#15 := Literal(type=INT64, value=1)
+    |             |       +-input_scan=
+    |             |         +-AggregateScan
+    |             |           +-input_scan=
+    |             |             +-ArrayScan
+    |             |               +-array_expr_list=
+    |             |               | +-FunctionCall(GoogleSQL:$make_array(repeated(1) INT64) -> ARRAY<INT64>)
+    |             |               |   +-ColumnRef(type=INT64, column=$array.a#13, is_correlated=TRUE)
+    |             |               +-element_column_list=[$array.$unnest1#14]
+    |             +-is_lateral=TRUE
+    |             +-parameter_list=
+    |               +-ColumnRef(type=INT64, column=$array.a#13)
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[MeasureTable_WithSubqueryMeasureExprs.struct_for_measures_from_table_MeasureTable_WithSubqueryMeasureExprs#18]
+        +-expr_list=
+        | +-struct_for_measures_from_table_MeasureTable_WithSubqueryMeasureExprs#18 :=
+        |   +-MakeStruct
+        |     +-type=STRUCT<referenced_columns STRUCT<>, key_columns STRUCT<key INT64>>
+        |     +-field_list=
+        |       +-MakeStruct(type=STRUCT<>)
+        |       +-MakeStruct
+        |         +-type=STRUCT<key INT64>
+        |         +-field_list=
+        |           +-ColumnRef(type=INT64, column=MeasureTable_WithSubqueryMeasureExprs.key#17)
+        +-input_scan=
+          +-TableScan(column_list=[MeasureTable_WithSubqueryMeasureExprs.key#17], table=MeasureTable_WithSubqueryMeasureExprs, column_index_list=[0])
+==
+
+# Deduplicate closure struct parameter in lateral JoinScan::parameter_list.
+[no_show_sqlbuilder_output]
+SELECT
+  (
+    SELECT r.x
+    FROM
+      UNNEST([1]) AS a
+      CROSS JOIN LATERAL (
+        SELECT AGG(measure_sum_quantity) + AGG(measure_sum_price) AS x
+        FROM UNNEST([a])
+      ) AS r
+  )
+FROM MeasureTable_SingleKey;
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#20 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#20]
+    +-expr_list=
+    | +-$col1#20 :=
+    |   +-SubqueryExpr
+    |     +-type=INT64
+    |     +-subquery_type=SCALAR
+    |     +-parameter_list=
+    |     | +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_sum_quantity#9)
+    |     | +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_sum_price#10)
+    |     +-subquery=
+    |       +-ProjectScan
+    |         +-column_list=[r.x#19]
+    |         +-input_scan=
+    |           +-JoinScan
+    |             +-column_list=[$array.a#15, r.x#19]
+    |             +-left_scan=
+    |             | +-ArrayScan
+    |             |   +-column_list=[$array.a#15]
+    |             |   +-array_expr_list=
+    |             |   | +-Literal(type=ARRAY<INT64>, value=[1])
+    |             |   +-element_column_list=[$array.a#15]
+    |             +-right_scan=
+    |             | +-ProjectScan
+    |             |   +-column_list=[r.x#19]
+    |             |   +-expr_list=
+    |             |   | +-x#19 :=
+    |             |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |             |   |     +-ColumnRef(type=INT64, column=$aggregate.$agg1#17)
+    |             |   |     +-ColumnRef(type=INT64, column=$aggregate.$agg2#18)
+    |             |   +-input_scan=
+    |             |     +-AggregateScan
+    |             |       +-column_list=$aggregate.[$agg1#17, $agg2#18]
+    |             |       +-input_scan=
+    |             |       | +-ArrayScan
+    |             |       |   +-array_expr_list=
+    |             |       |   | +-FunctionCall(GoogleSQL:$make_array(repeated(1) INT64) -> ARRAY<INT64>)
+    |             |       |   |   +-ColumnRef(type=INT64, column=$array.a#15, is_correlated=TRUE)
+    |             |       |   +-element_column_list=[$array.$unnest1#16]
+    |             |       +-aggregate_list=
+    |             |         +-$agg1#17 :=
+    |             |         | +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+    |             |         |   +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_sum_quantity#9, is_correlated=TRUE)
+    |             |         +-$agg2#18 :=
+    |             |           +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+    |             |             +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_sum_price#10, is_correlated=TRUE)
+    |             +-is_lateral=TRUE
+    |             +-parameter_list=
+    |               +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_sum_quantity#9, is_correlated=TRUE)
+    |               +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_sum_price#10, is_correlated=TRUE)
+    |               +-ColumnRef(type=INT64, column=$array.a#15)
+    +-input_scan=
+      +-TableScan(column_list=MeasureTable_SingleKey.[measure_sum_quantity#9, measure_sum_price#10], table=MeasureTable_SingleKey, column_index_list=[8, 9])
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$query.$col1#20 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#20]
+    +-expr_list=
+    | +-$col1#20 :=
+    |   +-SubqueryExpr
+    |     +-type=INT64
+    |     +-subquery_type=SCALAR
+    |     +-parameter_list=
+    |     | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24)
+    |     +-subquery=
+    |       +-ProjectScan
+    |         +-column_list=[r.x#19]
+    |         +-input_scan=
+    |           +-JoinScan
+    |             +-column_list=[$array.a#15, r.x#19]
+    |             +-left_scan=
+    |             | +-ArrayScan
+    |             |   +-column_list=[$array.a#15]
+    |             |   +-array_expr_list=
+    |             |   | +-Literal(type=ARRAY<INT64>, value=[1])
+    |             |   +-element_column_list=[$array.a#15]
+    |             +-right_scan=
+    |             | +-ProjectScan
+    |             |   +-column_list=[r.x#19]
+    |             |   +-expr_list=
+    |             |   | +-x#19 :=
+    |             |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |             |   |     +-ColumnRef(type=INT64, column=$aggregate.$agg1#17)
+    |             |   |     +-ColumnRef(type=INT64, column=$aggregate.$agg2#18)
+    |             |   +-input_scan=
+    |             |     +-ProjectScan
+    |             |       +-column_list=$aggregate.[$agg1#17, $agg2#18]
+    |             |       +-expr_list=
+    |             |       | +-$agg1#17 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#25)
+    |             |       | +-$agg2#18 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#28)
+    |             |       +-input_scan=
+    |             |         +-AggregateScan
+    |             |           +-column_list=$aggregate.[constituent_aggregate_1#25, constituent_aggregate_1#28]
+    |             |           +-input_scan=
+    |             |           | +-ArrayScan
+    |             |           |   +-array_expr_list=
+    |             |           |   | +-FunctionCall(GoogleSQL:$make_array(repeated(1) INT64) -> ARRAY<INT64>)
+    |             |           |   |   +-ColumnRef(type=INT64, column=$array.a#15, is_correlated=TRUE)
+    |             |           |   +-element_column_list=[$array.$unnest1#16]
+    |             |           +-aggregate_list=
+    |             |             +-constituent_aggregate_1#25 :=
+    |             |             | +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+    |             |             |   +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#26)
+    |             |             |   +-where_expr=
+    |             |             |   | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+    |             |             |   |   +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+    |             |             |   |     +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24, is_correlated=TRUE)
+    |             |             |   +-group_by_list=
+    |             |             |   | +-grain_lock_key_0#27 :=
+    |             |             |   |   +-GetStructField
+    |             |             |   |     +-type=INT64
+    |             |             |   |     +-expr=
+    |             |             |   |     | +-GetStructField
+    |             |             |   |     |   +-type=STRUCT<key INT64>
+    |             |             |   |     |   +-expr=
+    |             |             |   |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24, is_correlated=TRUE)
+    |             |             |   |     |   +-field_idx=1
+    |             |             |   |     +-field_idx=0
+    |             |             |   +-group_by_aggregate_list=
+    |             |             |     +-$any_value_grain_lock_0#26 :=
+    |             |             |       +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+    |             |             |         +-GetStructField
+    |             |             |           +-type=INT64
+    |             |             |           +-expr=
+    |             |             |           | +-GetStructField
+    |             |             |           |   +-type=STRUCT<quantity INT64, price INT64>
+    |             |             |           |   +-expr=
+    |             |             |           |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24, is_correlated=TRUE)
+    |             |             |           |   +-field_idx=0
+    |             |             |           +-field_idx=0
+    |             |             +-constituent_aggregate_1#28 :=
+    |             |               +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+    |             |                 +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#29)
+    |             |                 +-where_expr=
+    |             |                 | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+    |             |                 |   +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+    |             |                 |     +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24, is_correlated=TRUE)
+    |             |                 +-group_by_list=
+    |             |                 | +-grain_lock_key_0#30 :=
+    |             |                 |   +-GetStructField
+    |             |                 |     +-type=INT64
+    |             |                 |     +-expr=
+    |             |                 |     | +-GetStructField
+    |             |                 |     |   +-type=STRUCT<key INT64>
+    |             |                 |     |   +-expr=
+    |             |                 |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24, is_correlated=TRUE)
+    |             |                 |     |   +-field_idx=1
+    |             |                 |     +-field_idx=0
+    |             |                 +-group_by_aggregate_list=
+    |             |                   +-$any_value_grain_lock_0#29 :=
+    |             |                     +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+    |             |                       +-GetStructField
+    |             |                         +-type=INT64
+    |             |                         +-expr=
+    |             |                         | +-GetStructField
+    |             |                         |   +-type=STRUCT<quantity INT64, price INT64>
+    |             |                         |   +-expr=
+    |             |                         |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24, is_correlated=TRUE)
+    |             |                         |   +-field_idx=0
+    |             |                         +-field_idx=1
+    |             +-is_lateral=TRUE
+    |             +-parameter_list=
+    |               +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24, is_correlated=TRUE)
+    |               +-ColumnRef(type=INT64, column=$array.a#15)
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#24]
+        +-expr_list=
+        | +-struct_for_measures_from_table_MeasureTable_SingleKey#24 :=
+        |   +-MakeStruct
+        |     +-type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>
+        |     +-field_list=
+        |       +-MakeStruct
+        |       | +-type=STRUCT<quantity INT64, price INT64>
+        |       | +-field_list=
+        |       |   +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.quantity#21)
+        |       |   +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.price#22)
+        |       +-MakeStruct
+        |         +-type=STRUCT<key INT64>
+        |         +-field_list=
+        |           +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#23)
+        +-input_scan=
+          +-TableScan(column_list=MeasureTable_SingleKey.[key#23, quantity#21, price#22], table=MeasureTable_SingleKey, column_index_list=[0, 2, 3])

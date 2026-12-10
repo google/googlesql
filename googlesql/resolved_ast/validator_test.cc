@@ -463,7 +463,6 @@ MakeSubqueryStmtForColumnVisibility(IdStringPool& pool, bool correlated,
 ValidatorOptions ColumnVisibilityValidatorOptions() {
   ValidatorOptions options;
   options.validate_column_visibility = true;
-  options.compare_column_visibility = true;
   return options;
 }
 
@@ -475,27 +474,6 @@ TEST(ValidatorTest, ColumnVisibilityValidCorrelatedSubquery) {
                                           /*in_parameter_list=*/true));
   Validator validator(LanguageOptions(), ColumnVisibilityValidatorOptions());
   GOOGLESQL_EXPECT_OK(validator.ValidateResolvedStatement(stmt.get()));
-}
-
-// Without comparison mode, the checker doesn't record environments, so the
-// column sets it builds are owned by the generated Check methods.
-TEST(ValidatorTest, ColumnVisibilityWithoutComparison) {
-  IdStringPool pool;
-  ValidatorOptions options;
-  options.validate_column_visibility = true;
-  options.compare_column_visibility = false;
-  Validator validator(LanguageOptions(), options);
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedQueryStmt> valid_stmt,
-      MakeSubqueryStmtForColumnVisibility(pool, /*correlated=*/true,
-                                          /*in_parameter_list=*/true));
-  GOOGLESQL_EXPECT_OK(validator.ValidateResolvedStatement(valid_stmt.get()));
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedQueryStmt> invalid_stmt,
-      MakeSubqueryStmtForColumnVisibility(pool, /*correlated=*/true,
-                                          /*in_parameter_list=*/false));
-  EXPECT_THAT(validator.ValidateResolvedStatement(invalid_stmt.get()),
-              StatusIs(_, HasSubstr("not in the OUTER columns")));
 }
 
 TEST(ValidatorTest, ColumnVisibilityCorrelatedReferenceNotInParameterList) {
@@ -555,12 +533,9 @@ TEST(ValidatorTest, ColumnVisibilityOnByDefault) {
   EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
               StatusIs(_, HasSubstr("Column visibility check failed")));
 
-  // The hand-written validator also catches this, with a different error, when
-  // column visibility validation is explicitly disabled.
   Validator validator_no_visibility(
       LanguageOptions{}, ValidatorOptions{.validate_column_visibility = false});
-  EXPECT_THAT(validator_no_visibility.ValidateResolvedStatement(stmt.get()),
-              StatusIs(_, Not(HasSubstr("Column visibility"))));
+  GOOGLESQL_EXPECT_OK(validator_no_visibility.ValidateResolvedStatement(stmt.get()));
 }
 
 TEST(ValidatorTest, ColumnVisibilityConstantExprRejectsColumnRef) {
@@ -5834,7 +5809,7 @@ TEST(ValidatorTest, TemplatedFunctionFailure) {
   EXPECT_EQ(status.code(), absl::StatusCode::kInternal);
   EXPECT_EQ(
       status.message(),
-      R"(Resolved AST validation failed: Incorrect reference to column unknown.col#999
+      R"(Resolved AST validation failed: Column visibility check failed: ColumnRef.column references column unknown.col#999 which is not in the VISIBLE columns []. See ColumnVisibilityChecker::CheckRoot.
 
 Templated call stack:
   GoogleSQL:templated_fn((INT64) -> INT64)
@@ -5912,7 +5887,7 @@ TEST(ValidatorTest, NestedTemplatedFunctionFailure) {
       status,
       StatusIs(
           absl::StatusCode::kInternal,
-          R"(Resolved AST validation failed: Incorrect reference to column unknown.col#999
+          R"(Resolved AST validation failed: Column visibility check failed: ColumnRef.column references column unknown.col#999 which is not in the VISIBLE columns []. See ColumnVisibilityChecker::CheckRoot.
 
 Templated call stack:
   GoogleSQL:outer_fn((INT64) -> INT64)
@@ -5981,12 +5956,7 @@ TEST(ValidatorTest, TemplatedTVFFailure) {
       status,
       StatusIs(
           absl::StatusCode::kInternal,
-          R"(Resolved AST validation failed: Column list contains column unknown.col#999 not visible in scan node
-ProjectScan
-+-column_list=[unknown.col#999]
-+-input_scan=
-  +-SingleRowScan
-
+          R"(Resolved AST validation failed: Column visibility check failed: ProjectScan.column_list references column unknown.col#999 which is not in its column_list_scope []. See ColumnVisibilityChecker::CheckRoot.
 
 Templated call stack:
   templated_tvf(() -> TABLE<col INT64>)
@@ -6665,49 +6635,6 @@ TEST(ValidatorTest, TVFArgumentWithNonOrderableTypeFails) {
 }  // namespace
 }  // namespace testing
 
-TEST(ValidatorTest, CompareColumnSet) {
-  IdStringPool pool;
-  ResolvedColumn x(1, pool.Make("t"), pool.Make("x"), types::Int64Type());
-  ResolvedColumn y(2, pool.Make("t"), pool.Make("y"), types::Int64Type());
-  const ColumnVisibilityChecker::ColumnSet set_x{x};
-  const ColumnVisibilityChecker::ColumnSet set_xy{x, y};
-  const ColumnVisibilityChecker::ColumnSet* computed_x = &set_x;
-  const ColumnVisibilityChecker::ColumnSet* computed_xy = &set_xy;
-
-  GOOGLESQL_EXPECT_OK(Validator::CompareColumnSet("what", "VISIBLE", {x}, computed_x));
-  // A null computed set is the empty set.
-  GOOGLESQL_EXPECT_OK(Validator::CompareColumnSet("what", "VISIBLE", {}, nullptr));
-  EXPECT_THAT(Validator::CompareColumnSet("what", "VISIBLE", {x}, nullptr),
-              ::absl_testing::StatusIs(
-                  ::testing::_, ::testing::HasSubstr(
-                                    "Only in the validator: [t.x#1]; only in "
-                                    "the annotations: []")));
-  // The annotations allow more columns than the validator.
-  EXPECT_THAT(
-      Validator::CompareColumnSet("what", "VISIBLE", {x}, computed_xy),
-      ::absl_testing::StatusIs(
-          ::testing::_,
-          ::testing::AllOf(
-              ::testing::HasSubstr("Column visibility comparison failed in "
-                                   "what: VISIBLE differs"),
-              ::testing::HasSubstr("Only in the validator: []; only in the "
-                                   "annotations: [t.y#2]"),
-              ::testing::HasSubstr("See Validator::CompareColumnVisibility"))));
-  // The validator allows more columns than the annotations.
-  EXPECT_THAT(
-      Validator::CompareColumnSet("what", "VISIBLE", {x, y}, computed_x),
-      ::absl_testing::StatusIs(
-          ::testing::_,
-          ::testing::HasSubstr("Only in the validator: [t.y#2]; only in "
-                               "the annotations: []")));
-  // Same size, different columns.
-  EXPECT_THAT(Validator::CompareColumnSet("what", "VISIBLE", {y}, computed_x),
-              ::absl_testing::StatusIs(
-                  ::testing::_, ::testing::HasSubstr(
-                                    "Only in the validator: [t.y#2]; only in "
-                                    "the annotations: [t.x#1]")));
-}
-
 TEST(ValidatorTest, InvalidDynamicGraphGetElementProperty) {
   std::string graph_name = "graph_name";
   const SimplePropertyGraph graph(std::vector<std::string>{graph_name});
@@ -6755,9 +6682,7 @@ TEST(ValidatorTest, InvalidDynamicGraphGetElementProperty) {
       FEATURE_SQL_GRAPH_EXPOSE_GRAPH_ELEMENT);
   Validator validator(language_options);
   EXPECT_THAT(
-      validator.ValidateResolvedExpr(
-          /*visible_columns=*/{element_col}, /*visible_parameters=*/{},
-          get_element_prop_expr.get()),
+      validator.ValidateResolvedExpr(get_element_prop_expr.get()),
       testing::StatusIs(
           absl::StatusCode::kInternal,
           testing::HasSubstr(
@@ -6810,9 +6735,7 @@ TEST(ValidatorTest, CaseInsensitiveDynamicGraphGetElementProperty) {
   language_options.EnableLanguageFeature(
       FEATURE_SQL_GRAPH_EXPOSE_GRAPH_ELEMENT);
   Validator validator(language_options);
-  GOOGLESQL_EXPECT_OK(validator.ValidateResolvedExpr(
-      /*visible_columns=*/{element_col}, /*visible_parameters=*/{},
-      get_element_prop_expr.get()));
+  GOOGLESQL_EXPECT_OK(validator.ValidateResolvedExpr(get_element_prop_expr.get()));
 }
 
 class ValidatorGraphTest : public ::testing::Test {
@@ -7776,6 +7699,46 @@ TEST_F(ValidatorGraphTest, InvalidGraphInsertScanStartsOrEndsWithEdge) {
                       "Path element list must start and end with nodes")));
 }
 
+TEST_F(ValidatorGraphTest, InvalidGraphInsertScanOutsideGeneralizedQueryStmt) {
+  ResolvedColumn node_col(/*column_id=*/1, pool_.Make("inserted"),
+                          pool_.Make("node"), graph_node_type_);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto insert_node_label,
+      ResolvedGraphLabelBuilder().set_label(person_label_.get()).Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto insert_node_element,
+                       ResolvedGraphInsertElementBuilder()
+                           .set_type(graph_node_type_)
+                           .set_element_table(node_table_.get())
+                           .add_label_list(std::move(insert_node_label))
+                           .Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto insert_node,
+                       ResolvedComputedColumnBuilder()
+                           .set_column(node_col)
+                           .set_expr(std::move(insert_node_element))
+                           .Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto insert_scan,
+                       ResolvedGraphInsertScanBuilder()
+                           .set_input_scan(MakeResolvedSingleRowScan())
+                           .add_insert_node_list(std::move(insert_node))
+                           .add_column_list(node_col)
+                           .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto query_stmt,
+      ResolvedQueryStmtBuilder()
+          .add_output_column_list(MakeResolvedOutputColumn("node", node_col))
+          .set_query(std::move(insert_scan))
+          .Build());
+
+  EXPECT_THAT(
+      validator_.ValidateResolvedStatement(query_stmt.get()),
+      ::absl_testing::StatusIs(
+          absl::StatusCode::kInternal,
+          ::testing::HasSubstr(
+              "Graph insert scan must be in a generalized query statement")));
+}
+
 TEST(ValidatorTest, ValidInsertScanInputAndReturningMode) {
   IdStringPool pool;
   TypeFactory type_factory;
@@ -8161,6 +8124,58 @@ TEST(ValidatorTest, InvalidInsertScanWithIncorrectColumn) {
 
   EXPECT_THAT(validator.ValidateResolvedStatement(query_stmt.get()),
               ::absl_testing::StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(ValidatorTest, InvalidInsertScanOutsideGeneralizedQueryStmt) {
+  IdStringPool pool;
+  Validator validator;
+
+  ResolvedColumn target_col(1, pool.Make("t2"), pool.Make("c1"),
+                            types::Int64Type());
+  ResolvedColumn query_col(2, pool.Make("input"), pool.Make("c2"),
+                           types::Int64Type());
+  const SimpleTable t2{"t2", {{"c1", types::Int64Type()}}};
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto input_scan,
+      ResolvedProjectScanBuilder()
+          .add_column_list(query_col)
+          .add_expr_list(
+              ResolvedComputedColumnBuilder().set_column(query_col).set_expr(
+                  MakeResolvedLiteral(Value::Int64(42))))
+          .set_input_scan(ResolvedSingleRowScanBuilder())
+          .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto table_scan, ResolvedTableScanBuilder()
+                                            .add_column_list(target_col)
+                                            .set_table(&t2)
+                                            .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto insert_stmt,
+                       ResolvedInsertStmtBuilder()
+                           .set_table_scan(std::move(table_scan))
+                           .add_insert_column_list(target_col)
+                           .set_query(std::move(input_scan))
+                           .add_query_output_column_list(query_col)
+                           .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto insert_scan,
+                       ResolvedInsertScanBuilder()
+                           .set_insert_stmt(std::move(insert_stmt))
+                           .add_column_list(query_col)
+                           .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto query_stmt,
+      ResolvedQueryStmtBuilder()
+          .add_output_column_list(MakeResolvedOutputColumn("c2", query_col))
+          .set_query(std::move(insert_scan))
+          .Build());
+
+  EXPECT_THAT(validator.ValidateResolvedStatement(query_stmt.get()),
+              ::absl_testing::StatusIs(
+                  absl::StatusCode::kInternal,
+                  ::testing::HasSubstr("in_generalized_query_stmt_")));
 }
 
 TEST_F(ValidatorGraphTest, ValidUpdateScan) {
@@ -8657,6 +8672,56 @@ TEST_F(ValidatorGraphTest, ValidUpdateScanMissingReturning) {
   GOOGLESQL_EXPECT_OK(validator_.ValidateResolvedStatement(query_stmt.get()));
 }
 
+TEST_F(ValidatorGraphTest, InvalidUpdateScanOutsideGeneralizedQueryStmt) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto table_scan, ResolvedTableScanBuilder()
+                                            .set_table(&table_)
+                                            .add_column_list(id_col_)
+                                            .add_column_index_list(1)
+                                            .Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto input_scan, ResolvedTableScanBuilder()
+                                            .set_table(&table_)
+                                            .add_column_list(from_col_)
+                                            .Build());
+
+  auto update_item = MakeResolvedUpdateItem(
+      MakeResolvedColumnRef(id_col_.type(), id_col_, /*is_correlated=*/false),
+      MakeResolvedDMLValue(MakeResolvedLiteral(Value::Int64(5))),
+      /*element_column=*/nullptr, /*update_item_element_list=*/{},
+      /*delete_list=*/{}, /*update_list=*/{}, /*insert_list=*/{});
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto update_stmt,
+      ResolvedUpdateStmtBuilder()
+          .set_table_scan(std::move(table_scan))
+          .set_where_expr(MakeResolvedLiteral(Value::Bool(true)))
+          .add_update_item_list(std::move(update_item))
+          .set_from_scan(std::move(input_scan))
+          .add_column_access_list(ResolvedStatementEnums::WRITE)
+          .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto update_scan,
+      ResolvedUpdateScanBuilder()
+          .set_update_stmt(std::move(update_stmt))
+          .set_output_mode(ResolvedUpdateScanEnums::OUTPUT_UPDATED_ROWS)
+          .set_update_collision_action_type(
+              ResolvedUpdateScanEnums::COLLISION_ACTION_ERROR)
+          .add_column_list(from_col_)
+          .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto query_stmt,
+                       ResolvedQueryStmtBuilder()
+                           .add_output_column_list(
+                               MakeResolvedOutputColumn("from_id", from_col_))
+                           .set_query(std::move(update_scan))
+                           .Build());
+
+  EXPECT_THAT(validator_.ValidateResolvedStatement(query_stmt.get()),
+              ::absl_testing::StatusIs(
+                  absl::StatusCode::kInternal,
+                  ::testing::HasSubstr("in_generalized_query_stmt_")));
+}
+
 TEST_F(ValidatorGraphTest, ValidDeleteScan) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto input_scan, ResolvedTableScanBuilder()
                                             .set_table(&table_)
@@ -8858,7 +8923,8 @@ TEST_F(ValidatorGraphTest, InvalidDeleteScanMissingUsingScan) {
                                             .Build());
 
   auto returning_clause = MakeResolvedReturningClause(
-      /*output_column_list=*/{}, /*action_column=*/nullptr, /*expr_list=*/{});
+      MakeNodeVector(MakeResolvedOutputColumn("id", id_col_)),
+      /*action_column=*/nullptr, /*expr_list=*/{});
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       auto delete_stmt,
@@ -9015,14 +9081,12 @@ TEST_F(ValidatorGraphTest, ValidGraphUpdateScanSet) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   GOOGLESQL_EXPECT_OK(validator_.ValidateResolvedStatement(query_stmt.get()));
 }
@@ -9045,14 +9109,12 @@ TEST_F(ValidatorGraphTest, ValidGraphUpdateScanSetStaticLabel) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   GOOGLESQL_EXPECT_OK(validator_.ValidateResolvedStatement(query_stmt.get()));
 }
@@ -9077,14 +9139,12 @@ TEST_F(ValidatorGraphTest, ValidGraphUpdateScanRemove) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   GOOGLESQL_EXPECT_OK(dynamic_validator_.ValidateResolvedStatement(query_stmt.get()));
 }
@@ -9106,14 +9166,12 @@ TEST_F(ValidatorGraphTest, ValidGraphUpdateScanReplace) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   GOOGLESQL_EXPECT_OK(validator_.ValidateResolvedStatement(query_stmt.get()));
 }
@@ -9132,14 +9190,12 @@ TEST_F(ValidatorGraphTest, ValidGraphUpdateScanReplaceEmptyPropertyList) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   GOOGLESQL_EXPECT_OK(validator_.ValidateResolvedStatement(query_stmt.get()));
 }
@@ -9170,14 +9226,12 @@ TEST_F(ValidatorGraphTest, ValidGraphUpdateScanCombined) {
       {updated_element_col1_, updated_element_col2_}, MakeInputScan(),
       std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto query_stmt,
-                       ResolvedQueryStmtBuilder()
-                           .add_output_column_list(MakeResolvedOutputColumn(
-                               "x", updated_element_col1_))
-                           .add_output_column_list(MakeResolvedOutputColumn(
-                               "y", updated_element_col2_))
-                           .set_query(std::move(graph_update_scan))
-                           .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", updated_element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   GOOGLESQL_EXPECT_OK(validator_.ValidateResolvedStatement(query_stmt.get()));
 }
@@ -9217,12 +9271,8 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanMissingInputScan) {
       /*column_list=*/{}, /*input_scan=*/nullptr,
       /*update_element_list=*/{});
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedGeneralizedQueryStmt> query_stmt,
-      ResolvedGeneralizedQueryStmtBuilder()
-          .set_output_schema(nullptr)
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      /*output_schema=*/nullptr, std::move(graph_update_scan));
 
   EXPECT_THAT(validator_.ValidateResolvedStatement(query_stmt.get()),
               ::absl_testing::StatusIs(
@@ -9235,13 +9285,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanEmptyUpdateElementList) {
       {element_col1_, element_col2_}, MakeInputScan(),
       /*update_element_list=*/{});
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(MakeResolvedOutputColumn("x", element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(validator_.ValidateResolvedStatement(query_stmt.get()),
               ::absl_testing::StatusIs(
@@ -9282,15 +9331,13 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanNonGraphElementTarget) {
       {element_col1_, element_col2_, updated_int_col}, std::move(*input_scan),
       std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(MakeResolvedOutputColumn("x", element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .add_output_column_list(
-              MakeResolvedOutputColumn("z", updated_int_col))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_),
+                         MakeResolvedOutputColumn("z", updated_int_col)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -9320,14 +9367,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanConflictingSetAndRemove) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(validator_.ValidateResolvedStatement(query_stmt.get()),
               ::absl_testing::StatusIs(
@@ -9351,14 +9396,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanSimultaneousNoUpdate) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(validator_.ValidateResolvedStatement(query_stmt.get()),
               ::absl_testing::StatusIs(
@@ -9382,14 +9425,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanEmptyPropertyListOnSet) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -9413,14 +9454,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanEmptyPropertyListOnRemove) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       dynamic_validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -9444,14 +9483,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanEmptyLabelListOnSet) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -9475,14 +9512,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanEmptyLabelListOnRemove) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       dynamic_validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -9513,14 +9548,12 @@ TEST_F(ValidatorGraphTest,
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -9550,14 +9583,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanPopulatedLabelListOnNoUpdate) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -9585,14 +9616,12 @@ TEST_F(ValidatorGraphTest,
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       dynamic_validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -9618,14 +9647,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanPropertyValueMissingOnSet) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -9652,14 +9679,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanRemoveStaticProperty) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       dynamic_validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -9687,14 +9712,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanRemoveStaticLabel) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       dynamic_validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -9725,14 +9748,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanSetLabelMismatch) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(validator_.ValidateResolvedStatement(query_stmt.get()),
               ::absl_testing::StatusIs(
@@ -9760,14 +9781,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanDynamicLabelMissingName) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -9796,14 +9815,12 @@ TEST_F(ValidatorGraphTest,
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(dynamic_validator_.ValidateResolvedStatement(query_stmt.get()),
               ::absl_testing::StatusIs(
@@ -9830,14 +9847,12 @@ TEST_F(ValidatorGraphTest,
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -9865,14 +9880,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanRemoveLabelFeatureDisabled) {
       MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -9908,14 +9921,12 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanDuplicateTargetElement) {
       {updated_element_col1_, updated_element_col2_}, MakeInputScan(),
       std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto query_stmt,
-                       ResolvedQueryStmtBuilder()
-                           .add_output_column_list(MakeResolvedOutputColumn(
-                               "x", updated_element_col1_))
-                           .add_output_column_list(MakeResolvedOutputColumn(
-                               "y", updated_element_col2_))
-                           .set_query(std::move(graph_update_scan))
-                           .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", updated_element_col1_),
+                         MakeResolvedOutputColumn("y", updated_element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(validator_.ValidateResolvedStatement(query_stmt.get()),
               ::absl_testing::StatusIs(
@@ -9943,12 +9954,11 @@ TEST_F(ValidatorGraphTest,
   auto graph_update_scan = MakeResolvedGraphUpdateScan(
       {element_col2_}, MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   GOOGLESQL_EXPECT_OK(validator_.ValidateResolvedStatement(query_stmt.get()));
 }
@@ -9974,16 +9984,14 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanUnproducedColumnInColumnList) {
       {updated_element_col1_, element_col2_, extra_unproduced_col},
       MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .add_output_column_list(
-              MakeResolvedOutputColumn("extra", extra_unproduced_col))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(
+              MakeResolvedOutputColumn("x", updated_element_col1_),
+              MakeResolvedOutputColumn("y", element_col2_),
+              MakeResolvedOutputColumn("extra", extra_unproduced_col)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(
       validator_.ValidateResolvedStatement(query_stmt.get()),
@@ -10013,16 +10021,14 @@ TEST_F(ValidatorGraphTest, ValidGraphUpdateScanKeepBothOldAndNewColumns) {
       {element_col1_, updated_element_col1_, element_col2_}, MakeInputScan(),
       std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x_old", element_col1_))
-          .add_output_column_list(
-              MakeResolvedOutputColumn("x_new", updated_element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(
+              MakeResolvedOutputColumn("x_old", element_col1_),
+              MakeResolvedOutputColumn("x_new", updated_element_col1_),
+              MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   GOOGLESQL_EXPECT_OK(validator_.ValidateResolvedStatement(query_stmt.get()));
 }
@@ -10046,13 +10052,12 @@ TEST_F(ValidatorGraphTest,
       MakeResolvedGraphUpdateScan({element_col1_, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      auto query_stmt,
-      ResolvedQueryStmtBuilder()
-          .add_output_column_list(MakeResolvedOutputColumn("x", element_col1_))
-          .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
-          .set_query(std::move(graph_update_scan))
-          .Build());
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", element_col1_),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
 
   EXPECT_THAT(validator_.ValidateResolvedStatement(query_stmt.get()),
               ::absl_testing::StatusIs(
@@ -10080,11 +10085,43 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanOutputColumnTypeMismatch) {
       MakeResolvedGraphUpdateScan({mismatched_output_col, element_col2_},
                                   MakeInputScan(), std::move(update_elements));
 
+  auto query_stmt = MakeResolvedGeneralizedQueryStmt(
+      MakeResolvedOutputSchema(
+          MakeNodeVector(MakeResolvedOutputColumn("x", mismatched_output_col),
+                         MakeResolvedOutputColumn("y", element_col2_)),
+          /*is_value_table=*/false),
+      std::move(graph_update_scan));
+
+  EXPECT_THAT(
+      validator_.ValidateResolvedStatement(query_stmt.get()),
+      ::absl_testing::StatusIs(
+          absl::StatusCode::kInternal,
+          ::testing::HasSubstr("output_column type must match target_element "
+                               "type")));
+}
+
+TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanOutsideGeneralizedQueryStmt) {
+  std::vector<std::unique_ptr<const ResolvedGraphLabel>> label_list;
+  label_list.push_back(MakeDynamicLabel());
+
+  std::vector<std::unique_ptr<const ResolvedGraphUpdateElement>>
+      update_elements;
+  update_elements.push_back(MakeResolvedGraphUpdateElement(
+      MakeResolvedColumnRef(graph_node_type_, element_col1_,
+                            /*is_correlated=*/false),
+      updated_element_col1_, ResolvedGraphUpdateElement::PROPERTY_NO_UPDATE,
+      /*property_list=*/{}, ResolvedGraphUpdateElement::LABEL_SET,
+      std::move(label_list)));
+
+  auto graph_update_scan =
+      MakeResolvedGraphUpdateScan({updated_element_col1_, element_col2_},
+                                  MakeInputScan(), std::move(update_elements));
+
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       auto query_stmt,
       ResolvedQueryStmtBuilder()
           .add_output_column_list(
-              MakeResolvedOutputColumn("x", mismatched_output_col))
+              MakeResolvedOutputColumn("x", updated_element_col1_))
           .add_output_column_list(MakeResolvedOutputColumn("y", element_col2_))
           .set_query(std::move(graph_update_scan))
           .Build());
@@ -10093,8 +10130,8 @@ TEST_F(ValidatorGraphTest, InvalidGraphUpdateScanOutputColumnTypeMismatch) {
       validator_.ValidateResolvedStatement(query_stmt.get()),
       ::absl_testing::StatusIs(
           absl::StatusCode::kInternal,
-          ::testing::HasSubstr("output_column type must match target_element "
-                               "type")));
+          ::testing::HasSubstr(
+              "Graph update scan must be in a generalized query statement")));
 }
 
 TEST_F(ValidatorGraphTest, ValidGraphDeleteScan) {
@@ -10430,6 +10467,35 @@ TEST_F(ValidatorGraphTest, InvalidGraphDeleteScanDuplicateDeleteItem) {
           absl::StatusCode::kInternal,
           ::testing::HasSubstr(
               "Duplicate column in `delete_item_list`: graph_table.x#1")));
+}
+
+TEST_F(ValidatorGraphTest, InvalidGraphDeleteScanOutsideGeneralizedQueryStmt) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedGraphDeleteScan> graph_delete_scan,
+      ResolvedGraphDeleteScanBuilder()
+          .add_column_list(updated_element_col1_)
+          .set_input_scan(MakeInputScan())
+          .add_delete_item_list(MakeResolvedComputedColumn(
+              /*column=*/updated_element_col1_, /*expr=*/MakeResolvedColumnRef(
+                  /*type=*/element_col1_.type(),
+                  /*column=*/element_col1_,
+                  /*is_correlated=*/false)))
+          .set_is_detach_mode(true)
+          .Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto query_stmt,
+                       ResolvedQueryStmtBuilder()
+                           .add_output_column_list(MakeResolvedOutputColumn(
+                               "updated_element_col1", updated_element_col1_))
+                           .set_query(std::move(graph_delete_scan))
+                           .Build());
+
+  EXPECT_THAT(
+      validator_.ValidateResolvedStatement(query_stmt.get()),
+      ::absl_testing::StatusIs(
+          absl::StatusCode::kInternal,
+          ::testing::HasSubstr(
+              "Graph delete scan must be in a generalized query statement")));
 }
 
 TEST(ValidateTest, CreateTableFunctionStmtWithConnectionAndFeatureEnabled) {
@@ -11275,154 +11341,6 @@ TEST(ValidatorTest, InvalidGetVariantFieldEmptyFieldName) {
           ::testing::HasSubstr("!get_variant_field->field_name().empty()")));
 }
 
-TEST(ValidatorTest, ValidColumnListSpec) {
-  LanguageOptions language_options;
-  language_options.EnableLanguageFeature(FEATURE_COLUMN_LIST_SPEC);
-  Validator validator(language_options);
-
-  std::unique_ptr<ResolvedExpr> expr = MakeResolvedMakeColumnListSpec(
-      types::ColumnListSpecType(),
-      MakeResolvedLiteral(values::StringArray({"a", "b"})));
-  GOOGLESQL_EXPECT_OK(validator.ValidateStandaloneResolvedExpr(expr.get()));
-}
-
-TEST(ValidatorTest, ValidEmptyColumnListSpec) {
-  LanguageOptions language_options;
-  language_options.EnableLanguageFeature(FEATURE_COLUMN_LIST_SPEC);
-  Validator validator(language_options);
-
-  std::unique_ptr<ResolvedExpr> expr = MakeResolvedMakeColumnListSpec(
-      types::ColumnListSpecType(),
-      MakeResolvedLiteral(values::EmptyArray(types::StringArrayType())));
-  GOOGLESQL_EXPECT_OK(validator.ValidateStandaloneResolvedExpr(expr.get()));
-
-  std::unique_ptr<ResolvedExpr> int64_empty_array_expr =
-      MakeResolvedMakeColumnListSpec(
-          types::ColumnListSpecType(),
-          MakeResolvedLiteral(values::EmptyArray(types::Int64ArrayType())));
-  GOOGLESQL_EXPECT_OK(
-      validator.ValidateStandaloneResolvedExpr(int64_empty_array_expr.get()));
-}
-
-TEST(ValidatorTest, InvalidColumnListSpecFeatureDisabled) {
-  LanguageOptions language_options;
-  language_options.DisableAllLanguageFeatures();
-  Validator validator(language_options);
-
-  std::unique_ptr<ResolvedExpr> expr = MakeResolvedMakeColumnListSpec(
-      types::ColumnListSpecType(),
-      MakeResolvedLiteral(values::StringArray({"a", "b"})));
-  EXPECT_THAT(
-      validator.ValidateStandaloneResolvedExpr(expr.get()),
-      ::absl_testing::StatusIs(
-          absl::StatusCode::kInternal,
-          ::testing::HasSubstr("language_options_.LanguageFeatureEnabled("
-                               "FEATURE_COLUMN_LIST_SPEC)")));
-}
-
-TEST(ValidatorTest, InvalidColumnListSpecWrongReturnType) {
-  LanguageOptions language_options;
-  language_options.EnableLanguageFeature(FEATURE_COLUMN_LIST_SPEC);
-  Validator validator(language_options);
-
-  std::unique_ptr<ResolvedExpr> expr = MakeResolvedMakeColumnListSpec(
-      types::StringArrayType(),
-      MakeResolvedLiteral(values::StringArray({"a", "b"})));
-  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(expr.get()),
-              ::absl_testing::StatusIs(
-                  absl::StatusCode::kInternal,
-                  ::testing::HasSubstr(
-                      "column_list_spec->type()->IsColumnListSpec()")));
-}
-
-TEST(ValidatorTest, InvalidColumnListSpecNullColumnNameList) {
-  LanguageOptions language_options;
-  language_options.EnableLanguageFeature(FEATURE_COLUMN_LIST_SPEC);
-  Validator validator(language_options);
-
-  std::unique_ptr<ResolvedExpr> expr =
-      MakeResolvedMakeColumnListSpec(types::ColumnListSpecType(), nullptr);
-  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(expr.get()),
-              ::absl_testing::StatusIs(
-                  absl::StatusCode::kInternal,
-                  ::testing::HasSubstr("column_name_list != nullptr")));
-}
-
-TEST(ValidatorTest, InvalidColumnListSpecNotStringArray) {
-  LanguageOptions language_options;
-  language_options.EnableLanguageFeature(FEATURE_COLUMN_LIST_SPEC);
-  Validator validator(language_options);
-
-  std::unique_ptr<ResolvedExpr> expr = MakeResolvedMakeColumnListSpec(
-      types::ColumnListSpecType(),
-      MakeResolvedLiteral(values::Int64Array({1, 2})));
-  EXPECT_THAT(
-      validator.ValidateStandaloneResolvedExpr(expr.get()),
-      ::absl_testing::StatusIs(
-          absl::StatusCode::kInternal,
-          ::testing::HasSubstr("IsStringArray(column_name_list->type())")));
-}
-
-TEST(ValidatorTest, InvalidColumnListSpecNotAnalysisConstant) {
-  LanguageOptions language_options;
-  language_options.EnableLanguageFeature(FEATURE_COLUMN_LIST_SPEC);
-  Validator validator(language_options);
-
-  std::unique_ptr<ResolvedExpr> expr = MakeResolvedMakeColumnListSpec(
-      types::ColumnListSpecType(),
-      MakeResolvedParameter(types::StringArrayType(), "p"));
-  EXPECT_THAT(
-      validator.ValidateStandaloneResolvedExpr(expr.get()),
-      ::absl_testing::StatusIs(
-          absl::StatusCode::kInternal,
-          ::testing::HasSubstr("IsAnalysisConstant(column_name_list)")));
-}
-
-TEST(ValidatorTest, InvalidColumnListSpecNullArrayValue) {
-  LanguageOptions language_options;
-  language_options.EnableLanguageFeature(FEATURE_COLUMN_LIST_SPEC);
-  Validator validator(language_options);
-
-  std::unique_ptr<ResolvedExpr> expr = MakeResolvedMakeColumnListSpec(
-      types::ColumnListSpecType(),
-      MakeResolvedLiteral(Value::Null(types::StringArrayType())));
-  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(expr.get()),
-              ::absl_testing::StatusIs(
-                  absl::StatusCode::kInternal,
-                  ::testing::HasSubstr("!array_value->is_null()")));
-}
-
-TEST(ValidatorTest, InvalidColumnListSpecNullElement) {
-  LanguageOptions language_options;
-  language_options.EnableLanguageFeature(FEATURE_COLUMN_LIST_SPEC);
-  Validator validator(language_options);
-
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      Value array_with_null,
-      Value::MakeArray(types::StringArrayType(),
-                       {Value::String("a"), Value::NullString()}));
-  std::unique_ptr<ResolvedExpr> expr = MakeResolvedMakeColumnListSpec(
-      types::ColumnListSpecType(), MakeResolvedLiteral(array_with_null));
-  EXPECT_THAT(
-      validator.ValidateStandaloneResolvedExpr(expr.get()),
-      ::absl_testing::StatusIs(absl::StatusCode::kInternal,
-                                  ::testing::HasSubstr("!element.is_null()")));
-}
-
-TEST(ValidatorTest, InvalidColumnListSpecEmptyStringElement) {
-  LanguageOptions language_options;
-  language_options.EnableLanguageFeature(FEATURE_COLUMN_LIST_SPEC);
-  Validator validator(language_options);
-
-  std::unique_ptr<ResolvedExpr> expr = MakeResolvedMakeColumnListSpec(
-      types::ColumnListSpecType(),
-      MakeResolvedLiteral(values::StringArray({"a", ""})));
-  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(expr.get()),
-              ::absl_testing::StatusIs(
-                  absl::StatusCode::kInternal,
-                  ::testing::HasSubstr("!element.string_value().empty()")));
-}
-
 namespace {
 
 enum class UpdateItemColumnShape {
@@ -12210,6 +12128,1252 @@ TEST(ValidatorTest, NestedInsertStmtTimestampVersionColumnDisallowsDefault) {
                   absl::StatusCode::kInternal,
                   ::testing::HasSubstr(
                       "DEFAULT is not allowed for timestamp_version_column")));
+}
+
+TEST(ValidatorTest, PipeInsertScanRejectsUnreturnedTargetColumn) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  Validator validator;
+  IdStringPool pool;
+  SimpleTable target_table("Target", {{"k", types::Int64Type()},
+                                      {"unreturned", types::Int64Type()}});
+  const ResolvedColumn target_k(1, pool.Make("Target"), pool.Make("k"),
+                                types::Int64Type());
+  const ResolvedColumn target_unreturned(
+      2, pool.Make("Target"), pool.Make("unreturned"), types::Int64Type());
+  const ResolvedColumn input_col(3, pool.Make("Input"), pool.Make("x"),
+                                 types::Int64Type());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedTableScan> table_scan,
+                       ResolvedTableScanBuilder()
+                           .set_table(&target_table)
+                           .add_column_list(target_k)
+                           .add_column_list(target_unreturned)
+                           .add_column_index_list(0)
+                           .add_column_index_list(1)
+                           .Build());
+  std::unique_ptr<const ResolvedProjectScan> input_query =
+      MakeResolvedProjectScan(
+          {input_col},
+          MakeNodeVector(MakeResolvedComputedColumn(
+              input_col, MakeResolvedLiteral(Value::Int64(10)))),
+          MakeResolvedSingleRowScan());
+  std::unique_ptr<const ResolvedReturningClause> returning =
+      MakeResolvedReturningClause(
+          MakeNodeVector(MakeResolvedOutputColumn("k", target_k)),
+          /*action_column=*/nullptr, /*expr_list=*/{});
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedInsertStmt> insert_stmt,
+                       ResolvedInsertStmtBuilder()
+                           .set_table_scan(std::move(table_scan))
+                           .set_insert_mode(ResolvedInsertStmt::OR_IGNORE)
+                           .add_insert_column_list(target_k)
+                           .set_query(std::move(input_query))
+                           .add_query_output_column_list(input_col)
+                           .set_returning(std::move(returning))
+                           .add_column_access_list(ResolvedStatement::WRITE)
+                           .add_column_access_list(ResolvedStatement::NONE)
+                           .Build());
+  std::unique_ptr<const ResolvedGeneralizedQueryStmt> stmt =
+      MakeResolvedGeneralizedQueryStmt(
+          MakeResolvedOutputSchema(
+              MakeNodeVector(MakeResolvedOutputColumn("x", input_col)),
+              /*is_value_table=*/false),
+          MakeResolvedInsertScan({input_col, target_k, target_unreturned},
+                                 std::move(insert_stmt)));
+
+  EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("InsertScan.column_list references column "
+                                 "Target.unreturned#2 which is not in its "
+                                 "column_list_scope")));
+}
+
+TEST(ValidatorTest, PipeUpdateAndDeleteScansRejectUnreturnedTargetColumn) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  Validator validator;
+  IdStringPool pool;
+  SimpleTable target_table("Target", {{"k", types::Int64Type()},
+                                      {"unreturned", types::Int64Type()}});
+  const ResolvedColumn target_k(1, pool.Make("Target"), pool.Make("k"),
+                                types::Int64Type());
+  const ResolvedColumn target_unreturned(
+      2, pool.Make("Target"), pool.Make("unreturned"), types::Int64Type());
+  const ResolvedColumn input_col(3, pool.Make("Input"), pool.Make("x"),
+                                 types::Int64Type());
+
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedTableScan> table_scan,
+                         ResolvedTableScanBuilder()
+                             .set_table(&target_table)
+                             .add_column_list(target_k)
+                             .add_column_list(target_unreturned)
+                             .add_column_index_list(0)
+                             .add_column_index_list(1)
+                             .Build());
+    std::unique_ptr<const ResolvedProjectScan> from_scan =
+        MakeResolvedProjectScan(
+            {input_col},
+            MakeNodeVector(MakeResolvedComputedColumn(
+                input_col, MakeResolvedLiteral(Value::Int64(10)))),
+            MakeResolvedSingleRowScan());
+    std::unique_ptr<const ResolvedReturningClause> returning =
+        MakeResolvedReturningClause(
+            MakeNodeVector(MakeResolvedOutputColumn("k", target_k)),
+            /*action_column=*/nullptr, /*expr_list=*/{});
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedUpdateItem> update_item,
+        ResolvedUpdateItemBuilder()
+            .set_target(MakeResolvedColumnRef(types::Int64Type(), target_k,
+                                              /*is_correlated=*/false))
+            .set_set_value(MakeResolvedDMLValue(
+                MakeResolvedColumnRef(types::Int64Type(), input_col,
+                                      /*is_correlated=*/false)))
+            .set_element_column(nullptr)
+            .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedUpdateStmt> update_stmt,
+        ResolvedUpdateStmtBuilder()
+            .set_table_scan(std::move(table_scan))
+            .set_from_scan(std::move(from_scan))
+            .set_where_expr(MakeResolvedLiteral(Value::Bool(true)))
+            .add_update_item_list(std::move(update_item))
+            .set_returning(std::move(returning))
+            .add_column_access_list(ResolvedStatement::WRITE)
+            .add_column_access_list(ResolvedStatement::NONE)
+            .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedUpdateScan> update_scan,
+        ResolvedUpdateScanBuilder()
+            .set_column_list({input_col, target_k, target_unreturned})
+            .set_update_stmt(std::move(update_stmt))
+            .set_output_mode(ResolvedUpdateScanEnums::OUTPUT_INPUT_ROWS)
+            .set_update_collision_action_type(
+                ResolvedUpdateScanEnums::COLLISION_ACTION_ERROR)
+            .Build());
+    std::unique_ptr<const ResolvedGeneralizedQueryStmt> stmt =
+        MakeResolvedGeneralizedQueryStmt(
+            MakeResolvedOutputSchema(
+                MakeNodeVector(MakeResolvedOutputColumn("x", input_col)),
+                /*is_value_table=*/false),
+            std::move(update_scan));
+
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("UpdateScan.column_list references column "
+                                   "Target.unreturned#2 which is not in its "
+                                   "column_list_scope")));
+  }
+
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedTableScan> table_scan,
+                         ResolvedTableScanBuilder()
+                             .set_table(&target_table)
+                             .add_column_list(target_k)
+                             .add_column_list(target_unreturned)
+                             .add_column_index_list(0)
+                             .add_column_index_list(1)
+                             .Build());
+    std::unique_ptr<const ResolvedProjectScan> using_scan =
+        MakeResolvedProjectScan(
+            {input_col},
+            MakeNodeVector(MakeResolvedComputedColumn(
+                input_col, MakeResolvedLiteral(Value::Int64(10)))),
+            MakeResolvedSingleRowScan());
+    std::unique_ptr<const ResolvedReturningClause> returning =
+        MakeResolvedReturningClause(
+            MakeNodeVector(MakeResolvedOutputColumn("k", target_k)),
+            /*action_column=*/nullptr, /*expr_list=*/{});
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedDeleteStmt> delete_stmt,
+        ResolvedDeleteStmtBuilder()
+            .set_table_scan(std::move(table_scan))
+            .set_using_scan(std::move(using_scan))
+            .set_where_expr(MakeResolvedLiteral(Value::Bool(true)))
+            .set_returning(std::move(returning))
+            .add_column_access_list(ResolvedStatement::READ)
+            .add_column_access_list(ResolvedStatement::NONE)
+            .Build());
+    std::unique_ptr<const ResolvedGeneralizedQueryStmt> stmt =
+        MakeResolvedGeneralizedQueryStmt(
+            MakeResolvedOutputSchema(
+                MakeNodeVector(MakeResolvedOutputColumn("x", input_col)),
+                /*is_value_table=*/false),
+            MakeResolvedDeleteScan({input_col, target_k, target_unreturned},
+                                   std::move(delete_stmt)));
+
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("DeleteScan.column_list references column "
+                                   "Target.unreturned#2 which is not in its "
+                                   "column_list_scope")));
+  }
+}
+
+TEST(ValidatorTest, UpdateItemElementTargetRejectsOuterTableColumn) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  Validator validator;
+  IdStringPool pool;
+  TypeFactory type_factory;
+  const Type* array_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory.MakeArrayType(types::Int64Type(), &array_type));
+  SimpleTable table("T", {{"arr", array_type}, {"other", types::Int64Type()}});
+  const ResolvedColumn arr_col(1, pool.Make("T"), pool.Make("arr"), array_type);
+  const ResolvedColumn other_col(2, pool.Make("T"), pool.Make("other"),
+                                 types::Int64Type());
+  const ResolvedColumn element_col(3, pool.Make("$array"), pool.Make("elem"),
+                                   types::Int64Type());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedTableScan> table_scan,
+                       ResolvedTableScanBuilder()
+                           .set_table(&table)
+                           .add_column_list(arr_col)
+                           .add_column_list(other_col)
+                           .add_column_index_list(0)
+                           .add_column_index_list(1)
+                           .Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedUpdateItem> inner_item,
+      ResolvedUpdateItemBuilder()
+          .set_target(MakeResolvedColumnRef(types::Int64Type(), other_col,
+                                            /*is_correlated=*/false))
+          .set_set_value(
+              MakeResolvedDMLValue(MakeResolvedLiteral(Value::Int64(5))))
+          .set_element_column(nullptr)
+          .Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedUpdateItemElement> item_element,
+      ResolvedUpdateItemElementBuilder()
+          .set_subscript(MakeResolvedLiteral(Value::Int64(0)))
+          .set_update_item(std::move(inner_item))
+          .set_update_item_mode(
+              ResolvedUpdateItemElementEnums::ELEMENT_PRESENCE_REQUIRED)
+          .Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedUpdateItem> outer_item,
+      ResolvedUpdateItemBuilder()
+          .set_target(MakeResolvedColumnRef(array_type, arr_col,
+                                            /*is_correlated=*/false))
+          .set_set_value(nullptr)
+          .set_element_column(MakeResolvedColumnHolder(element_col))
+          .add_update_item_element_list(std::move(item_element))
+          .Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedUpdateStmt> stmt,
+      ResolvedUpdateStmtBuilder()
+          .set_table_scan(std::move(table_scan))
+          .set_where_expr(MakeResolvedLiteral(Value::Bool(true)))
+          .add_update_item_list(std::move(outer_item))
+          .add_column_access_list(ResolvedStatement::READ_WRITE)
+          .add_column_access_list(ResolvedStatement::WRITE)
+          .Build());
+
+  EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("ColumnRef.column references column T.other#2 "
+                                 "which is not in the VISIBLE columns")));
+}
+
+TEST(ValidatorTest, NestedDmlRejectsTimestampVersionInInsertRowAndColumnInAt) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  Validator validator;
+  IdStringPool pool;
+  TypeFactory type_factory;
+  const Type* array_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory.MakeArrayType(types::Int64Type(), &array_type));
+  SimpleTable table("T", {{"arr", array_type}, {"ts", types::TimestampType()}});
+  const ResolvedColumn arr_col(1, pool.Make("T"), pool.Make("arr"), array_type);
+  const ResolvedColumn outer_ts_col(2, pool.Make("T"), pool.Make("ts"),
+                                    types::TimestampType());
+  const ResolvedColumn element_col(3, pool.Make("$array"), pool.Make("elem"),
+                                   types::Int64Type());
+  const ResolvedColumn ts_version_col(4, pool.Make("$timestamp"),
+                                      pool.Make("timestamp"),
+                                      types::TimestampType());
+
+  // Nested INSERT row_list cannot reference its own timestamp_version_column.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedTableScan> table_scan,
+                         ResolvedTableScanBuilder()
+                             .set_table(&table)
+                             .add_column_list(arr_col)
+                             .add_column_index_list(0)
+                             .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertRow> row,
+        ResolvedInsertRowBuilder()
+            .add_value_list(
+                MakeResolvedDMLValue(MakeResolvedLiteral(Value::Int64(1))))
+            .add_value_list(MakeResolvedDMLValue(
+                MakeResolvedColumnRef(types::TimestampType(), ts_version_col,
+                                      /*is_correlated=*/false)))
+            .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertStmt> nested_insert,
+        ResolvedInsertStmtBuilder()
+            .add_row_list(std::move(row))
+            .set_timestamp_version_column(
+                MakeResolvedColumnHolder(ts_version_col))
+            .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedUpdateItem> outer_item,
+        ResolvedUpdateItemBuilder()
+            .set_target(MakeResolvedColumnRef(array_type, arr_col,
+                                              /*is_correlated=*/false))
+            .set_set_value(nullptr)
+            .set_element_column(MakeResolvedColumnHolder(element_col))
+            .add_insert_list(std::move(nested_insert))
+            .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedUpdateStmt> stmt,
+        ResolvedUpdateStmtBuilder()
+            .set_table_scan(std::move(table_scan))
+            .set_where_expr(MakeResolvedLiteral(Value::Bool(true)))
+            .add_update_item_list(std::move(outer_item))
+            .add_column_access_list(ResolvedStatement::READ_WRITE)
+            .Build());
+
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("ColumnRef.column references column "
+                                   "$timestamp.timestamp#4 which is not in the "
+                                   "VISIBLE columns")));
+  }
+
+  // Top-level INSERT row_list also cannot reference timestamp_version_column.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedTableScan> table_scan,
+                         ResolvedTableScanBuilder()
+                             .set_table(&table)
+                             .add_column_list(outer_ts_col)
+                             .add_column_index_list(1)
+                             .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertRow> row,
+        ResolvedInsertRowBuilder()
+            .add_value_list(MakeResolvedDMLValue(
+                MakeResolvedColumnRef(types::TimestampType(), ts_version_col,
+                                      /*is_correlated=*/false)))
+            .add_value_list(MakeResolvedDMLValue(
+                MakeResolvedLiteral(Value::TimestampFromUnixMicros(0))))
+            .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedInsertStmt> stmt,
+                         ResolvedInsertStmtBuilder()
+                             .set_table_scan(std::move(table_scan))
+                             .add_insert_column_list(outer_ts_col)
+                             .add_insert_column_list(ts_version_col)
+                             .add_row_list(std::move(row))
+                             .add_column_access_list(ResolvedStatement::WRITE)
+                             .set_timestamp_version_column(
+                                 MakeResolvedColumnHolder(ts_version_col))
+                             .Build());
+
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("ColumnRef.column references column "
+                                   "$timestamp.timestamp#4 which is not in the "
+                                   "VISIBLE columns")));
+  }
+
+  // Nested UPDATE temporal_at must be constant (cannot reference outer or
+  // element columns).
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedTableScan> table_scan,
+                         ResolvedTableScanBuilder()
+                             .set_table(&table)
+                             .add_column_list(arr_col)
+                             .add_column_list(outer_ts_col)
+                             .add_column_index_list(0)
+                             .add_column_index_list(1)
+                             .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedUpdateItem> inner_item,
+        ResolvedUpdateItemBuilder()
+            .set_target(MakeResolvedColumnRef(types::Int64Type(), element_col,
+                                              /*is_correlated=*/false))
+            .set_set_value(
+                MakeResolvedDMLValue(MakeResolvedLiteral(Value::Int64(2))))
+            .set_element_column(nullptr)
+            .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedUpdateStmt> nested_update,
+        ResolvedUpdateStmtBuilder()
+            .set_where_expr(MakeResolvedLiteral(Value::Bool(true)))
+            .add_update_item_list(std::move(inner_item))
+            .set_temporal_at(MakeResolvedColumnRef(
+                types::TimestampType(), outer_ts_col, /*is_correlated=*/false))
+            .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedUpdateItem> outer_item,
+        ResolvedUpdateItemBuilder()
+            .set_target(MakeResolvedColumnRef(array_type, arr_col,
+                                              /*is_correlated=*/false))
+            .set_set_value(nullptr)
+            .set_element_column(MakeResolvedColumnHolder(element_col))
+            .add_update_list(std::move(nested_update))
+            .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedUpdateStmt> stmt,
+        ResolvedUpdateStmtBuilder()
+            .set_table_scan(std::move(table_scan))
+            .set_where_expr(MakeResolvedLiteral(Value::Bool(true)))
+            .add_update_item_list(std::move(outer_item))
+            .add_column_access_list(ResolvedStatement::READ_WRITE)
+            .add_column_access_list(ResolvedStatement::READ)
+            .Build());
+
+    EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("ColumnRef.column references column T.ts#2 "
+                                   "which is not in the VISIBLE columns")));
+  }
+}
+
+TEST(ValidatorTest, MergeWhenScopesFollowMatchType) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  Validator validator;
+  IdStringPool pool;
+  SimpleTable target_table("Target", {{"flag", types::BoolType()}});
+  SimpleTable source_table("Source", {{"flag", types::BoolType()}});
+  const ResolvedColumn target_col(1, pool.Make("Target"), pool.Make("flag"),
+                                  types::BoolType());
+  const ResolvedColumn source_col(2, pool.Make("Source"), pool.Make("flag"),
+                                  types::BoolType());
+
+  auto make_merge = [&](std::unique_ptr<const ResolvedMergeWhen> when_clause)
+      -> absl::StatusOr<std::unique_ptr<const ResolvedMergeStmt>> {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedTableScan> target_scan,
+                     ResolvedTableScanBuilder()
+                         .set_table(&target_table)
+                         .add_column_list(target_col)
+                         .add_column_index_list(0)
+                         .Build());
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedTableScan> source_scan,
+                     ResolvedTableScanBuilder()
+                         .set_table(&source_table)
+                         .add_column_list(source_col)
+                         .add_column_index_list(0)
+                         .Build());
+    return ResolvedMergeStmtBuilder()
+        .set_table_scan(std::move(target_scan))
+        .set_from_scan(std::move(source_scan))
+        .set_merge_expr(MakeResolvedLiteral(Value::Bool(true)))
+        .add_when_clause_list(std::move(when_clause))
+        .add_column_access_list(ResolvedStatement::READ_WRITE)
+        .Build();
+  };
+
+  // NOT_MATCHED_BY_TARGET match_expr cannot reference target_col.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedInsertRow> insert_row,
+        ResolvedInsertRowBuilder()
+            .add_value_list(MakeResolvedDMLValue(MakeResolvedColumnRef(
+                types::BoolType(), source_col, /*is_correlated=*/false)))
+            .Build());
+    std::unique_ptr<const ResolvedMergeWhen> when_clause =
+        MakeResolvedMergeWhen(
+            ResolvedMergeWhen::NOT_MATCHED_BY_TARGET,
+            /*match_expr=*/
+            MakeResolvedColumnRef(types::BoolType(), target_col,
+                                  /*is_correlated=*/false),
+            ResolvedMergeWhen::INSERT, {target_col}, std::move(insert_row),
+            /*update_item_list=*/{});
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedMergeStmt> stmt,
+                         make_merge(std::move(when_clause)));
+    EXPECT_THAT(
+        validator.ValidateResolvedStatement(stmt.get()),
+        StatusIs(absl::StatusCode::kInternal,
+                 HasSubstr("ColumnRef.column references column Target.flag#1 "
+                           "which is not in the VISIBLE columns")));
+  }
+
+  // NOT_MATCHED_BY_SOURCE match_expr cannot reference source_col.
+  {
+    std::unique_ptr<const ResolvedMergeWhen> when_clause =
+        MakeResolvedMergeWhen(
+            ResolvedMergeWhen::NOT_MATCHED_BY_SOURCE,
+            /*match_expr=*/
+            MakeResolvedColumnRef(types::BoolType(), source_col,
+                                  /*is_correlated=*/false),
+            ResolvedMergeWhen::DELETE, /*insert_column_list=*/{},
+            /*insert_row=*/nullptr, /*update_item_list=*/{});
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedMergeStmt> stmt,
+                         make_merge(std::move(when_clause)));
+    EXPECT_THAT(
+        validator.ValidateResolvedStatement(stmt.get()),
+        StatusIs(absl::StatusCode::kInternal,
+                 HasSubstr("ColumnRef.column references column Source.flag#2 "
+                           "which is not in the VISIBLE columns")));
+  }
+
+  // NOT_MATCHED_BY_SOURCE update_item_list cannot reference source_col.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedUpdateItem> update_item,
+        ResolvedUpdateItemBuilder()
+            .set_target(MakeResolvedColumnRef(types::BoolType(), target_col,
+                                              /*is_correlated=*/false))
+            .set_set_value(MakeResolvedDMLValue(MakeResolvedColumnRef(
+                types::BoolType(), source_col, /*is_correlated=*/false)))
+            .set_element_column(nullptr)
+            .Build());
+    std::unique_ptr<const ResolvedMergeWhen> when_clause =
+        MakeResolvedMergeWhen(ResolvedMergeWhen::NOT_MATCHED_BY_SOURCE,
+                              /*match_expr=*/nullptr, ResolvedMergeWhen::UPDATE,
+                              /*insert_column_list=*/{}, /*insert_row=*/nullptr,
+                              MakeNodeVector(std::move(update_item)));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedMergeStmt> stmt,
+                         make_merge(std::move(when_clause)));
+    EXPECT_THAT(
+        validator.ValidateResolvedStatement(stmt.get()),
+        StatusIs(absl::StatusCode::kInternal,
+                 HasSubstr("ColumnRef.column references column Source.flag#2 "
+                           "which is not in the VISIBLE columns")));
+  }
+}
+
+TEST(ValidatorTest, GraphLinearScanEnforcesLastOutputAndPreviousRefScopes) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  Validator validator;
+  Validator validator_no_visibility(
+      LanguageOptions{}, ValidatorOptions{.validate_column_visibility = false});
+  const SimplePropertyGraph graph(std::vector<std::string>{"Graph"});
+  IdStringPool pool;
+  const ResolvedColumn col1(1, pool.Make("g"), pool.Make("c1"),
+                            types::Int64Type());
+  const ResolvedColumn col2(2, pool.Make("g"), pool.Make("c2"),
+                            types::Int64Type());
+  const ResolvedColumn col3(3, pool.Make("g"), pool.Make("c3"),
+                            types::Int64Type());
+
+  // GraphLinearScan.column_list may only reference the last scan's columns
+  // (`col2`), not an earlier scan's dropped column (`col1`).
+  {
+    std::unique_ptr<const ResolvedProjectScan> scan0 = MakeResolvedProjectScan(
+        {col1},
+        MakeNodeVector(MakeResolvedComputedColumn(
+            col1, MakeResolvedLiteral(Value::Int64(1)))),
+        MakeResolvedSingleRowScan());
+    std::unique_ptr<const ResolvedProjectScan> scan1 = MakeResolvedProjectScan(
+        {col2},
+        MakeNodeVector(MakeResolvedComputedColumn(
+            col2, MakeResolvedColumnRef(types::Int64Type(), col1,
+                                        /*is_correlated=*/false))),
+        MakeResolvedGraphRefScan({col1}));
+    std::unique_ptr<const ResolvedQueryStmt> stmt = MakeResolvedQueryStmt(
+        MakeNodeVector(MakeResolvedOutputColumn("c1", col1)),
+        /*is_value_table=*/false,
+        MakeResolvedGraphLinearScan(
+            {col1}, MakeNodeVector<const ResolvedScan>(std::move(scan0),
+                                                       std::move(scan1))));
+    EXPECT_THAT(
+        validator.ValidateResolvedStatement(stmt.get()),
+        StatusIs(absl::StatusCode::kInternal,
+                 HasSubstr("GraphLinearScan.column_list references column "
+                           "g.c1#1 which is not in its column_list_scope")));
+  }
+
+  // GraphRefScan inside scan_list[2] may only reference scan_list[1]'s columns
+  // (`col2`), not scan_list[0]'s dropped column (`col1`).
+  {
+    std::unique_ptr<const ResolvedProjectScan> scan0 = MakeResolvedProjectScan(
+        {col1},
+        MakeNodeVector(MakeResolvedComputedColumn(
+            col1, MakeResolvedLiteral(Value::Int64(1)))),
+        MakeResolvedSingleRowScan());
+    std::unique_ptr<const ResolvedProjectScan> scan1 = MakeResolvedProjectScan(
+        {col2},
+        MakeNodeVector(MakeResolvedComputedColumn(
+            col2, MakeResolvedLiteral(Value::Int64(2)))),
+        MakeResolvedGraphRefScan(/*column_list=*/{}));
+    std::unique_ptr<const ResolvedProjectScan> scan2 = MakeResolvedProjectScan(
+        {col3},
+        MakeNodeVector(MakeResolvedComputedColumn(
+            col3, MakeResolvedColumnRef(types::Int64Type(), col1,
+                                        /*is_correlated=*/false))),
+        MakeResolvedGraphRefScan({col1}));
+    std::unique_ptr<const ResolvedQueryStmt> stmt = MakeResolvedQueryStmt(
+        MakeNodeVector(MakeResolvedOutputColumn("c3", col3)),
+        /*is_value_table=*/false,
+        MakeResolvedGraphLinearScan(
+            {col3}, MakeNodeVector<const ResolvedScan>(
+                        std::move(scan0), std::move(scan1), std::move(scan2))));
+    EXPECT_THAT(
+        validator.ValidateResolvedStatement(stmt.get()),
+        StatusIs(absl::StatusCode::kInternal,
+                 HasSubstr("GraphRefScan.column_list references column "
+                           "g.c1#1 which is not in its column_list_scope")));
+  }
+
+  // A nested GRAPH_TABLE inside an enclosing GraphLinearScan starts a fresh
+  // linear query whose inner GraphRefScan cannot see the outer
+  // GraphLinearScan's columns.
+  {
+    auto make_nested_graph_table_stmt = [&](bool valid) {
+      std::unique_ptr<const ResolvedProjectScan> outer_scan0 =
+          MakeResolvedProjectScan(
+              {col1},
+              MakeNodeVector(MakeResolvedComputedColumn(
+                  col1, MakeResolvedLiteral(Value::Int64(1)))),
+              MakeResolvedSingleRowScan());
+      std::unique_ptr<const ResolvedProjectScan> inner_project =
+          valid
+              ? MakeResolvedProjectScan(
+                    {col3},
+                    MakeNodeVector(MakeResolvedComputedColumn(
+                        col3, MakeResolvedLiteral(Value::Int64(2)))),
+                    MakeResolvedSingleRowScan())
+              : MakeResolvedProjectScan(
+                    {col3},
+                    MakeNodeVector(MakeResolvedComputedColumn(
+                        col3, MakeResolvedColumnRef(types::Int64Type(), col1,
+                                                    /*is_correlated=*/false))),
+                    MakeResolvedGraphRefScan({col1}));
+      std::unique_ptr<const ResolvedGraphLinearScan> inner_primitive_linear =
+          MakeResolvedGraphLinearScan(
+              {col3},
+              MakeNodeVector<const ResolvedScan>(std::move(inner_project)));
+      std::unique_ptr<const ResolvedGraphLinearScan> inner_top_linear =
+          MakeResolvedGraphLinearScan({col3},
+                                      MakeNodeVector<const ResolvedScan>(
+                                          std::move(inner_primitive_linear)));
+      std::unique_ptr<const ResolvedGraphTableScan> nested_graph_table =
+          MakeResolvedGraphTableScan({col3}, &graph,
+                                     std::move(inner_top_linear),
+                                     /*shape_expr_list=*/{});
+      std::unique_ptr<const ResolvedProjectScan> outer_scan1 =
+          MakeResolvedProjectScan(
+              {col2},
+              MakeNodeVector(MakeResolvedComputedColumn(
+                  col2, MakeResolvedSubqueryExpr(
+                            types::Int64Type(), ResolvedSubqueryExpr::SCALAR,
+                            /*parameter_list=*/{}, /*in_expr=*/nullptr,
+                            std::move(nested_graph_table)))),
+              MakeResolvedGraphRefScan(/*column_list=*/{}));
+      return MakeResolvedQueryStmt(
+          MakeNodeVector(MakeResolvedOutputColumn("c2", col2)),
+          /*is_value_table=*/false,
+          MakeResolvedGraphLinearScan(
+              {col2}, MakeNodeVector<const ResolvedScan>(
+                          std::move(outer_scan0), std::move(outer_scan1))));
+    };
+
+    std::unique_ptr<const ResolvedQueryStmt> valid_stmt =
+        make_nested_graph_table_stmt(/*valid=*/true);
+    GOOGLESQL_EXPECT_OK(validator.ValidateResolvedStatement(valid_stmt.get()));
+    GOOGLESQL_EXPECT_OK(
+        validator_no_visibility.ValidateResolvedStatement(valid_stmt.get()));
+
+    std::unique_ptr<const ResolvedQueryStmt> invalid_stmt =
+        make_nested_graph_table_stmt(/*valid=*/false);
+    EXPECT_THAT(
+        validator.ValidateResolvedStatement(invalid_stmt.get()),
+        StatusIs(absl::StatusCode::kInternal,
+                 HasSubstr("GraphRefScan.column_list references column "
+                           "g.c1#1 which is not in its column_list_scope")));
+    EXPECT_THAT(
+        validator_no_visibility.ValidateResolvedStatement(invalid_stmt.get()),
+        StatusIs(absl::StatusCode::kInternal));
+  }
+}
+
+TEST(ValidatorTest, AggregateOrderByItemRejectsNullColumnRef) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  Validator validator;
+  Validator validator_no_visibility(
+      LanguageOptions{}, ValidatorOptions{.validate_column_visibility = false});
+  IdStringPool pool;
+  const ResolvedColumn col1(1, pool.Make("$agg"), pool.Make("agg1"),
+                            types::Int64Type());
+  Function agg_fn("agg1", "test_group", Function::AGGREGATE,
+                  FunctionOptions().set_supports_order_by(true));
+  FunctionSignature sig(
+      /*result_type=*/FunctionArgumentType(types::Int64Type(),
+                                           /*num_occurrences=*/1),
+      /*arguments=*/{},
+      /*context_id=*/static_cast<int64_t>(1234));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedQueryStmt> stmt,
+      ResolvedQueryStmtBuilder()
+          .add_output_column_list(MakeResolvedOutputColumn("agg1", col1))
+          .set_query(
+              ResolvedAggregateScanBuilder()
+                  .set_input_scan(ResolvedSingleRowScanBuilder())
+                  .add_column_list(col1)
+                  .add_aggregate_list(
+                      ResolvedComputedColumnBuilder().set_column(col1).set_expr(
+                          ResolvedAggregateFunctionCallBuilder()
+                              .set_type(types::Int64Type())
+                              .set_function(&agg_fn)
+                              .set_signature(sig)
+                              .add_order_by_item_list(
+                                  ResolvedOrderByItemBuilder().set_column_ref(
+                                      nullptr)))))
+          .Build());
+
+  EXPECT_THAT(validator.ValidateResolvedStatement(stmt.get()),
+              StatusIs(absl::StatusCode::kInternal, HasSubstr("nullptr")));
+  EXPECT_THAT(validator_no_visibility.ValidateResolvedStatement(stmt.get()),
+              StatusIs(absl::StatusCode::kInternal, HasSubstr("nullptr")));
+}
+
+TEST(ValidatorTest, TemplatedAggregateFunctionWithDeferredSideEffectColumn) {
+  IdStringPool pool;
+  const ResolvedColumn inner_agg_col(1, pool.Make("$agg"), pool.Make("agg1"),
+                                     types::Int64Type());
+  const ResolvedColumn inner_side_effect_col(
+      2, pool.Make("$agg"), pool.Make("se1"), types::BytesType());
+  const ResolvedColumn outer_agg_col(1, pool.Make("$agg"), pool.Make("out"),
+                                     types::Int64Type());
+
+  FunctionSignature inner_agg_sig(
+      FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1), {},
+      /*context_id=*/static_cast<int64_t>(1));
+  Function inner_agg_fn("inner_agg", Function::kGoogleSQLFunctionGroupName,
+                        Function::AGGREGATE, {inner_agg_sig});
+
+  FunctionSignature consume_sig(
+      FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1),
+      {FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1),
+       FunctionArgumentType(types::BytesType(), /*num_occurrences=*/1)},
+      /*context_id=*/static_cast<int64_t>(2));
+  Function consume_fn("consume", Function::kGoogleSQLFunctionGroupName,
+                      Function::SCALAR, {consume_sig});
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto deferred_col,
+                       ResolvedDeferredComputedColumnBuilder()
+                           .set_column(inner_agg_col)
+                           .set_side_effect_column(inner_side_effect_col)
+                           .set_expr(ResolvedAggregateFunctionCallBuilder()
+                                         .set_type(types::Int64Type())
+                                         .set_function(&inner_agg_fn)
+                                         .set_signature(inner_agg_sig))
+                           .Build());
+  TemplatedSQLFunctionCall::AggregateExpressionList agg_expr_list;
+  agg_expr_list.push_back(std::move(deferred_col));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto body,
+      ResolvedFunctionCallBuilder()
+          .set_type(types::Int64Type())
+          .set_function(&consume_fn)
+          .set_signature(consume_sig)
+          .add_argument_list(MakeResolvedColumnRef(
+              types::Int64Type(), inner_agg_col, /*is_correlated=*/false))
+          .add_argument_list(MakeResolvedColumnRef(types::BytesType(),
+                                                   inner_side_effect_col,
+                                                   /*is_correlated=*/false))
+          .Build());
+
+  auto templated_info = std::make_shared<TemplatedSQLFunctionCall>(
+      std::move(body), std::move(agg_expr_list));
+
+  FunctionSignature outer_sig(
+      FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1), {},
+      /*context_id=*/static_cast<int64_t>(3));
+  Function templated_agg_fn("templated_agg",
+                            Function::kGoogleSQLFunctionGroupName,
+                            Function::AGGREGATE, {outer_sig});
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto stmt,
+      ResolvedQueryStmtBuilder()
+          .add_output_column_list(
+              MakeResolvedOutputColumn("out", outer_agg_col))
+          .set_query(
+              ResolvedAggregateScanBuilder()
+                  .set_input_scan(ResolvedSingleRowScanBuilder())
+                  .add_column_list(outer_agg_col)
+                  .add_aggregate_list(
+                      ResolvedComputedColumnBuilder()
+                          .set_column(outer_agg_col)
+                          .set_expr(ResolvedAggregateFunctionCallBuilder()
+                                        .set_type(types::Int64Type())
+                                        .set_function(&templated_agg_fn)
+                                        .set_signature(outer_sig)
+                                        .set_function_call_info(
+                                            std::move(templated_info)))))
+          .Build());
+
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(
+      FEATURE_ENFORCE_CONDITIONAL_EVALUATION);
+  Validator validator(language_options);
+  GOOGLESQL_EXPECT_OK(validator.ValidateResolvedStatement(stmt.get()));
+}
+
+TEST(ValidatorTest, UninitializedResolvedColumnsReturnErrorWithoutCrash) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  Validator validator;
+  SimpleTable target_table("T", {{"c1", types::Int64Type()}});
+  SimpleTable source_table("S", {{"c1", types::Int64Type()}});
+  const ResolvedColumn target_col(1, pool.Make("T"), pool.Make("c1"),
+                                  types::Int64Type());
+  const ResolvedColumn source_col(2, pool.Make("S"), pool.Make("c1"),
+                                  types::Int64Type());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto insert_stmt,
+      ResolvedInsertStmtBuilder()
+          .set_table_scan(ResolvedTableScanBuilder()
+                              .set_table(&target_table)
+                              .add_column_list(target_col)
+                              .add_column_index_list(0))
+          .add_column_access_list(ResolvedStatement::WRITE)
+          .add_insert_column_list(ResolvedColumn())
+          .add_row_list(ResolvedInsertRowBuilder().add_value_list(
+              MakeResolvedDMLValue(MakeResolvedLiteral(Value::Int64(1)))))
+          .Build());
+  EXPECT_THAT(
+      validator.ValidateResolvedStatement(insert_stmt.get()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("IsInitialized")));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto merge_stmt,
+      ResolvedMergeStmtBuilder()
+          .set_table_scan(ResolvedTableScanBuilder()
+                              .set_table(&target_table)
+                              .add_column_list(target_col)
+                              .add_column_index_list(0))
+          .add_column_access_list(ResolvedStatement::WRITE)
+          .set_from_scan(ResolvedTableScanBuilder()
+                             .set_table(&source_table)
+                             .add_column_list(source_col)
+                             .add_column_index_list(0))
+          .set_merge_expr(nullptr)
+          .add_when_clause_list(
+              ResolvedMergeWhenBuilder()
+                  .set_match_type(ResolvedMergeWhen::NOT_MATCHED_BY_TARGET)
+                  .set_match_expr(nullptr)
+                  .set_action_type(ResolvedMergeWhen::INSERT)
+                  .add_insert_column_list(ResolvedColumn())
+                  .set_insert_row(ResolvedInsertRowBuilder().add_value_list(
+                      MakeResolvedDMLValue(
+                          MakeResolvedColumnRef(types::Int64Type(), source_col,
+                                                /*is_correlated=*/false)))))
+          .Build());
+  EXPECT_THAT(
+      validator.ValidateResolvedStatement(merge_stmt.get()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("IsInitialized")));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto graph_insert_stmt,
+      ResolvedGeneralizedQueryStmtBuilder()
+          .set_output_schema(nullptr)
+          .set_query(ResolvedGraphInsertScanBuilder()
+                         .set_input_scan(ResolvedSingleRowScanBuilder())
+                         .add_path_element_list(ResolvedColumn()))
+          .Build());
+  EXPECT_THAT(
+      validator.ValidateResolvedStatement(graph_insert_stmt.get()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("IsInitialized")));
+}
+
+TEST(ValidatorTest, PrivacyThresholdExprsRejectCorrelatedOuterColumns) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  const ResolvedColumn outer_col(1, pool.Make("outer"), pool.Make("x"),
+                                 types::Int64Type());
+  const ResolvedColumn agg_col(2, pool.Make("$agg"), pool.Make("cnt"),
+                               types::Int64Type());
+  const ResolvedColumn result_col(3, pool.Make("res"), pool.Make("r"),
+                                  types::Int64Type());
+
+  FunctionSignature agg_sig(
+      FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1), {},
+      /*context_id=*/static_cast<int64_t>(1234));
+  Function anon_fn("anon_count", Function::kGoogleSQLFunctionGroupName,
+                   Function::AGGREGATE, {agg_sig});
+
+  auto wrap_in_correlated_subquery = [&](std::unique_ptr<const ResolvedScan>
+                                             agg_scan) {
+    return ResolvedQueryStmtBuilder()
+        .add_output_column_list(MakeResolvedOutputColumn("r", result_col))
+        .set_query(
+            ResolvedProjectScanBuilder()
+                .add_column_list(result_col)
+                .set_input_scan(
+                    ResolvedProjectScanBuilder()
+                        .add_column_list(outer_col)
+                        .set_input_scan(ResolvedSingleRowScanBuilder())
+                        .add_expr_list(MakeResolvedComputedColumn(
+                            outer_col, MakeResolvedLiteral(Value::Int64(1)))))
+                .add_expr_list(
+                    ResolvedComputedColumnBuilder()
+                        .set_column(result_col)
+                        .set_expr(
+                            ResolvedSubqueryExprBuilder()
+                                .set_type(types::Int64Type())
+                                .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
+                                .add_parameter_list(MakeResolvedColumnRef(
+                                    types::Int64Type(), outer_col,
+                                    /*is_correlated=*/false))
+                                .set_subquery(std::move(agg_scan)))))
+        .Build();
+  };
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto anon_scan,
+      ResolvedAnonymizedAggregateScanBuilder()
+          .add_column_list(agg_col)
+          .set_input_scan(ResolvedSingleRowScanBuilder())
+          .add_aggregate_list(
+              ResolvedComputedColumnBuilder().set_column(agg_col).set_expr(
+                  ResolvedAggregateFunctionCallBuilder()
+                      .set_type(types::Int64Type())
+                      .set_function(&anon_fn)
+                      .set_signature(agg_sig)))
+          .set_k_threshold_expr(MakeResolvedColumnRef(types::Int64Type(),
+                                                      outer_col,
+                                                      /*is_correlated=*/true))
+          .Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto anon_stmt,
+                       wrap_in_correlated_subquery(std::move(anon_scan)));
+
+  LanguageOptions anon_options;
+  anon_options.EnableLanguageFeature(FEATURE_ANONYMIZATION);
+  EXPECT_THAT(
+      Validator(anon_options).ValidateResolvedStatement(anon_stmt.get()),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("not in the OUTER columns")));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto dp_scan,
+      ResolvedDifferentialPrivacyAggregateScanBuilder()
+          .add_column_list(agg_col)
+          .set_input_scan(ResolvedSingleRowScanBuilder())
+          .add_aggregate_list(
+              ResolvedComputedColumnBuilder().set_column(agg_col).set_expr(
+                  ResolvedAggregateFunctionCallBuilder()
+                      .set_type(types::Int64Type())
+                      .set_function(&anon_fn)
+                      .set_signature(agg_sig)))
+          .set_group_selection_threshold_expr(MakeResolvedColumnRef(
+              types::Int64Type(), outer_col, /*is_correlated=*/true))
+          .Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto dp_stmt,
+                       wrap_in_correlated_subquery(std::move(dp_scan)));
+
+  LanguageOptions dp_options;
+  dp_options.EnableLanguageFeature(FEATURE_DIFFERENTIAL_PRIVACY);
+  EXPECT_THAT(Validator(dp_options).ValidateResolvedStatement(dp_stmt.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("not in the OUTER columns")));
+}
+
+TEST(ValidatorTest, ReturningClauseRejectsActionColumnBeforeLastPosition) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  Validator validator;
+  SimpleTable table("T", {{"c1", types::Int64Type()}});
+  const ResolvedColumn target_col(1, pool.Make("T"), pool.Make("c1"),
+                                  types::Int64Type());
+  const ResolvedColumn action_col(2, pool.Make("$action"), pool.Make("action"),
+                                  types::StringType());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto valid_stmt,
+      ResolvedDeleteStmtBuilder()
+          .set_table_scan(ResolvedTableScanBuilder()
+                              .set_table(&table)
+                              .add_column_list(target_col)
+                              .add_column_index_list(0))
+          .add_column_access_list(ResolvedStatement::READ)
+          .set_where_expr(MakeResolvedLiteral(Value::Bool(true)))
+          .set_returning(
+              ResolvedReturningClauseBuilder()
+                  .set_action_column(MakeResolvedColumnHolder(action_col))
+                  .add_output_column_list(
+                      MakeResolvedOutputColumn("c1", target_col))
+                  .add_output_column_list(
+                      MakeResolvedOutputColumn("action", action_col)))
+          .Build());
+  GOOGLESQL_EXPECT_OK(validator.ValidateResolvedStatement(valid_stmt.get()));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto invalid_stmt,
+      ResolvedDeleteStmtBuilder()
+          .set_table_scan(ResolvedTableScanBuilder()
+                              .set_table(&table)
+                              .add_column_list(target_col)
+                              .add_column_index_list(0))
+          .add_column_access_list(ResolvedStatement::READ)
+          .set_where_expr(MakeResolvedLiteral(Value::Bool(true)))
+          .set_returning(
+              ResolvedReturningClauseBuilder()
+                  .set_action_column(MakeResolvedColumnHolder(action_col))
+                  .add_output_column_list(
+                      MakeResolvedOutputColumn("action1", action_col))
+                  .add_output_column_list(
+                      MakeResolvedOutputColumn("action2", action_col)))
+          .Build());
+  EXPECT_THAT(
+      validator.ValidateResolvedStatement(invalid_stmt.get()),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("action_column must only appear as the last output")));
+}
+
+TEST(ValidatorTest,
+     ColumnVisibilityCheckerRejectsUninitializedRootVisibleColumns) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  std::unique_ptr<const ResolvedColumnRef> uninit_ref = MakeResolvedColumnRef(
+      types::Int64Type(), ResolvedColumn(), /*is_correlated=*/false);
+  ColumnVisibilityChecker::ColumnSet visible = {ResolvedColumn()};
+  EXPECT_THAT(
+      ColumnVisibilityChecker().CheckRoot(uninit_ref.get(), &visible),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("IsInitialized")));
+}
+
+TEST(ValidatorTest, ColumnVisibilityCheckerHandlesNullNodeVectorElements) {
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  Validator validator;
+  const ResolvedColumn col1(1, pool.Make("t"), pool.Make("c1"),
+                            types::Int64Type());
+
+  // Null element inside `expr_list` (exercises `_RenderProvide`).
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto project_stmt,
+      ResolvedQueryStmtBuilder()
+          .add_output_column_list(MakeResolvedOutputColumn("c1", col1))
+          .set_query(ResolvedProjectScanBuilder()
+                         .add_column_list(col1)
+                         .add_expr_list(
+                             std::unique_ptr<const ResolvedComputedColumn>())
+                         .set_input_scan(ResolvedSingleRowScanBuilder()))
+          .Build());
+  EXPECT_THAT(validator.ValidateResolvedStatement(project_stmt.get()),
+              StatusIs(absl::StatusCode::kInternal));
+
+  // Null element inside `scan_list` (exercises `LAST()`).
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto linear_stmt,
+      ResolvedQueryStmtBuilder()
+          .add_output_column_list(MakeResolvedOutputColumn("c1", col1))
+          .set_query(ResolvedGraphLinearScanBuilder()
+                         .add_column_list(col1)
+                         .add_scan_list(std::unique_ptr<const ResolvedScan>()))
+          .Build());
+  EXPECT_THAT(validator.ValidateResolvedStatement(linear_stmt.get()),
+              StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(ValidatorTest, TemplatedSqlFunctionBodyRejectsNullVectorElement) {
+  using ::absl_testing::StatusIs;
+
+  Validator validator;
+  FunctionSignature inner_sig(
+      FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1),
+      {FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1)},
+      /*context_id=*/static_cast<int64_t>(1));
+  Function inner_fn("inner_fn", Function::kGoogleSQLFunctionGroupName,
+                    Function::SCALAR, {inner_sig});
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto body, ResolvedFunctionCallBuilder()
+                     .set_type(types::Int64Type())
+                     .set_function(&inner_fn)
+                     .set_signature(inner_sig)
+                     .add_argument_list(std::unique_ptr<const ResolvedExpr>())
+                     .Build());
+  auto templated_info = std::make_shared<TemplatedSQLFunctionCall>(
+      std::move(body), TemplatedSQLFunctionCall::AggregateExpressionList{});
+  FunctionSignature outer_sig(
+      FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1), {},
+      /*context_id=*/static_cast<int64_t>(2));
+  Function outer_fn("outer_fn", Function::kGoogleSQLFunctionGroupName,
+                    Function::SCALAR, {outer_sig});
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto call,
+                       ResolvedFunctionCallBuilder()
+                           .set_type(types::Int64Type())
+                           .set_function(&outer_fn)
+                           .set_signature(outer_sig)
+                           .set_function_call_info(std::move(templated_info))
+                           .Build());
+  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(call.get()),
+              StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(ValidatorTest,
+     TemplatedAggregateFunctionRejectsUninitializedComputedColumn) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  Validator validator;
+  const ResolvedColumn col1(1, pool.Make("t"), pool.Make("c1"),
+                            types::Int64Type());
+
+  FunctionSignature sig(
+      FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1), {},
+      /*context_id=*/static_cast<int64_t>(3));
+  Function agg_fn("templated_agg", Function::kGoogleSQLFunctionGroupName,
+                  Function::AGGREGATE, {sig});
+  TemplatedSQLFunctionCall::AggregateExpressionList agg_list;
+  agg_list.push_back(MakeResolvedComputedColumn(
+      ResolvedColumn(), MakeResolvedLiteral(Value::Int64(1))));
+  auto templated_info = std::make_shared<TemplatedSQLFunctionCall>(
+      MakeResolvedLiteral(Value::Int64(1)), std::move(agg_list));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto stmt,
+      ResolvedQueryStmtBuilder()
+          .add_output_column_list(MakeResolvedOutputColumn("c1", col1))
+          .set_query(
+              ResolvedAggregateScanBuilder()
+                  .set_input_scan(ResolvedSingleRowScanBuilder())
+                  .add_column_list(col1)
+                  .add_aggregate_list(
+                      ResolvedComputedColumnBuilder().set_column(col1).set_expr(
+                          ResolvedAggregateFunctionCallBuilder()
+                              .set_type(types::Int64Type())
+                              .set_function(&agg_fn)
+                              .set_signature(sig)
+                              .set_function_call_info(
+                                  std::move(templated_info)))))
+          .Build());
+  EXPECT_THAT(
+      validator.ValidateResolvedStatement(stmt.get()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("IsInitialized")));
+}
+
+TEST(ValidatorTest,
+     GraphTableScanRejectsUninitializedColumnWithoutVisibilityCheck) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  Validator validator_no_visibility(
+      LanguageOptions{}, ValidatorOptions{.validate_column_visibility = false});
+  const ResolvedColumn col1(1, pool.Make("t"), pool.Make("c1"),
+                            types::Int64Type());
+  const SimplePropertyGraph graph(std::vector<std::string>{"Graph"});
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto graph_stmt,
+      ResolvedQueryStmtBuilder()
+          .add_output_column_list(MakeResolvedOutputColumn("c1", col1))
+          .set_query(ResolvedGraphTableScanBuilder()
+                         .add_column_list(ResolvedColumn())
+                         .set_property_graph(&graph)
+                         .set_input_scan(
+                             ResolvedGraphLinearScanBuilder().add_scan_list(
+                                 ResolvedSingleRowScanBuilder())))
+          .Build());
+  EXPECT_THAT(
+      validator_no_visibility.ValidateResolvedStatement(graph_stmt.get()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("IsInitialized")));
+}
+
+TEST(ValidatorTest, ArrayAggregateRejectsNullAggregateAndNullHintElement) {
+  using ::absl_testing::StatusIs;
+
+  TypeFactory type_factory;
+  IdStringPool pool;
+  Validator validator;
+  Validator validator_no_visibility(
+      LanguageOptions{}, ValidatorOptions{.validate_column_visibility = false});
+  const ResolvedColumn elem_col(2, pool.Make("arr"), pool.Make("e"),
+                                types::Int64Type());
+  FunctionSignature agg_sig(
+      FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1), {},
+      /*context_id=*/static_cast<int64_t>(4));
+  Function agg_fn("my_agg", Function::kGoogleSQLFunctionGroupName,
+                  Function::AGGREGATE, {agg_sig});
+  const ArrayType* int64_array_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory.MakeArrayType(types::Int64Type(), &int64_array_type));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto null_agg,
+      ResolvedArrayAggregateBuilder()
+          .set_type(types::Int64Type())
+          .set_array(MakeResolvedLiteral(Value::EmptyArray(int64_array_type)))
+          .set_element_column(elem_col)
+          .set_aggregate(nullptr)
+          .Build());
+  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(null_agg.get()),
+              StatusIs(absl::StatusCode::kInternal));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto null_hint_agg,
+      ResolvedArrayAggregateBuilder()
+          .set_type(types::Int64Type())
+          .set_array(MakeResolvedLiteral(Value::EmptyArray(int64_array_type)))
+          .set_element_column(elem_col)
+          .set_aggregate(
+              ResolvedAggregateFunctionCallBuilder()
+                  .set_type(types::Int64Type())
+                  .set_function(&agg_fn)
+                  .set_signature(agg_sig)
+                  .add_hint_list(std::unique_ptr<const ResolvedOption>()))
+          .Build());
+  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(null_hint_agg.get()),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(validator_no_visibility.ValidateStandaloneResolvedExpr(
+                  null_hint_agg.get()),
+              StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(ValidatorTest, GraphInsertScanRejectsUninitializedPathElementAfterEdge) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  TypeFactory type_factory;
+  IdStringPool pool;
+  Validator validator;
+  const GraphElementType* node_type = nullptr;
+  const GraphElementType* edge_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory.MakeGraphElementType(
+      {"G"}, GraphElementType::ElementKind::kNode, {},
+      /*element_tables=*/{}, &node_type));
+  GOOGLESQL_ASSERT_OK(type_factory.MakeGraphElementType(
+      {"G"}, GraphElementType::ElementKind::kEdge, {},
+      /*element_tables=*/{}, &edge_type));
+  SimpleTable table("GTable", {{"n", node_type}, {"e", edge_type}});
+  const ResolvedColumn node_col(1, pool.Make("GTable"), pool.Make("n"),
+                                node_type);
+  const ResolvedColumn edge_col(2, pool.Make("GTable"), pool.Make("e"),
+                                edge_type);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto graph_insert_stmt,
+      ResolvedGeneralizedQueryStmtBuilder()
+          .set_output_schema(nullptr)
+          .set_query(ResolvedGraphInsertScanBuilder()
+                         .set_input_scan(ResolvedTableScanBuilder()
+                                             .set_table(&table)
+                                             .add_column_list(node_col)
+                                             .add_column_list(edge_col)
+                                             .add_column_index_list(0)
+                                             .add_column_index_list(1))
+                         .add_path_element_list(node_col)
+                         .add_path_element_list(edge_col)
+                         .add_path_element_list(ResolvedColumn()))
+          .Build());
+  EXPECT_THAT(
+      validator.ValidateResolvedStatement(graph_insert_stmt.get()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("IsInitialized")));
 }
 
 }  // namespace googlesql

@@ -1140,13 +1140,18 @@ FloatMargin SQLTestBase::GetFloatEqualityMargin(
 // static
 absl::Status SQLTestBase::ValidateFirstColumnPrimaryKey(
     const TestDatabase& test_db, const LanguageOptions& language_options) {
-  for (const auto& [table_name, test_table] : test_db.tables) {
-    // Do not check primary key column if it is a value table.
-    if (test_table.options.is_value_table()) continue;
+  auto validate_tables = [&](const auto& tables_map) -> absl::Status {
+    for (const auto& [table_name, test_table] : tables_map) {
+      // Do not check primary key column if it is a value table.
+      if (test_table.options.is_value_table()) continue;
 
-    GOOGLESQL_RETURN_IF_ERROR(googlesql::ValidateFirstColumnPrimaryKey(
-        table_name, test_table.table_as_value, language_options));
-  }
+      GOOGLESQL_RETURN_IF_ERROR(googlesql::ValidateFirstColumnPrimaryKey(
+          table_name, test_table.table_as_value, language_options));
+    }
+    return absl::OkStatus();
+  };
+  GOOGLESQL_RETURN_IF_ERROR(validate_tables(test_db.tables));
+  GOOGLESQL_RETURN_IF_ERROR(validate_tables(test_db.lazy_tables));
   return absl::OkStatus();
 }
 
@@ -2392,12 +2397,15 @@ void SQLTestBase::StepPrepareDatabase() {
 
   if (stmt_kind == RESOLVED_CREATE_TABLE_AS_SELECT_STMT ||
       stmt_kind == RESOLVED_CREATE_TABLE_STMT) {
+    const bool is_lazy_table =
+        test_case_options_->prepare_database_lazy_resolution_table();
+    ReferenceDriver::ExecuteStatementOptions execute_options{
+        .create_lazy_resolution_table = is_lazy_table};
     ReferenceDriver::ExecuteStatementAuxOutput aux_output;
     CheckCancellation(
         test_setup_driver_
             ->ExecuteStatementForReferenceDriver(
-                sql_, parameters_, ReferenceDriver::ExecuteStatementOptions(),
-                aux_output, &test_db_)
+                sql_, parameters_, execute_options, aux_output, &test_db_)
             .status(),
         "Failed to create table");
     if (statement_workflow_ == CANCELLED) return;
@@ -2406,13 +2414,22 @@ void SQLTestBase::StepPrepareDatabase() {
     EXPECT_LE(created_table_names.size(), 1);
     std::string table_name =
         created_table_names.empty() ? "" : created_table_names[0];
-    ABSL_CHECK(googlesql_base::ContainsKey(test_db_.tables, table_name));
-    *test_db_.tables[table_name].options.mutable_required_features() =
+
+    auto& target_map = is_lazy_table ? test_db_.lazy_tables : test_db_.tables;
+    auto it = target_map.find(table_name);
+    TestTable* created_table = it != target_map.end() ? &it->second : nullptr;
+    if (created_table == nullptr) {
+      CheckCancellation(absl::NotFoundError(absl::StrCat(
+                            "Table '", table_name, "' was not found in ",
+                            is_lazy_table ? "lazy_tables" : "tables")),
+                        "Failed to create table");
+      return;
+    }
+    *created_table->options.mutable_required_features() =
         test_case_options_->required_features();
 
     // Output to golden files for validation purpose.
-    test_result_->AddTestOutput(
-        test_db_.tables[table_name].table_as_value.Format());
+    test_result_->AddTestOutput(created_table->table_as_value.Format());
     return;
   }
 

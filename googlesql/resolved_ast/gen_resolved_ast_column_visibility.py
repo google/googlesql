@@ -28,9 +28,10 @@ Outline
 Vocabulary
 ----------
 The annotation sources used in gen_resolved_ast.py (which re-exports them):
-INPUT, CREATED and OUTER (_ScopeKeyword instances), IF(field, source,
-else_=...), and CONTEXT(name). The context names are defined in
-gen_resolved_ast.py (COLUMN_SCOPE_CONTEXT_NAMES) and passed in.
+INPUT, CREATED and OUTER (_ScopeKeyword instances), IF(condition, source,
+else_=...) with EQUALS(field, enum_value), LAST(field), PREVIOUS(initial=...),
+and CONTEXT(name). The context names are defined in gen_resolved_ast.py
+(COLUMN_SCOPE_CONTEXT_NAMES) and passed in.
 
 Checking the annotations
 ------------------------
@@ -69,8 +70,7 @@ The generated ColumnVisibilityChecker visits the tree with an Env for each
 node: the VISIBLE set, the OUTER set (columns for correlated references), and
 one column set per named context. An Env holds plain pointers to column sets
 (null is the empty set), and is only copied for a field that changes it. A
-set built for a field is owned by the generated Check method's `local_sets`,
-or by the checker when it records environments for comparison mode.
+set built for a field is owned by the generated Check method's `local_sets`.
 
 For each concrete node, the generated Check<NodeName>(node, env):
   1. Computes INPUT: the pipe input scan's column_list for a scan, otherwise
@@ -93,15 +93,6 @@ Run() stores the C++ bodies in each node dict, as
 node['visibility_check_body'] and node['provided_columns_body']. The templates
 resolved_ast_column_visibility_checker.{h,cc}.template add the fixed parts
 (Env, ColumnSetBuilder, error messages, dispatch on node kind).
-
-Comparison mode
----------------
-With ColumnVisibilityChecker::Options::record_environments, the checker records
-each node's Env and computed column_list_scope. In comparison mode
-(ValidatorOptions::compare_column_visibility), the Validator runs the checker
-first, then compares those recorded sets with its own hand-written
-visible_columns, visible_parameters and CheckColumnList sets
-(Validator::CompareColumnVisibility in validator.cc).
 
 Terminology used in this file:
 
@@ -139,19 +130,64 @@ CREATED = _ScopeKeyword('CREATED')
 OUTER = _ScopeKeyword('OUTER')
 
 
+class EQUALS:  # pylint: disable=invalid-name
+  """Equality condition for IF(). See "ResolvedColumn visibility"."""
+
+  def __init__(self, field, value):
+    """Initializes the equality condition."""
+    assert isinstance(field, str), field
+    assert isinstance(value, int) and not isinstance(value, bool), value
+    self.field = field
+    self.value = value
+
+  def __repr__(self):
+    return 'EQUALS(%r, %r)' % (self.field, self.value)
+
+
 class IF:  # pylint: disable=invalid-name
   """Conditional scope source. See "ResolvedColumn visibility"."""
 
-  def __init__(self, field, source, else_ = None):
-    assert isinstance(field, str), field
-    self.field = field
+  def __init__(
+      self,
+      condition,
+      source,
+      else_ = None,
+  ):
+    """Initializes the conditional scope source."""
+    assert isinstance(condition, (str, EQUALS)), condition
+    self.condition = condition
     self.source = source
     self.else_ = else_
 
   def __repr__(self):
     if self.else_ is None:
-      return 'IF(%r, %r)' % (self.field, self.source)
-    return 'IF(%r, %r, else_=%r)' % (self.field, self.source, self.else_)
+      return 'IF(%r, %r)' % (self.condition, self.source)
+    return 'IF(%r, %r, else_=%r)' % (self.condition, self.source, self.else_)
+
+
+class LAST:  # pylint: disable=invalid-name
+  """Scope source providing only the last element of a vector field."""
+
+  def __init__(self, field):
+    """Initializes the instance."""
+    assert isinstance(field, str), field
+    self.field = field
+
+  def __repr__(self):
+    return 'LAST(%r)' % self.field
+
+
+class PREVIOUS:  # pylint: disable=invalid-name
+  """Scope source providing the immediately preceding element in a vector."""
+
+  def __init__(self, initial = None):
+    """Initializes the instance."""
+    self.initial = initial
+
+  def __repr__(self):
+    if self.initial is None:
+      return 'PREVIOUS()'
+    return 'PREVIOUS(initial=%r)' % self.initial
 
 
 class CONTEXT:  # pylint: disable=invalid-name
@@ -218,6 +254,7 @@ class ColumnVisibilityCodegen:
       node_map,
       root_node_name,
       context_names,
+      enum_value_names,
   ):
     """Constructor.
 
@@ -227,10 +264,13 @@ class ColumnVisibilityCodegen:
         in `node_map`.
       context_names: The names of the named contexts that annotations can use
         (COLUMN_SCOPE_CONTEXT_NAMES in gen_resolved_ast.py).
+      enum_value_names: Map from enum proto_type (e.g.
+        'ResolvedMergeWhenEnums.MatchType') to {number: enumerator_name}.
     """
     self._node_map = node_map
     self._root_node_name = root_node_name
     self._context_names = context_names
+    self._enum_value_names = enum_value_names
     # Map from node class name to whether it (or a subclass) can provide
     # columns. See _NodeCanProvide.
     self._can_provide_cache: dict[str, bool] = {}
@@ -560,9 +600,12 @@ class ColumnVisibilityCodegen:
       var = 'path%d' % depth
       if f['is_vector']:
         return (
-            [p + 'for (const auto& %s : %s) {' % (var, getter)]
-            + Render(child, child_fields, index + 1, var, indent + 2, depth + 1)
-            + [p + '}']
+            [
+                p + 'for (const auto& %s : %s) {' % (var, getter),
+                p + '  if (%s != nullptr) {' % var,
+            ]
+            + Render(child, child_fields, index + 1, var, indent + 4, depth + 1)
+            + [p + '  }', p + '}']
         )
       return (
           [p + 'if (const auto* %s = %s; %s != nullptr) {' % (var, getter, var)]
@@ -599,9 +642,12 @@ class ColumnVisibilityCodegen:
       return [p + 'b.Add(%s);' % getter]
     if f['is_vector']:
       return (
-          [p + 'for (const auto& child : %s) {' % getter]
-          + self._RenderProvideOne(kind, 'child', indent + 2)
-          + [p + '}']
+          [
+              p + 'for (const auto& child : %s) {' % getter,
+              p + '  if (child != nullptr) {',
+          ]
+          + self._RenderProvideOne(kind, 'child', indent + 4)
+          + [p + '  }', p + '}']
       )
     return (
         [p + 'if (%s != nullptr) {' % getter]
@@ -624,18 +670,55 @@ class ColumnVisibilityCodegen:
       source,
       self_field,
   ):
-    """Returns the C++ condition for IF(): the field is truthy in Python."""
-    cond_field = fields_by_name.get(source.field)
+    """Returns the C++ condition for IF()."""
+    if isinstance(source.condition, EQUALS):
+      field_name = source.condition.field
+      cond_field = fields_by_name.get(field_name)
+      if cond_field is None:
+        raise self._Error(
+            node, self_field, 'EQUALS() names unknown field %r' % field_name
+        )
+      ctype = cond_field['ctype']
+      if cond_field['is_vector'] or isinstance(ctype, str) or not ctype.is_enum:
+        raise self._Error(
+            node,
+            self_field,
+            'EQUALS() field %r must be a non-vector enum field' % field_name,
+        )
+      value_names = self._enum_value_names.get(ctype.proto_type)
+      if value_names is None:
+        raise self._Error(
+            node,
+            self_field,
+            'EQUALS() has no enum values for %r (%r)'
+            % (field_name, ctype.proto_type),
+        )
+      enum_value_name = value_names.get(source.condition.value)
+      if enum_value_name is None:
+        raise self._Error(
+            node,
+            self_field,
+            'EQUALS() value %r is not valid for enum %s'
+            % (source.condition.value, ctype.proto_type),
+        )
+      enum_scope = ctype.ctype.rsplit('::', 1)[0]
+      return 'node->%s_untracked() == %s::%s' % (
+          field_name,
+          enum_scope,
+          enum_value_name,
+      )
+    field_name = source.condition
+    cond_field = fields_by_name.get(field_name)
     if cond_field is None:
       raise self._Error(
-          node, self_field, 'IF() names unknown field %r' % source.field
+          node, self_field, 'IF() names unknown field %r' % field_name
       )
-    getter = 'node->%s_untracked()' % source.field
+    getter = 'node->%s_untracked()' % field_name
+    ctype = cond_field['ctype']
     if cond_field['is_vector']:
       return '!%s.empty()' % getter
     if cond_field['is_node_ptr']:
       return '%s != nullptr' % getter
-    ctype = cond_field['ctype']
     if not isinstance(ctype, str) and ctype.ctype == 'bool':
       return getter
     if not isinstance(ctype, str) and ctype.ctype == 'std::string':
@@ -644,8 +727,47 @@ class ColumnVisibilityCodegen:
         node,
         self_field,
         'IF() field %r must be a bool, string, vector or node field'
-        % source.field,
+        % field_name,
     )
+
+  def _RenderIf(
+      self,
+      node,
+      fields_by_name,
+      source,
+      kind,
+      self_field,
+      indent,
+      prefix = 'if',
+  ):
+    """Renders an IF() (chaining `else_=IF(...)` into `else if`)."""
+    p = ' ' * indent
+    cond = self._RenderIfCondition(node, fields_by_name, source, self_field)
+    lines = [p + '%s (%s) {' % (prefix, cond)]
+    for branch in self._IfBranch(source.source):
+      lines += self._RenderSource(
+          node, fields_by_name, branch, kind, self_field, indent + 2
+      )
+    else_branches = self._IfBranch(source.else_)
+    if len(else_branches) == 1 and isinstance(else_branches[0], IF):
+      tail = self._RenderIf(
+          node,
+          fields_by_name,
+          else_branches[0],
+          kind,
+          self_field,
+          indent,
+          prefix='} else if',
+      )
+      return lines + tail
+    if else_branches:
+      lines.append(p + '} else {')
+      for branch in else_branches:
+        lines += self._RenderSource(
+            node, fields_by_name, branch, kind, self_field, indent + 2
+        )
+    lines.append(p + '}')
+    return lines
 
   def _RenderSource(
       self,
@@ -707,15 +829,65 @@ class ColumnVisibilityCodegen:
         )
       return [p + 'b.Add(env.outer);']
     if isinstance(source, IF):
-      cond = self._RenderIfCondition(node, fields_by_name, source, self_field)
-      lines = [p + 'if (%s) {' % cond]
-      for branch in self._IfBranch(source.source):
-        lines += self._RenderSource(
-            node, fields_by_name, branch, kind, self_field, indent + 2
+      return self._RenderIf(
+          node, fields_by_name, source, kind, self_field, indent
+      )
+    if isinstance(source, LAST):
+      if kind == _OUTER_SCOPE:
+        raise self._Error(
+            node, self_field, '%r is not allowed in outer_scope' % source
         )
-      if source.else_ is not None:
+      f = fields_by_name.get(source.field)
+      if f is None:
+        raise self._Error(
+            node, self_field, 'LAST() names unknown field %r' % source.field
+        )
+      if not f['is_vector']:
+        raise self._Error(
+            node,
+            self_field,
+            'LAST() field %r must be a vector field' % source.field,
+        )
+      if not self._CanProvide(node, f) and not (
+          kind == _PROVIDED_COLUMNS
+          and self._FieldKind(f) in ('column', 'holder')
+      ):
+        raise self._Error(
+            node, self_field, '%r can never provide any columns' % source
+        )
+      getter = 'node->%s_untracked()' % f['name']
+      f_kind = self._FieldKind(f)
+      if f_kind == 'column':
+        return [
+            p + 'if (!%s.empty()) {' % getter,
+            p + '  b.Add(%s.back());' % getter,
+            p + '}',
+        ]
+      return (
+          [p + 'if (!%s.empty() && %s.back() != nullptr) {' % (getter, getter)]
+          + self._RenderProvideOne(f_kind, '%s.back()' % getter, indent + 2)
+          + [p + '}']
+      )
+    if isinstance(source, PREVIOUS):
+      if kind != _SCOPE or self_field is None or not self_field['is_vector']:
+        raise self._Error(
+            node,
+            self_field,
+            'PREVIOUS() is only allowed in scope or context on a vector field',
+        )
+      f_kind = self._FieldKind(self_field)
+      if f_kind == 'column' or not self._CanProvide(node, self_field):
+        raise self._Error(
+            node,
+            self_field,
+            'PREVIOUS() requires a node vector field that can provide columns',
+        )
+      lines = [p + 'if (prev_child != nullptr) {']
+      lines += self._RenderProvideOne(f_kind, 'prev_child', indent + 2)
+      initial_branches = self._IfBranch(source.initial)
+      if initial_branches:
         lines.append(p + '} else {')
-        for branch in self._IfBranch(source.else_):
+        for branch in initial_branches:
           lines += self._RenderSource(
               node, fields_by_name, branch, kind, self_field, indent + 2
           )
@@ -777,17 +949,32 @@ class ColumnVisibilityCodegen:
       lines += self._RenderSource(
           node, fields_by_name, source, kind, self_field, indent + 2
       )
-    lines += [p + '  %s = b.Build(Storage(local_sets));' % target, p + '}']
+    lines += [p + '  %s = b.Build(local_sets);' % target, p + '}']
     return lines
 
   # Annotation checks that don't happen while rendering.
 
   def _MentionsInput(self, sources):
-    """True if scope list `sources` uses INPUT, possibly inside an IF()."""
+    """True if scope list `sources` uses INPUT, possibly nested."""
     for source in sources or []:
       if source is INPUT:
         return True
       if isinstance(source, IF) and self._MentionsInput(
+          self._IfBranch(source.source) + self._IfBranch(source.else_)
+      ):
+        return True
+      if isinstance(source, PREVIOUS) and self._MentionsInput(
+          self._IfBranch(source.initial)
+      ):
+        return True
+    return False
+
+  def _MentionsPrevious(self, sources):
+    """True if scope list `sources` uses PREVIOUS, possibly inside an IF()."""
+    for source in sources or []:
+      if isinstance(source, PREVIOUS):
+        return True
+      if isinstance(source, IF) and self._MentionsPrevious(
           self._IfBranch(source.source) + self._IfBranch(source.else_)
       ):
         return True
@@ -819,6 +1006,10 @@ class ColumnVisibilityCodegen:
             self._IfBranch(source.source) + self._IfBranch(source.else_),
             self_field,
         )
+      elif isinstance(source, LAST):
+        deps.add(source.field)
+      elif isinstance(source, PREVIOUS):
+        deps |= self._Deps(node, self._IfBranch(source.initial), self_field)
       elif isinstance(source, str):
         deps.add(source.split('.')[0])
     return deps
@@ -879,7 +1070,7 @@ class ColumnVisibilityCodegen:
     if is_scan:
       lines += [
           '  [[maybe_unused]] const ColumnSet* input =',
-          '      GetPipeInputColumns(node, Storage(local_sets));',
+          '      GetPipeInputColumns(node, local_sets);',
       ]
     else:
       lines.append('  [[maybe_unused]] const ColumnSet* input = env.visible;')
@@ -1078,19 +1269,23 @@ class ColumnVisibilityCodegen:
           'hint field cannot have non-empty scope or outer_scope',
       )
     lines = []
+    per_element_lines = []
+    scope_uses_previous = self._MentionsPrevious(annotations['scope'])
     if kind == 'scan':
       if annotations['scope'] is not None:
         raise self._Error(node, field, 'scope= is not allowed on scan fields')
       lines.append('    field_env.visible = nullptr;')
     elif annotations['scope'] is not None:
-      lines += self._RenderAssign(
+      target_lines = per_element_lines if scope_uses_previous else lines
+      target_indent = 6 if scope_uses_previous else 4
+      target_lines += self._RenderAssign(
           node,
           fields_by_name,
           annotations['scope'],
           _SCOPE,
           field,
           'field_env.visible',
-          4,
+          target_indent,
       )
     elif node['is_scan']:
       lines.append('    field_env.visible = input;')
@@ -1107,16 +1302,23 @@ class ColumnVisibilityCodegen:
     for context_name, sources in sorted(annotations['context'].items()):
       if context_name not in self._context_names:
         raise self._Error(node, field, 'unknown context name %r' % context_name)
-      lines += self._RenderAssign(
+      ctx_uses_previous = self._MentionsPrevious(sources)
+      target_lines = per_element_lines if ctx_uses_previous else lines
+      target_indent = 6 if ctx_uses_previous else 4
+      target_lines += self._RenderAssign(
           node,
           fields_by_name,
           sources,
           _SCOPE,
           field,
           'field_env.%s' % context_name,
-          4,
+          target_indent,
       )
-    if lines or annotations['scope_sequential']:
+    if per_element_lines and annotations['scope_sequential']:
+      raise self._Error(
+          node, field, 'PREVIOUS() cannot be combined with scope_sequential'
+      )
+    if lines or per_element_lines or annotations['scope_sequential']:
       lines = ['    Env field_env = env;'] + lines
     else:
       lines = ['    const Env& field_env = env;']
@@ -1125,6 +1327,17 @@ class ColumnVisibilityCodegen:
       lines += [
           '    if (%s != nullptr) {' % getter,
           '      GOOGLESQL_RETURN_IF_ERROR(CheckNode(%s, field_env));' % getter,
+          '    }',
+      ]
+    elif per_element_lines:
+      lines += [
+          '    const %s* prev_child = nullptr;' % field['ctype'],
+          '    for (const auto& child : %s) {' % getter,
+      ]
+      lines += per_element_lines
+      lines += [
+          '      GOOGLESQL_RETURN_IF_ERROR(CheckNode(child.get(), field_env));',
+          '      prev_child = child.get();',
           '    }',
       ]
     elif not annotations['scope_sequential']:
@@ -1140,7 +1353,7 @@ class ColumnVisibilityCodegen:
           '    ColumnSetBuilder b;',
           '    b.Add(field_env.visible);',
           '    for (const auto& child : %s) {' % getter,
-          '      field_env.visible = b.Build(Storage(local_sets));',
+          '      field_env.visible = b.Build(local_sets);',
           '      GOOGLESQL_RETURN_IF_ERROR(CheckNode(child.get(), field_env));',
       ]
       lines += self._RenderProvideOne(kind, 'child', 6)

@@ -141,8 +141,9 @@ QueryStmt
           +-Literal(type=INT64, value=10)
 ==
 
-# With AS STRUCT, we get an extra ProjectScan in the subquery, and lose
-# is_ordered at the ProjectScan rather than at the LimitOffsetScan.
+# With AS STRUCT, we get an extra ProjectScan in the subquery, and clear
+# is_ordered on both the ProjectScan and the LimitOffsetScan while keeping it
+# on the OrderByScan feeding LIMIT.
 select * from (select as struct key from TestTable order by key limit 10)
 --
 QueryStmt
@@ -170,7 +171,6 @@ QueryStmt
         +-input_scan=
           +-LimitOffsetScan
             +-column_list=[TestTable.key#1]
-            +-is_ordered=TRUE
             +-input_scan=
             | +-OrderByScan
             |   +-column_list=[TestTable.key#1]
@@ -500,3 +500,348 @@ QueryStmt
         |           +-column_ref=
         |             +-ColumnRef(type=INT32, column=TestTable.key#1)
         +-element_column_list=[$array.$unnest1#4]
+==
+
+# TVF relation argument passed as a table subquery with ORDER BY.
+select * from tvf_one_relation_arg_output_schema_is_input_schema(
+    (select key from TestTable order by key))
+--
+QueryStmt
++-output_column_list=
+| +-tvf_one_relation_arg_output_schema_is_input_schema.key#4 AS key [INT32]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_one_relation_arg_output_schema_is_input_schema.key#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_one_relation_arg_output_schema_is_input_schema.key#4]
+        +-tvf=tvf_one_relation_arg_output_schema_is_input_schema
+        +-signature=(TABLE<key INT32>) -> TABLE<key INT32>
+        +-argument_list=
+        | +-FunctionArgument
+        |   +-scan=
+        |   | +-OrderByScan
+        |   |   +-column_list=[TestTable.key#1]
+        |   |   +-is_ordered=TRUE
+        |   |   +-input_scan=
+        |   |   | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+        |   |   +-order_by_item_list=
+        |   |     +-OrderByItem
+        |   |       +-column_ref=
+        |   |         +-ColumnRef(type=INT32, column=TestTable.key#1)
+        |   +-argument_column_list=[TestTable.key#1]
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE) -> ANY TABLE
+==
+
+# Multi-relation-argument TVF with ORDER BY on both relation arguments.
+select * from tvf_two_relation_args(
+    (select key from TestTable order by key),
+    (select key from TestTable order by key))
+--
+QueryStmt
++-output_column_list=
+| +-tvf_two_relation_args.column_bool#7 AS column_bool [BOOL]
+| +-tvf_two_relation_args.column_bytes#8 AS column_bytes [BYTES]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_two_relation_args.[column_bool#7, column_bytes#8]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_two_relation_args.[column_bool#7, column_bytes#8]
+        +-tvf=tvf_two_relation_args
+        +-signature=(TABLE<key INT32>, TABLE<key INT32>) -> TABLE<column_bool BOOL, column_bytes BYTES>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-OrderByScan
+        | | |   +-column_list=[TestTable.key#1]
+        | | |   +-is_ordered=TRUE
+        | | |   +-input_scan=
+        | | |   | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+        | | |   +-order_by_item_list=
+        | | |     +-OrderByItem
+        | | |       +-column_ref=
+        | | |         +-ColumnRef(type=INT32, column=TestTable.key#1)
+        | | +-argument_column_list=[TestTable.key#1]
+        | +-FunctionArgument
+        |   +-scan=
+        |   | +-OrderByScan
+        |   |   +-column_list=[TestTable.key#4]
+        |   |   +-is_ordered=TRUE
+        |   |   +-input_scan=
+        |   |   | +-TableScan(column_list=[TestTable.key#4], table=TestTable, column_index_list=[0])
+        |   |   +-order_by_item_list=
+        |   |     +-OrderByItem
+        |   |       +-column_ref=
+        |   |         +-ColumnRef(type=INT32, column=TestTable.key#4)
+        |   +-argument_column_list=[TestTable.key#4]
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE, ANY TABLE) -> TABLE<column_bool BOOL, column_bytes BYTES>
+==
+
+# TVF relation argument with SELECT AS STRUCT (ProjectScan over OrderByScan).
+select * from tvf_one_relation_arg_output_schema_is_input_schema(
+    (select as struct key from TestTable order by key))
+--
+QueryStmt
++-output_column_list=
+| +-$query.key#6 AS key [INT32]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.key#6]
+    +-expr_list=
+    | +-key#6 :=
+    |   +-GetStructField
+    |     +-type=INT32
+    |     +-expr=
+    |     | +-ColumnRef(type=STRUCT<key INT32>, column=tvf_one_relation_arg_output_schema_is_input_schema.$col0#5)
+    |     +-field_idx=0
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_one_relation_arg_output_schema_is_input_schema.$col0#5]
+        +-tvf=tvf_one_relation_arg_output_schema_is_input_schema
+        +-signature=(TABLE<STRUCT<key INT32>>) -> TABLE<STRUCT<key INT32>>
+        +-argument_list=
+        | +-FunctionArgument
+        |   +-scan=
+        |   | +-ProjectScan
+        |   |   +-column_list=[$make_struct.$struct#4]
+        |   |   +-is_ordered=TRUE
+        |   |   +-expr_list=
+        |   |   | +-$struct#4 :=
+        |   |   |   +-MakeStruct
+        |   |   |     +-type=STRUCT<key INT32>
+        |   |   |     +-field_list=
+        |   |   |       +-ColumnRef(type=INT32, column=TestTable.key#1)
+        |   |   +-input_scan=
+        |   |     +-OrderByScan
+        |   |       +-column_list=[TestTable.key#1]
+        |   |       +-is_ordered=TRUE
+        |   |       +-input_scan=
+        |   |       | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+        |   |       +-order_by_item_list=
+        |   |         +-OrderByItem
+        |   |           +-column_ref=
+        |   |             +-ColumnRef(type=INT32, column=TestTable.key#1)
+        |   +-argument_column_list=[$make_struct.$struct#4]
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE) -> ANY TABLE
+==
+
+# TVF relation argument with ORDER BY and LIMIT, with and without AS STRUCT.
+select * from tvf_one_relation_arg_output_schema_is_input_schema(
+    (select key from TestTable order by key limit 5)),
+  tvf_one_relation_arg_output_schema_is_input_schema(
+    (select as struct key from TestTable order by key limit 5))
+--
+QueryStmt
++-output_column_list=
+| +-tvf_one_relation_arg_output_schema_is_input_schema.key#4 AS key [INT32]
+| +-$query.key#10 AS key [INT32]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_one_relation_arg_output_schema_is_input_schema.key#4, $query.key#10]
+    +-expr_list=
+    | +-key#10 :=
+    |   +-GetStructField
+    |     +-type=INT32
+    |     +-expr=
+    |     | +-ColumnRef(type=STRUCT<key INT32>, column=tvf_one_relation_arg_output_schema_is_input_schema.$col0#9)
+    |     +-field_idx=0
+    +-input_scan=
+      +-JoinScan
+        +-column_list=tvf_one_relation_arg_output_schema_is_input_schema.[key#4, $col0#9]
+        +-left_scan=
+        | +-TVFScan
+        |   +-column_list=[tvf_one_relation_arg_output_schema_is_input_schema.key#4]
+        |   +-tvf=tvf_one_relation_arg_output_schema_is_input_schema
+        |   +-signature=(TABLE<key INT32>) -> TABLE<key INT32>
+        |   +-argument_list=
+        |   | +-FunctionArgument
+        |   |   +-scan=
+        |   |   | +-LimitOffsetScan
+        |   |   |   +-column_list=[TestTable.key#1]
+        |   |   |   +-is_ordered=TRUE
+        |   |   |   +-input_scan=
+        |   |   |   | +-OrderByScan
+        |   |   |   |   +-column_list=[TestTable.key#1]
+        |   |   |   |   +-is_ordered=TRUE
+        |   |   |   |   +-input_scan=
+        |   |   |   |   | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+        |   |   |   |   +-order_by_item_list=
+        |   |   |   |     +-OrderByItem
+        |   |   |   |       +-column_ref=
+        |   |   |   |         +-ColumnRef(type=INT32, column=TestTable.key#1)
+        |   |   |   +-limit=
+        |   |   |     +-Literal(type=INT64, value=5)
+        |   |   +-argument_column_list=[TestTable.key#1]
+        |   +-column_index_list=[0]
+        |   +-function_call_signature=(ANY TABLE) -> ANY TABLE
+        +-right_scan=
+          +-TVFScan
+            +-column_list=[tvf_one_relation_arg_output_schema_is_input_schema.$col0#9]
+            +-tvf=tvf_one_relation_arg_output_schema_is_input_schema
+            +-signature=(TABLE<STRUCT<key INT32>>) -> TABLE<STRUCT<key INT32>>
+            +-argument_list=
+            | +-FunctionArgument
+            |   +-scan=
+            |   | +-ProjectScan
+            |   |   +-column_list=[$make_struct.$struct#8]
+            |   |   +-is_ordered=TRUE
+            |   |   +-expr_list=
+            |   |   | +-$struct#8 :=
+            |   |   |   +-MakeStruct
+            |   |   |     +-type=STRUCT<key INT32>
+            |   |   |     +-field_list=
+            |   |   |       +-ColumnRef(type=INT32, column=TestTable.key#5)
+            |   |   +-input_scan=
+            |   |     +-LimitOffsetScan
+            |   |       +-column_list=[TestTable.key#5]
+            |   |       +-is_ordered=TRUE
+            |   |       +-input_scan=
+            |   |       | +-OrderByScan
+            |   |       |   +-column_list=[TestTable.key#5]
+            |   |       |   +-is_ordered=TRUE
+            |   |       |   +-input_scan=
+            |   |       |   | +-TableScan(column_list=[TestTable.key#5], table=TestTable, column_index_list=[0])
+            |   |       |   +-order_by_item_list=
+            |   |       |     +-OrderByItem
+            |   |       |       +-column_ref=
+            |   |       |         +-ColumnRef(type=INT32, column=TestTable.key#5)
+            |   |       +-limit=
+            |   |         +-Literal(type=INT64, value=5)
+            |   +-argument_column_list=[$make_struct.$struct#8]
+            +-column_index_list=[0]
+            +-function_call_signature=(ANY TABLE) -> ANY TABLE
+==
+
+# Fixed-schema TVF relation argument where column coercion wraps the subquery
+# scan in an outer ProjectScan.
+select * from tvf_one_relation_arg_int64_string_input_columns_order_by(
+    (select key as int64, 'a' as string from TestTable order by key))
+--
+QueryStmt
++-output_column_list=
+| +-tvf_one_relation_arg_int64_string_input_columns_order_by.column_bool#6 AS column_bool [BOOL]
+| +-tvf_one_relation_arg_int64_string_input_columns_order_by.column_bytes#7 AS column_bytes [BYTES]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_one_relation_arg_int64_string_input_columns_order_by.[column_bool#6, column_bytes#7]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_one_relation_arg_int64_string_input_columns_order_by.[column_bool#6, column_bytes#7]
+        +-tvf=tvf_one_relation_arg_int64_string_input_columns_order_by
+        +-signature=(TABLE<int64 INT64, string STRING>) -> TABLE<column_bool BOOL, column_bytes BYTES>
+        +-argument_list=
+        | +-FunctionArgument
+        |   +-scan=
+        |   | +-ProjectScan
+        |   |   +-column_list=[$subquery2.int64#5, $subquery1.string#4]
+        |   |   +-is_ordered=TRUE
+        |   |   +-expr_list=
+        |   |   | +-int64#5 :=
+        |   |   |   +-Cast(INT32 -> INT64)
+        |   |   |     +-ColumnRef(type=INT32, column=TestTable.key#1)
+        |   |   +-input_scan=
+        |   |     +-OrderByScan
+        |   |       +-column_list=[TestTable.key#1, $subquery1.string#4]
+        |   |       +-is_ordered=TRUE
+        |   |       +-input_scan=
+        |   |       | +-ProjectScan
+        |   |       |   +-column_list=[TestTable.key#1, $subquery1.string#4]
+        |   |       |   +-expr_list=
+        |   |       |   | +-string#4 := Literal(type=STRING, value="a")
+        |   |       |   +-input_scan=
+        |   |       |     +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+        |   |       +-order_by_item_list=
+        |   |         +-OrderByItem
+        |   |           +-column_ref=
+        |   |             +-ColumnRef(type=INT32, column=TestTable.key#1)
+        |   +-argument_column_list=[$subquery2.int64#5, $subquery1.string#4]
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(TABLE<int64 INT64, string STRING> foobar) -> TABLE<column_bool BOOL, column_bytes BYTES>
+==
+
+# Parenthesized TABLE((SELECT ...)) TVF relation argument with ORDER BY.
+[language_features=MAXIMUM,+TABLE_ARGUMENT_PARTITION_AND_ORDER]
+select * from tvf_one_relation_arg_output_schema_is_input_schema(
+    TABLE((select key from TestTable order by key)))
+--
+QueryStmt
++-output_column_list=
+| +-tvf_one_relation_arg_output_schema_is_input_schema.key#4 AS key [INT32]
++-query=
+  +-ProjectScan
+    +-column_list=[tvf_one_relation_arg_output_schema_is_input_schema.key#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=[tvf_one_relation_arg_output_schema_is_input_schema.key#4]
+        +-tvf=tvf_one_relation_arg_output_schema_is_input_schema
+        +-signature=(TABLE<key INT32>) -> TABLE<key INT32>
+        +-argument_list=
+        | +-FunctionArgument
+        |   +-scan=
+        |   | +-OrderByScan
+        |   |   +-column_list=[TestTable.key#1]
+        |   |   +-is_ordered=TRUE
+        |   |   +-input_scan=
+        |   |   | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+        |   |   +-order_by_item_list=
+        |   |     +-OrderByItem
+        |   |       +-column_ref=
+        |   |         +-ColumnRef(type=INT32, column=TestTable.key#1)
+        |   +-argument_column_list=[TestTable.key#1]
+        +-column_index_list=[0]
+        +-function_call_signature=(ANY TABLE) -> ANY TABLE
+==
+
+# Parenthesized TABLE((SELECT ...) PARTITION BY ... ORDER BY ...) TVF relation
+# argument with an ordered inner subquery and explicit TVF argument ordering.
+[language_features=MAXIMUM,+TABLE_ARGUMENT_PARTITION_AND_ORDER]
+select * from tvf_one_relation_arg_order_by(
+    TABLE((select Key, Value from KeyValue order by Key)
+          PARTITION BY Key + 1 ORDER BY Value))
+--
+QueryStmt
++-output_column_list=
+| +-tvf_one_relation_arg_order_by.Key#4 AS Key [INT64]
+| +-tvf_one_relation_arg_order_by.Value#5 AS Value [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_one_relation_arg_order_by.[Key#4, Value#5]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_one_relation_arg_order_by.[Key#4, Value#5]
+        +-tvf=tvf_one_relation_arg_order_by
+        +-signature=(TABLE<Key INT64, Value STRING>) -> TABLE<Key INT64, Value STRING>
+        +-argument_list=
+        | +-FunctionArgument
+        |   +-scan=
+        |   | +-ProjectScan
+        |   |   +-column_list=[KeyValue.Key#1, KeyValue.Value#2, $partitionby.$partitionbycol1#3]
+        |   |   +-is_ordered=TRUE
+        |   |   +-expr_list=
+        |   |   | +-$partitionbycol1#3 :=
+        |   |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |   |   |     +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        |   |   |     +-Literal(type=INT64, value=1)
+        |   |   +-input_scan=
+        |   |     +-OrderByScan
+        |   |       +-column_list=KeyValue.[Key#1, Value#2]
+        |   |       +-is_ordered=TRUE
+        |   |       +-input_scan=
+        |   |       | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+        |   |       +-order_by_item_list=
+        |   |         +-OrderByItem
+        |   |           +-column_ref=
+        |   |             +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        |   +-argument_column_list=KeyValue.[Key#1, Value#2]
+        |   +-partition_by_list=
+        |   | +-ColumnRef(type=INT64, column=$partitionby.$partitionbycol1#3)
+        |   +-order_by_list=
+        |     +-OrderByItem
+        |       +-column_ref=
+        |         +-ColumnRef(type=STRING, column=KeyValue.Value#2)
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE foobar) -> ANY TABLE

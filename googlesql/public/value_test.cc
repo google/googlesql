@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -40,6 +41,8 @@
 #include "googlesql/common/testing/testing_proto_util.h"
 #include "googlesql/compliance/functions_testlib_common.h"
 #include "googlesql/public/analyzer.h"
+#include "googlesql/public/analyzer_options.h"
+#include "googlesql/public/analyzer_output.h"
 #include "googlesql/public/builtin_function_options.h"
 #include "googlesql/public/civil_time.h"
 #include "googlesql/public/evaluator.h"
@@ -50,17 +53,25 @@
 #include "googlesql/public/numeric_value.h"
 #include "googlesql/public/options.pb.h"
 #include "googlesql/public/pico_time.h"
+#include "googlesql/public/proto/vector_encoding_id.pb.h"
 #include "googlesql/public/simple_catalog.h"
 #include "googlesql/public/timestamp_picos_value.h"
 #include "googlesql/public/token_list_util.h"
 #include "googlesql/public/type.h"
+#include "googlesql/public/types/declarative_type.h"
+#include "googlesql/public/types/extended_type.h"
 #include "googlesql/public/types/measure_type.h"
 #include "googlesql/public/types/row_type.h"
 #include "googlesql/public/types/struct_type.h"
+#include "googlesql/public/types/type_deserializer.h"
 #include "googlesql/public/types/type_factory.h"
 #include "googlesql/public/types/value_equality_check_options.h"
+#include "googlesql/public/types/vector_type_util.h"
+#include "googlesql/public/types/vector_value_codec.h"
 #include "googlesql/public/uuid_value.h"
 #include "googlesql/public/variant_value.h"
+#include "googlesql/resolved_ast/resolved_ast.h"
+#include "googlesql/resolved_ast/resolved_node_kind.pb.h"
 #include "googlesql/testdata/test_proto3.pb.h"
 #include "googlesql/testdata/test_schema.pb.h"
 #include "googlesql/testing/test_value.h"
@@ -494,6 +505,110 @@ TEST_F(ValueTest, FloatFormatting) {
   EXPECT_EQ(Value::Float(123.456).GetSQLLiteral(PRODUCT_EXTERNAL,
                                                 /*use_external_float32=*/true),
             "123.456");
+
+  // ±FLT_MAX uses double precision in SQL expression mode so the unquoted
+  // DOUBLE literal stays in range when cast to FLOAT/FLOAT32, while debug and
+  // SQL literal modes remain unchanged.
+  constexpr float kFloatMax = std::numeric_limits<float>::max();
+  EXPECT_EQ(Value::Float(kFloatMax).DebugString(), "3.4028235e+38");
+  EXPECT_EQ(Value::Float(kFloatMax).DebugString(/*verbose=*/true),
+            "Float(3.4028235e+38)");
+  EXPECT_EQ(Value::Float(kFloatMax).GetSQLLiteral(), "3.4028235e+38");
+  EXPECT_EQ(Value::Float(kFloatMax).GetSQL(),
+            "CAST(3.4028234663852886e+38 AS FLOAT32)");
+  EXPECT_EQ(Value::Float(kFloatMax).GetSQL(PRODUCT_INTERNAL),
+            "CAST(3.4028234663852886e+38 AS FLOAT)");
+  EXPECT_EQ(Value::Float(kFloatMax).GetSQL(PRODUCT_INTERNAL,
+                                           /*use_external_float32=*/true),
+            "CAST(3.4028234663852886e+38 AS FLOAT)");
+  EXPECT_EQ(Value::Float(kFloatMax).GetSQL(PRODUCT_EXTERNAL,
+                                           /*use_external_float32=*/true),
+            "CAST(3.4028234663852886e+38 AS FLOAT32)");
+
+  EXPECT_EQ(Value::Float(-kFloatMax).DebugString(), "-3.4028235e+38");
+  EXPECT_EQ(Value::Float(-kFloatMax).DebugString(/*verbose=*/true),
+            "Float(-3.4028235e+38)");
+  EXPECT_EQ(Value::Float(-kFloatMax).GetSQLLiteral(), "-3.4028235e+38");
+  EXPECT_EQ(Value::Float(-kFloatMax).GetSQL(),
+            "CAST(-3.4028234663852886e+38 AS FLOAT32)");
+  EXPECT_EQ(Value::Float(-kFloatMax).GetSQL(PRODUCT_INTERNAL),
+            "CAST(-3.4028234663852886e+38 AS FLOAT)");
+  EXPECT_EQ(Value::Float(-kFloatMax)
+                .GetSQL(PRODUCT_INTERNAL,
+                        /*use_external_float32=*/true),
+            "CAST(-3.4028234663852886e+38 AS FLOAT)");
+  EXPECT_EQ(Value::Float(-kFloatMax)
+                .GetSQL(PRODUCT_EXTERNAL,
+                        /*use_external_float32=*/true),
+            "CAST(-3.4028234663852886e+38 AS FLOAT32)");
+}
+
+TEST_F(ValueTest, FloatMaxRoundTripGetSQL) {
+  constexpr float kFloatMax = std::numeric_limits<float>::max();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value float_array,
+      Value::MakeArray(types::FloatArrayType(),
+                       {Value::Float(kFloatMax), Value::Float(-kFloatMax)}));
+  const std::vector<Value> test_values = {
+      Value::Float(kFloatMax), Value::Float(-kFloatMax), float_array};
+
+  SimpleCatalog catalog("type_catalog");
+  AnalyzerOptions analyzer_options;
+  catalog.AddBuiltinFunctions(
+      BuiltinFunctionOptions(analyzer_options.language()));
+
+  for (const Value& value : test_values) {
+    const std::string sql = value.GetSQL(analyzer_options.language());
+    SCOPED_TRACE(sql);
+
+    std::unique_ptr<const AnalyzerOutput> output;
+    GOOGLESQL_ASSERT_OK(AnalyzeExpression(sql, analyzer_options, &catalog, &type_factory_,
+                                &output));
+    ASSERT_NE(output->resolved_expr(), nullptr);
+    EXPECT_EQ(output->resolved_expr()->node_kind(), RESOLVED_LITERAL);
+    if (output->resolved_expr()->node_kind() == RESOLVED_LITERAL) {
+      EXPECT_EQ(output->resolved_expr()->GetAs<ResolvedLiteral>()->value(),
+                value);
+    }
+
+    PreparedExpression expr(sql);
+    GOOGLESQL_ASSERT_OK(expr.Prepare(analyzer_options, &catalog));
+    EXPECT_THAT(expr.Execute(), IsOkAndHolds(value));
+  }
+}
+
+TEST_F(ValueTest, VectorFloatMaxFormattingAndRoundTrip) {
+  constexpr float kFloatMax = std::numeric_limits<float>::max();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const Type* vector_type, MakeVectorType(&type_factory_));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::string vector_bytes,
+      MakeVectorValueBytes(
+          VectorEncodingId::FLOAT32,
+          MakeFloat32VectorPayload({kFloatMax, -kFloatMax, 0.1f})));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value vector_value,
+                       Value::Declarative(vector_type->AsDeclarativeType(),
+                                          Value::Bytes(vector_bytes)));
+
+  EXPECT_EQ(vector_value.DebugString(),
+            "VECTOR([3.4028235e+38, -3.4028235e+38, 0.1])");
+  EXPECT_EQ(vector_value.GetSQLLiteral(),
+            "ENCODE_VECTOR([3.4028234663852886e+38, -3.4028234663852886e+38, "
+            "0.1])");
+  EXPECT_EQ(vector_value.GetSQL(),
+            "ENCODE_VECTOR([3.4028234663852886e+38, -3.4028234663852886e+38, "
+            "0.1])");
+
+  LanguageOptions language_options;
+  language_options.EnableMaximumLanguageFeaturesForDevelopment();
+  language_options.EnableLanguageFeature(FEATURE_VECTOR_TYPE);
+  SimpleCatalog catalog("type_catalog");
+  GOOGLESQL_ASSERT_OK(catalog.AddBuiltinFunctionsAndTypes(
+      BuiltinFunctionOptions(language_options)));
+
+  const std::string sql = vector_value.GetSQL(language_options);
+  PreparedExpression expr(sql);
+  GOOGLESQL_ASSERT_OK(expr.Prepare(AnalyzerOptions(language_options), &catalog));
+  EXPECT_THAT(expr.Execute(), IsOkAndHolds(vector_value));
 }
 
 TEST_F(ValueTest, DoubleNull) {
@@ -1433,6 +1548,31 @@ TEST_F(ValueTest, VariantBlockedTypes) {
               StatusIs(absl::StatusCode::kInternal,
                        HasSubstr("Variant cannot be constructed using type: "
                                  "MAP<STRING, MEASURE<INT64>>")));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      const Type* decl_measure_type,
+      factory.MakeDeclarativeType(DeclarativeTypeDescriptor()
+                                      .set_type_id({"NS", "MeasureBacked"})
+                                      .set_display_name("measure_backed")
+                                      .set_backing_type(measure_type)));
+  Value null_decl_measure = Value::Null(decl_measure_type);
+  EXPECT_THAT(
+      Value::Variant(null_decl_measure),
+      StatusIs(
+          absl::StatusCode::kInternal,
+          HasSubstr(
+              "Variant cannot be constructed using type: measure_backed")));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value col_array,
+      Value::MakeArray(StringArrayType(),
+                       {Value::String("col1"), Value::String("col2")}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value col_list_spec,
+                       Value::MakeColumnListSpec(col_array));
+  EXPECT_THAT(Value::Variant(col_list_spec),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Variant cannot be constructed using type: "
+                                 "COLUMN_LIST_SPEC")));
 }
 
 TEST_F(ValueTest, VariantWithAllTypes) {
@@ -1552,7 +1692,7 @@ TEST_F(ValueTest, VariantNullValues) {
 
   for (TypeKind kind :
        googlesql_base::EnumerateEnumValues<TypeKind>()) {
-    if (Type::IsSimpleType(kind)) {
+    if (Type::IsSimpleType(kind) && kind != TYPE_COLUMN_LIST_SPEC) {
       const Type* type = types::TypeFromSimpleTypeKind(kind);
       if (type != nullptr) {
         test_variant_null(Value::Null(type));
@@ -5257,6 +5397,9 @@ TEST_F(ValueTest, ClassAndProtoSize) {
   EXPECT_EQ(2, ValueProto::MapEntry::descriptor()->field_count())
       << "The number of fields in ValueProto::MapEntry has changed, please "
       << "also update the serialization code accordingly.";
+  EXPECT_EQ(2, ValueProto::Variant::descriptor()->field_count())
+      << "The number of fields in ValueProto::Variant has changed, please "
+      << "also update the serialization code accordingly.";
 }
 
 TEST_F(ValueTest, HashSet) {
@@ -7163,6 +7306,889 @@ TEST_F(ValueTest, Serialize_MapSucceeds) {
   SerializeDeserialize(test_values::Map(
       {{Value::String("foo"),
         values::Proto(GetTestProtoType(), kitchen_sink_proto)}}));
+}
+
+namespace {
+
+// Helper to verify full Variant Value -> ValueProto -> Value round-trip,
+// including Value equality, hash equality, and exact inner Type equality
+// (which catches dropped struct field names that Value::Equals treats as
+// Equivalent).
+void VerifyVariantRoundTrip(
+    const Value& inner_value,
+    const TypeDeserializer* type_deserializer = nullptr) {
+  SCOPED_TRACE(inner_value.FullDebugString());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value variant_val, Value::Variant(inner_value));
+  ASSERT_FALSE(variant_val.is_null());
+
+  ValueProto value_proto;
+  GOOGLESQL_ASSERT_OK(variant_val.Serialize(&value_proto));
+  EXPECT_TRUE(value_proto.has_variant_value());
+  EXPECT_TRUE(value_proto.variant_value().has_serialized_inner_type());
+  EXPECT_TRUE(value_proto.variant_value().has_inner_value());
+  EXPECT_NE(value_proto.variant_value().inner_value().value_case(),
+            ValueProto::VALUE_NOT_SET);
+
+  TypeFactory local_type_factory;
+  TypeDeserializer local_deserializer(&local_type_factory);
+  const TypeDeserializer& deserializer =
+      type_deserializer != nullptr ? *type_deserializer : local_deserializer;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value roundtrip,
+      Value::Deserialize(value_proto, types::VariantType(), deserializer));
+  EXPECT_THAT(roundtrip, ValueAndHashEq(variant_val));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(VariantValueView roundtrip_view,
+                       roundtrip.variant_value());
+  ASSERT_NE(roundtrip_view.GetUnprojectedType(), nullptr);
+  EXPECT_TRUE(roundtrip_view.GetUnprojectedType()->Equals(inner_value.type()))
+      << "Expected inner type " << inner_value.type()->DebugString() << ", got "
+      << roundtrip_view.GetUnprojectedType()->DebugString();
+
+  ValueProto reserialized_proto;
+  GOOGLESQL_ASSERT_OK(roundtrip.Serialize(&reserialized_proto));
+  // EqualsProto treats NaN as unequal to itself.
+  const bool is_nan = (inner_value.type()->IsFloat() &&
+                       std::isnan(inner_value.float_value())) ||
+                      (inner_value.type()->IsDouble() &&
+                       std::isnan(inner_value.double_value()));
+  if (!is_nan) {
+    EXPECT_THAT(reserialized_proto, testing::EqualsProto(value_proto));
+  }
+}
+
+ValueProto ParseValueProto(absl::string_view proto_str) {
+  ValueProto proto;
+  ABSL_QCHECK(google::protobuf::TextFormat::ParseFromString(proto_str, &proto)) << proto_str;
+  return proto;
+}
+
+ValueProto MakeVariantValueProto(absl::string_view type_proto_str,
+                                 absl::string_view inner_value_proto_str) {
+  TypeProto type_proto;
+  ABSL_QCHECK(google::protobuf::TextFormat::ParseFromString(type_proto_str, &type_proto))
+      << type_proto_str;
+  ValueProto value_proto;
+  ValueProto::Variant* variant_proto = value_proto.mutable_variant_value();
+  ABSL_QCHECK(type_proto.SerializeToString(
+      variant_proto->mutable_serialized_inner_type()));
+  *variant_proto->mutable_inner_value() =
+      ParseValueProto(inner_value_proto_str);
+  return value_proto;
+}
+
+class VariantTestExtendedType : public ExtendedType {
+ public:
+  explicit VariantTestExtendedType(const TypeFactory* factory)
+      : ExtendedType(factory) {}
+
+  Value MakeValue(int64_t v) const {
+    return Value::Extended(this, ValueContent::Create(v));
+  }
+
+  bool ValueContentEquals(
+      const ValueContent& x, const ValueContent& y,
+      const ValueEqualityCheckOptions& options) const override {
+    return x.GetAs<int64_t>() == y.GetAs<int64_t>();
+  }
+
+  bool ValueContentLess(const ValueContent& x, const ValueContent& y,
+                        const Type* other_type) const override {
+    return x.GetAs<int64_t>() < y.GetAs<int64_t>();
+  }
+
+  absl::HashState HashValueContent(const ValueContent& value,
+                                   absl::HashState state) const override {
+    return absl::HashState::combine(std::move(state), value.GetAs<int64_t>());
+  }
+
+  std::string TypeName(ProductMode mode) const override {
+    return "VariantTestExtendedType";
+  }
+
+  absl::HashState HashTypeParameter(absl::HashState state) const override {
+    return absl::HashState::combine(std::move(state),
+                                    TypeName(ProductMode::PRODUCT_EXTERNAL));
+  }
+
+  absl::Status SerializeToProtoAndDistinctFileDescriptorsImpl(
+      const BuildFileDescriptorSetMapOptions& options, TypeProto* type_proto,
+      FileDescriptorSetMap* file_descriptor_set_map) const override {
+    type_proto->set_type_kind(TYPE_EXTENDED);
+    type_proto->set_extended_type_name(TypeName(ProductMode::PRODUCT_EXTERNAL));
+    return absl::OkStatus();
+  }
+
+  absl::Status SerializeValueContent(const ValueContent& value,
+                                     ValueProto* value_proto) const override {
+    value_proto->set_int64_value(value.GetAs<int64_t>());
+    return absl::OkStatus();
+  }
+
+  absl::Status DeserializeValueContent(const ValueProto& value_proto,
+                                       ValueContent* value) const override {
+    *value = ValueContent::Create(value_proto.int64_value());
+    return absl::OkStatus();
+  }
+
+  int64_t GetEstimatedOwnedMemoryBytesSize() const override {
+    return sizeof(*this);
+  }
+
+  bool EqualsForSameKind(const Type* that, bool equivalent) const override {
+    return dynamic_cast<const VariantTestExtendedType*>(that) != nullptr;
+  }
+
+  void DebugStringImpl(bool details, TypeOrStringVector* stack,
+                       std::string* debug_string) const override {
+    *debug_string = TypeName(ProductMode::PRODUCT_EXTERNAL);
+  }
+
+  std::string FormatValueContent(
+      const ValueContent& value,
+      const FormatValueContentOptions& options) const override {
+    return absl::StrCat("VariantTestExtended(", value.GetAs<int64_t>(), ")");
+  }
+};
+
+class VariantTestExtendedTypeDeserializer : public ExtendedTypeDeserializer {
+ public:
+  absl::StatusOr<const ExtendedType*> Deserialize(
+      const TypeProto& type_proto,
+      const TypeDeserializer& type_deserializer) const override {
+    if (type_proto.extended_type_name() != "VariantTestExtendedType") {
+      return absl::InvalidArgumentError(absl::StrCat(
+          "Unknown extended type: ", type_proto.extended_type_name()));
+    }
+    return type_deserializer.type_factory()->InternalizeExtendedType(
+        std::make_unique<VariantTestExtendedType>(
+            type_deserializer.type_factory()));
+  }
+};
+
+}  // namespace
+
+TEST_F(ValueTest, VariantSerializeNullAndVariantNull) {
+  TypeDeserializer type_deserializer(&type_factory_);
+  // Top-level SQL NULL of type VARIANT serializes as an empty ValueProto.
+  Value sql_null_variant = Value::NullVariant();
+  ValueProto null_proto;
+  GOOGLESQL_ASSERT_OK(sql_null_variant.Serialize(&null_proto));
+  EXPECT_EQ(null_proto.value_case(), ValueProto::VALUE_NOT_SET);
+  EXPECT_FALSE(null_proto.has_variant_value());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value roundtrip_null,
+      Value::Deserialize(null_proto, types::VariantType(), type_deserializer));
+  EXPECT_TRUE(roundtrip_null.is_null());
+  EXPECT_THAT(roundtrip_null, ValueAndHashEq(sql_null_variant));
+
+  // Typed SQL NULL canonicalizes to NullVariant() and round-trips identically.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value canonicalized_null,
+                       Value::Variant(Value::NullInt64()));
+  SerializeDeserialize(canonicalized_null);
+
+  // Variant null (distinct from SQL NULL) serializes with serialized_inner_type
+  // encoding TYPE_JSON and inner_value.json_value = "null".
+  Value variant_null = Value::VariantNull();
+  ValueProto variant_null_proto;
+  GOOGLESQL_ASSERT_OK(variant_null.Serialize(&variant_null_proto));
+  EXPECT_THAT(variant_null_proto,
+              testing::EqualsProto(MakeVariantValueProto(
+                  "type_kind: TYPE_JSON", R"pb(json_value: "null")pb")));
+
+  // 2-arg Value::Deserialize rejects non-null VARIANT.
+  EXPECT_THAT(Value::Deserialize(variant_null_proto, types::VariantType()),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("TypeDeserializer")));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value roundtrip_variant_null,
+      Value::Deserialize(variant_null_proto, types::VariantType(),
+                         type_deserializer));
+  EXPECT_FALSE(roundtrip_variant_null.is_null());
+  EXPECT_THAT(roundtrip_variant_null, ValueAndHashEq(variant_null));
+  EXPECT_FALSE(roundtrip_variant_null.Equals(sql_null_variant));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(VariantValueView view,
+                       roundtrip_variant_null.variant_value());
+  EXPECT_TRUE(view.IsVariantNull());
+  EXPECT_FALSE(view.is_null());
+}
+
+TEST_F(ValueTest, VariantSerializeScalars) {
+  VerifyVariantRoundTrip(Value::Int32(0));
+  VerifyVariantRoundTrip(Value::Int32(std::numeric_limits<int32_t>::lowest()));
+  VerifyVariantRoundTrip(Value::Int32(std::numeric_limits<int32_t>::max()));
+
+  VerifyVariantRoundTrip(Value::Int64(0));
+  VerifyVariantRoundTrip(Value::Int64(std::numeric_limits<int64_t>::lowest()));
+  VerifyVariantRoundTrip(Value::Int64(std::numeric_limits<int64_t>::max()));
+
+  VerifyVariantRoundTrip(Value::Uint32(0));
+  VerifyVariantRoundTrip(Value::Uint32(std::numeric_limits<uint32_t>::max()));
+
+  VerifyVariantRoundTrip(Value::Uint64(0));
+  VerifyVariantRoundTrip(Value::Uint64(std::numeric_limits<uint64_t>::max()));
+
+  VerifyVariantRoundTrip(Value::Bool(true));
+  VerifyVariantRoundTrip(Value::Bool(false));
+
+  VerifyVariantRoundTrip(Value::Float(0.0f));
+  VerifyVariantRoundTrip(Value::Float(-0.0f));
+  VerifyVariantRoundTrip(Value::Float(3.1415f));
+  VerifyVariantRoundTrip(Value::Float(std::numeric_limits<float>::infinity()));
+  VerifyVariantRoundTrip(Value::Float(-std::numeric_limits<float>::infinity()));
+  VerifyVariantRoundTrip(Value::Float(std::numeric_limits<float>::quiet_NaN()));
+
+  VerifyVariantRoundTrip(Value::Double(0.0));
+  VerifyVariantRoundTrip(Value::Double(-0.0));
+  VerifyVariantRoundTrip(Value::Double(2.718281828));
+  VerifyVariantRoundTrip(
+      Value::Double(std::numeric_limits<double>::infinity()));
+  VerifyVariantRoundTrip(
+      Value::Double(-std::numeric_limits<double>::infinity()));
+  VerifyVariantRoundTrip(
+      Value::Double(std::numeric_limits<double>::quiet_NaN()));
+
+  VerifyVariantRoundTrip(Value::Numeric(NumericValue()));
+  VerifyVariantRoundTrip(Value::Numeric(NumericValue::MinValue()));
+  VerifyVariantRoundTrip(Value::Numeric(NumericValue::MaxValue()));
+
+  VerifyVariantRoundTrip(Value::BigNumeric(BigNumericValue()));
+  VerifyVariantRoundTrip(Value::BigNumeric(BigNumericValue::MinValue()));
+  VerifyVariantRoundTrip(Value::BigNumeric(BigNumericValue::MaxValue()));
+
+  VerifyVariantRoundTrip(Value::String(""));
+  VerifyVariantRoundTrip(Value::String("hello UTF-8 привет"));
+  VerifyVariantRoundTrip(Value::String(absl::string_view("a\0b", 3)));
+
+  VerifyVariantRoundTrip(Value::Bytes(""));
+  VerifyVariantRoundTrip(Value::Bytes(absl::string_view("\x00\x01\xff", 3)));
+
+  VerifyVariantRoundTrip(Value::Date(0));
+  VerifyVariantRoundTrip(Value::Date(googlesql::types::kDateMin));
+  VerifyVariantRoundTrip(Value::Date(googlesql::types::kDateMax));
+
+  VerifyVariantRoundTrip(Value::TimestampFromUnixMicros(1430855635016138));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      TimestampPicosValue ts_nanos,
+      TimestampPicosValue::Create(absl::FromUnixNanos(1234567890123456789)));
+  VerifyVariantRoundTrip(Value::Timestamp(ts_nanos));
+
+  VerifyVariantRoundTrip(
+      Value::Time(TimeValue::FromHMSAndNanos(10, 1, 59, 372810)));
+  VerifyVariantRoundTrip(Value::Datetime(
+      DatetimeValue::FromYMDHMSAndNanos(2026, 11, 24, 9, 5, 4, 192837)));
+  VerifyVariantRoundTrip(Value::Interval(MonthsDaysNanos(2, -3, 456789)));
+
+  VerifyVariantRoundTrip(Value::Json(JSONValue(int64_t{42})));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(JSONValue parsed_json,
+                       JSONValue::ParseJSONString(R"({"a": [1, null, "x"]})"));
+  VerifyVariantRoundTrip(Value::Json(std::move(parsed_json)));
+  VerifyVariantRoundTrip(Value::UnvalidatedJsonString(R"({"raw":true})"));
+
+  VerifyVariantRoundTrip(TokenListFromToken("variant_token"));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      UuidValue uuid,
+      UuidValue::FromString("9d3da323-4c20-360f-bd9b-ec54feec54f0"));
+  VerifyVariantRoundTrip(Value::Uuid(uuid));
+}
+
+TEST_F(ValueTest, VariantSerializeContainers) {
+  // Arrays of simple types: empty, non-empty, and with SQL NULL elements.
+  VerifyVariantRoundTrip(Value::EmptyArray(types::Int64ArrayType()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value int_array_with_null,
+      Value::MakeArray(types::Int64ArrayType(),
+                       {Value::Int64(1), Value::NullInt64(), Value::Int64(2)}));
+  VerifyVariantRoundTrip(int_array_with_null);
+
+  // Heterogeneous ARRAY<VARIANT> including VariantNull and NullVariant.
+  VerifyVariantRoundTrip(Value::EmptyArray(types::VariantArrayType()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value v_int, Value::Variant(Value::Int64(7)));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value v_str, Value::Variant(Value::String("seven")));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value bool_arr, Value::MakeArray(types::BoolArrayType(),
+                                                        {Value::Bool(true),
+                                                         Value::Bool(false)}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value v_bool_arr, Value::Variant(bool_arr));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value variant_array,
+                       Value::MakeArray(types::VariantArrayType(),
+                                        {v_int, v_str, Value::VariantNull(),
+                                         Value::NullVariant(), v_bool_arr}));
+  VerifyVariantRoundTrip(variant_array);
+
+  // Ranges: bounded, unbounded start, unbounded end, fully unbounded, and
+  // ARRAY<RANGE<DATE>>.
+  VerifyVariantRoundTrip(Range(Date(10), Date(20)));
+  VerifyVariantRoundTrip(Range(Value::UnboundedStartDate(), Date(20)));
+  VerifyVariantRoundTrip(Range(Date(10), Value::UnboundedEndDate()));
+  VerifyVariantRoundTrip(
+      Range(Value::UnboundedStartDate(), Value::UnboundedEndDate()));
+  VerifyVariantRoundTrip(
+      Range(Datetime(DatetimeValue::FromYMDHMSAndNanos(2026, 1, 1, 0, 0, 0, 1)),
+            Value::UnboundedEndDatetime()));
+  VerifyVariantRoundTrip(
+      Range(Value::UnboundedStartTimestamp(), TimestampFromUnixMicros(1000)));
+  VerifyVariantRoundTrip(
+      Array({Null(types::DateRangeType()), Range(Date(1), Date(2))}));
+
+  // Structs: empty, named with NULL fields, unnamed fields, case-sensitive /
+  // duplicate field names, and nested structs/arrays.
+  VerifyVariantRoundTrip(Struct({}));
+
+  const StructType* named_struct_type =
+      MakeStructType({{"alpha", Int64Type()}, {"beta", StringType()}});
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value named_struct_val,
+      Value::MakeStruct(named_struct_type,
+                        {Value::Int64(42), Value::NullString()}));
+  VerifyVariantRoundTrip(named_struct_val);
+
+  const StructType* unnamed_and_dup_struct_type =
+      MakeStructType({{"", Int64Type()},
+                      {"a", StringType()},
+                      {"a", BoolType()},
+                      {"A", DoubleType()}});
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value unnamed_and_dup_struct_val,
+      Value::MakeStruct(unnamed_and_dup_struct_type,
+                        {Value::Int64(1), Value::String("first"),
+                         Value::Bool(true), Value::Double(2.5)}));
+  VerifyVariantRoundTrip(unnamed_and_dup_struct_val);
+
+  const ArrayType* array_of_struct_type = MakeArrayType(named_struct_type);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value array_of_struct_val,
+      Value::MakeArray(array_of_struct_type,
+                       {named_struct_val, Value::Null(named_struct_type)}));
+  VerifyVariantRoundTrip(array_of_struct_val);
+
+  // Maps: empty, string-keyed with NULL key/value, non-string-keyed, and
+  // MAP<STRING, VARIANT>.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      const Type* str_int_map_type,
+      type_factory_.MakeMapType(types::StringType(), types::Int64Type()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value empty_map, Value::MakeMap(str_int_map_type, {}));
+  VerifyVariantRoundTrip(empty_map);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value map_with_nulls,
+      Value::MakeMap(str_int_map_type,
+                     {{Value::String("k1"), Value::Int64(10)},
+                      {Value::String("k2"), Value::NullInt64()},
+                      {Value::NullString(), Value::Int64(99)}}));
+  VerifyVariantRoundTrip(map_with_nulls);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      const Type* int_str_map_type,
+      type_factory_.MakeMapType(types::Int64Type(), types::StringType()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value int_key_map,
+                       Value::MakeMap(int_str_map_type,
+                                      {{Value::Int64(1), Value::String("v")}}));
+  VerifyVariantRoundTrip(int_key_map);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      const Type* str_variant_map_type,
+      type_factory_.MakeMapType(types::StringType(), types::VariantType()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value variant_map,
+      Value::MakeMap(str_variant_map_type,
+                     {{Value::String("num"), v_int},
+                      {Value::String("vnull"), Value::VariantNull()},
+                      {Value::String("snull"), Value::NullVariant()}}));
+  VerifyVariantRoundTrip(variant_map);
+}
+
+TEST_F(ValueTest, VariantDeserializeCompoundTypeOutlivesScope) {
+  ValueProto serialized_proto;
+  {
+    TypeFactory transient_factory;
+    const StructType* inner_struct_type = nullptr;
+    GOOGLESQL_ASSERT_OK(transient_factory.MakeStructType(
+        {{"id", types::Int64Type()}, {"label", types::StringType()}},
+        &inner_struct_type));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(const ArrayType* items_array_type,
+                         transient_factory.MakeArrayType(inner_struct_type));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(const Type* tags_map_type,
+                         transient_factory.MakeMapType(types::StringType(),
+                                                       types::VariantType()));
+    const StructType* outer_struct_type = nullptr;
+    GOOGLESQL_ASSERT_OK(transient_factory.MakeStructType(
+        {{"items", items_array_type}, {"tags", tags_map_type}},
+        &outer_struct_type));
+
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        Value item_val,
+        Value::MakeStruct(inner_struct_type,
+                          {Value::Int64(99), Value::NullString()}));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value items_val,
+                         Value::MakeArray(items_array_type, {item_val}));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value tag_v, Value::Variant(Value::Bool(true)));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        Value tags_val,
+        Value::MakeMap(tags_map_type, {{Value::String("ok"), tag_v}}));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        Value outer_val,
+        Value::MakeStruct(outer_struct_type, {items_val, tags_val}));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value variant_val, Value::Variant(outer_val));
+    GOOGLESQL_ASSERT_OK(variant_val.Serialize(&serialized_proto));
+  }
+
+  // Deserialize into a caller-owned TypeFactory and verify that inner types
+  // outlive both the transient serializer factory and the deserialized Value.
+  TypeFactory caller_factory;
+  TypeDeserializer caller_deserializer(&caller_factory);
+  const Type* extracted_inner_type = nullptr;
+  Value deserialized_copy;
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        Value deserialized,
+        Value::Deserialize(serialized_proto, types::VariantType(),
+                           caller_deserializer));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(VariantValueView tmp_view,
+                         deserialized.variant_value());
+    extracted_inner_type = tmp_view.GetUnprojectedType();
+    deserialized_copy = deserialized;
+  }
+  ASSERT_NE(extracted_inner_type, nullptr);
+  EXPECT_TRUE(extracted_inner_type->IsStruct());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(VariantValueView view,
+                       deserialized_copy.variant_value());
+  EXPECT_TRUE(view.IsObject());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::optional<VariantValueView> items_member,
+                       view.GetKeyValue("items"));
+  ASSERT_TRUE(items_member.has_value());
+  EXPECT_TRUE(items_member->IsArray());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::optional<VariantValueView> elem0,
+                       items_member->GetElement(0));
+  ASSERT_TRUE(elem0.has_value());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::optional<VariantValueView> label_field,
+                       elem0->GetKeyValue("label"));
+  ASSERT_TRUE(label_field.has_value());
+  EXPECT_TRUE(label_field->IsVariantNull());
+}
+
+TEST_F(ValueTest, VariantSerializeUnsupportedTypesAndExtendedProtoEnum) {
+  const ProtoType* proto_type = GetTestProtoType();
+  Value proto_val = Value::Proto(proto_type, absl::Cord(""));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value var_proto, Value::Variant(proto_val));
+  ValueProto value_proto_out;
+  EXPECT_THAT(var_proto.Serialize(&value_proto_out),
+              StatusIs(absl::StatusCode::kUnimplemented,
+                       HasSubstr("does not support PROTO")));
+  EXPECT_EQ(value_proto_out.value_case(), ValueProto::VALUE_NOT_SET);
+
+  // Enum (both proto enum and built-in opaque enum), containers of PROTO /
+  // ENUM, and DeclarativeType backed by PROTO must also fail cleanly on
+  // Serialize without mutating value_proto_out.
+  Value enum_val = Value::Enum(GetTestEnumType(), 1);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value var_enum, Value::Variant(enum_val));
+  EXPECT_THAT(var_enum.Serialize(&value_proto_out),
+              StatusIs(absl::StatusCode::kUnimplemented,
+                       HasSubstr("does not support ENUM")));
+  EXPECT_EQ(value_proto_out.value_case(), ValueProto::VALUE_NOT_SET);
+
+  Value opaque_enum_val = Value::Enum(types::UnsupportedFieldsEnumType(), 1);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value var_opaque_enum, Value::Variant(opaque_enum_val));
+  EXPECT_THAT(var_opaque_enum.Serialize(&value_proto_out),
+              StatusIs(absl::StatusCode::kUnimplemented,
+                       HasSubstr("does not support ENUM")));
+
+  const StructType* struct_with_proto_type =
+      MakeStructType({{"p", proto_type}});
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value struct_with_proto,
+      Value::MakeStruct(struct_with_proto_type, {Value::Null(proto_type)}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value var_struct_proto,
+                       Value::Variant(struct_with_proto));
+  EXPECT_THAT(var_struct_proto.Serialize(&value_proto_out),
+              StatusIs(absl::StatusCode::kUnimplemented,
+                       HasSubstr("does not support PROTO")));
+  EXPECT_EQ(value_proto_out.value_case(), ValueProto::VALUE_NOT_SET);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const Type* decl_proto_type,
+                       type_factory_.MakeDeclarativeType(
+                           DeclarativeTypeDescriptor()
+                               .set_type_id({"NS", "ProtoBackedDecl"})
+                               .set_display_name("proto_backed_decl")
+                               .set_backing_type(proto_type)));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value decl_proto_val,
+      Value::Declarative(decl_proto_type->AsDeclarativeType(), proto_val));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value var_decl_proto, Value::Variant(decl_proto_val));
+  EXPECT_THAT(var_decl_proto.Serialize(&value_proto_out),
+              StatusIs(absl::StatusCode::kUnimplemented,
+                       HasSubstr("does not support PROTO")));
+  EXPECT_EQ(value_proto_out.value_case(), ValueProto::VALUE_NOT_SET);
+
+  // PROTO and ENUM can be deserialized via a caller-provided TypeDeserializer
+  // carrying the appropriate DescriptorPool.
+  const std::vector<const google::protobuf::DescriptorPool*> pools = {
+      google::protobuf::DescriptorPool::generated_pool()};
+  TypeDeserializer pool_deserializer(&type_factory_, pools);
+  {
+    TypeProto proto_type_proto;
+    GOOGLESQL_ASSERT_OK(
+        proto_type->SerializeToProtoAndFileDescriptors(&proto_type_proto));
+    ValueProto wire_proto;
+    ASSERT_TRUE(proto_type_proto.SerializeToString(
+        wire_proto.mutable_variant_value()->mutable_serialized_inner_type()));
+    GOOGLESQL_ASSERT_OK(proto_val.Serialize(
+        wire_proto.mutable_variant_value()->mutable_inner_value()));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value deserialized_proto_var,
+                         Value::Deserialize(wire_proto, types::VariantType(),
+                                            pool_deserializer));
+    EXPECT_THAT(deserialized_proto_var, ValueAndHashEq(var_proto));
+  }
+  {
+    TypeProto enum_type_proto;
+    GOOGLESQL_ASSERT_OK(GetTestEnumType()->SerializeToProtoAndFileDescriptors(
+        &enum_type_proto));
+    ValueProto wire_proto;
+    ASSERT_TRUE(enum_type_proto.SerializeToString(
+        wire_proto.mutable_variant_value()->mutable_serialized_inner_type()));
+    GOOGLESQL_ASSERT_OK(enum_val.Serialize(
+        wire_proto.mutable_variant_value()->mutable_inner_value()));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value deserialized_enum_var,
+                         Value::Deserialize(wire_proto, types::VariantType(),
+                                            pool_deserializer));
+    EXPECT_THAT(deserialized_enum_var, ValueAndHashEq(var_enum));
+  }
+
+  // ExtendedType (both direct and nested inside a compound container) round-
+  // trips cleanly when the caller supplies an ExtendedTypeDeserializer.
+  VariantTestExtendedTypeDeserializer ext_deserializer;
+  TypeDeserializer ext_type_deserializer(&type_factory_, &ext_deserializer);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      const ExtendedType* extended_type,
+      type_factory_.InternalizeExtendedType(
+          std::make_unique<VariantTestExtendedType>(&type_factory_)));
+  Value extended_val = Value::Extended(extended_type, ValueContent::Create(42));
+  VerifyVariantRoundTrip(extended_val, &ext_type_deserializer);
+
+  const StructType* struct_with_extended_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory_.MakeStructType({{"e", extended_type}},
+                                         &struct_with_extended_type));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value struct_with_extended,
+                       Value::MakeStruct(struct_with_extended_type,
+                                         {Value::Null(extended_type)}));
+  VerifyVariantRoundTrip(struct_with_extended, &ext_type_deserializer);
+}
+
+TEST_F(ValueTest, VariantDeserializeErrors) {
+  TypeDeserializer type_deserializer(&type_factory_);
+
+  // 2-arg Value::Deserialize rejects non-null VARIANT (both top-level and
+  // nested inside ARRAY, STRUCT, and MAP).
+  ValueProto int_variant_proto =
+      MakeVariantValueProto("type_kind: TYPE_INT64", "int64_value: 7");
+  EXPECT_THAT(Value::Deserialize(int_variant_proto, types::VariantType()),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("TypeDeserializer")));
+  {
+    ValueProto arr_proto;
+    *arr_proto.mutable_array_value()->add_element() = int_variant_proto;
+    EXPECT_THAT(Value::Deserialize(arr_proto, types::VariantArrayType()),
+                StatusIs(absl::StatusCode::kInvalidArgument,
+                         HasSubstr("TypeDeserializer")));
+  }
+  {
+    const StructType* struct_with_variant =
+        MakeStructType({{"v", types::VariantType()}});
+    ValueProto struct_proto;
+    *struct_proto.mutable_struct_value()->add_field() = int_variant_proto;
+    EXPECT_THAT(Value::Deserialize(struct_proto, struct_with_variant),
+                StatusIs(absl::StatusCode::kInvalidArgument,
+                         HasSubstr("TypeDeserializer")));
+  }
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        const Type* map_with_variant,
+        type_factory_.MakeMapType(types::StringType(), types::VariantType()));
+    ValueProto map_proto;
+    ValueProto::MapEntry* entry = map_proto.mutable_map_value()->add_entry();
+    entry->mutable_key()->set_string_value("k");
+    *entry->mutable_value() = int_variant_proto;
+    EXPECT_THAT(Value::Deserialize(map_proto, map_with_variant),
+                StatusIs(absl::StatusCode::kInvalidArgument,
+                         HasSubstr("TypeDeserializer")));
+  }
+
+  // Wrong oneof field set on outer ValueProto.
+  EXPECT_THAT(
+      Value::Deserialize(ParseValueProto("int64_value: 10"),
+                         types::VariantType(), type_deserializer),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("Type mismatch")));
+
+  // Missing serialized_inner_type or missing inner_value.
+  EXPECT_THAT(Value::Deserialize(ParseValueProto("variant_value {}"),
+                                 types::VariantType(), type_deserializer),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("VARIANT proto must have "
+                                 "serialized_inner_type and inner_value")));
+  EXPECT_THAT(
+      Value::Deserialize(
+          ParseValueProto(R"pb(variant_value { serialized_inner_type: "" })pb"),
+          types::VariantType(), type_deserializer),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("VARIANT proto must have serialized_inner_type and "
+                         "inner_value")));
+  EXPECT_THAT(
+      Value::Deserialize(
+          ParseValueProto("variant_value { inner_value { int64_value: 1 } }"),
+          types::VariantType(), type_deserializer),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("VARIANT proto must have serialized_inner_type and "
+                         "inner_value")));
+
+  // Corrupt wire bytes in serialized_inner_type.
+  EXPECT_THAT(Value::Deserialize(ParseValueProto(R"pb(
+                                   variant_value {
+                                     serialized_inner_type: "\x0a\x10truncated"
+                                     inner_value { int64_value: 1 }
+                                   }
+                                 )pb"),
+                                 types::VariantType(), type_deserializer),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Failed to parse VARIANT "
+                                 "serialized_inner_type as TypeProto")));
+
+  // Empty inner_value (typed SQL NULL inside Variant proto) violates the wire
+  // contract and must not silently canonicalize to NullVariant().
+  EXPECT_THAT(
+      Value::Deserialize(MakeVariantValueProto("type_kind: TYPE_INT64", ""),
+                         types::VariantType(), type_deserializer),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("VARIANT proto inner_value must have a value set")));
+
+  // Directly nested TYPE_VARIANT at top level is disallowed on the wire.
+  ValueProto nested_variant_proto;
+  TypeProto variant_type_proto;
+  variant_type_proto.set_type_kind(TYPE_VARIANT);
+  ASSERT_TRUE(variant_type_proto.SerializeToString(
+      nested_variant_proto.mutable_variant_value()
+          ->mutable_serialized_inner_type()));
+  *nested_variant_proto.mutable_variant_value()->mutable_inner_value() =
+      MakeVariantValueProto("type_kind: TYPE_INT64", "int64_value: 42");
+  EXPECT_THAT(Value::Deserialize(nested_variant_proto, types::VariantType(),
+                                 type_deserializer),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Variant cannot be constructed using type")));
+
+  // Disallowed MEASURE type (top-level and nested inside ARRAY).
+  EXPECT_THAT(Value::Deserialize(
+                  MakeVariantValueProto(
+                      R"pb(
+                        type_kind: TYPE_MEASURE
+                        measure_type { result_type { type_kind: TYPE_INT64 } }
+                      )pb",
+                      "int64_value: 1"),
+                  types::VariantType(), type_deserializer),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Variant cannot be constructed using type")));
+  EXPECT_THAT(
+      Value::Deserialize(
+          MakeVariantValueProto(
+              R"pb(
+                type_kind: TYPE_ARRAY
+                array_type {
+                  element_type {
+                    type_kind: TYPE_MEASURE
+                    measure_type { result_type { type_kind: TYPE_INT64 } }
+                  }
+                }
+              )pb",
+              "array_value {}"),
+          types::VariantType(), type_deserializer),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Variant cannot be constructed using type")));
+
+  // Malformed TypeProtos: empty TypeProto, TYPE_UNKNOWN, ARRAY missing
+  // element_type, SimpleType with unexpected array_type field, invalid RANGE.
+  EXPECT_THAT(Value::Deserialize(MakeVariantValueProto("", "int64_value: 1"),
+                                 types::VariantType(), type_deserializer),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(
+      Value::Deserialize(
+          MakeVariantValueProto("type_kind: TYPE_UNKNOWN", "int64_value: 1"),
+          types::VariantType(), type_deserializer),
+      StatusIs(absl::StatusCode::kUnimplemented));
+  EXPECT_THAT(Value::Deserialize(MakeVariantValueProto("type_kind: TYPE_ARRAY",
+                                                       "array_value {}"),
+                                 types::VariantType(), type_deserializer),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(Value::Deserialize(
+                  MakeVariantValueProto(
+                      R"pb(
+                        type_kind: TYPE_INT64
+                        array_type { element_type { type_kind: TYPE_INT64 } }
+                      )pb",
+                      "int64_value: 1"),
+                  types::VariantType(), type_deserializer),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(Value::Deserialize(MakeVariantValueProto(
+                                     R"pb(
+                                       type_kind: TYPE_RANGE
+                                       range_type {
+                                         element_type {
+                                           type_kind: TYPE_STRUCT
+                                           struct_type {}
+                                         }
+                                       }
+                                     )pb",
+                                     "range_value { start {} end {} }"),
+                                 types::VariantType(), type_deserializer),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+
+  // Registry-backed types fail cleanly when TypeDeserializer lacks the
+  // required DescriptorPool or ExtendedTypeDeserializer.
+  EXPECT_THAT(
+      Value::Deserialize(
+          MakeVariantValueProto(R"pb(
+                                  type_kind: TYPE_PROTO
+                                  proto_type {
+                                    proto_name: "googlesql_test.KitchenSinkPB"
+                                    proto_file_name: "test_schema.proto"
+                                  }
+                                )pb",
+                                R"pb(proto_value: "")pb"),
+          types::VariantType(), type_deserializer),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Descriptor pool index")));
+  EXPECT_THAT(Value::Deserialize(
+                  MakeVariantValueProto(R"pb(
+                                          type_kind: TYPE_ENUM
+                                          enum_type {
+                                            enum_name: "googlesql_test.TestEnum"
+                                            enum_file_name: "test_schema.proto"
+                                          }
+                                        )pb",
+                                        "enum_value: 1"),
+                  types::VariantType(), type_deserializer),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Descriptor pool index")));
+  EXPECT_THAT(Value::Deserialize(
+                  MakeVariantValueProto(R"pb(
+                                          type_kind: TYPE_EXTENDED
+                                          extended_type_name: "custom_ext"
+                                        )pb",
+                                        "int64_value: 1"),
+                  types::VariantType(), type_deserializer),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("extended type deserializer is not set")));
+
+  // Inner type vs inner value mismatch (TYPE_INT64 with string_value).
+  EXPECT_THAT(
+      Value::Deserialize(
+          MakeVariantValueProto("type_kind: TYPE_INT64",
+                                R"pb(string_value: "not_an_int")pb"),
+          types::VariantType(), type_deserializer),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("Type mismatch")));
+
+  // Disallowed COLUMN_LIST_SPEC type.
+  EXPECT_THAT(Value::Deserialize(
+                  MakeVariantValueProto(
+                      "type_kind: TYPE_COLUMN_LIST_SPEC",
+                      R"pb(column_list_spec_value { column_names: "col1" })pb"),
+                  types::VariantType(), type_deserializer),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Variant cannot be constructed using type")));
+
+  // MAP inner types with non-groupable keys (nested MAP, VARIANT, TOKENLIST)
+  // must return InvalidArgumentError rather than crashing in ValueContentLess
+  // when inserting >= 2 entries into TypedMap.
+  EXPECT_THAT(
+      Value::Deserialize(MakeVariantValueProto(
+                             R"pb(
+                               type_kind: TYPE_MAP
+                               map_type {
+                                 key_type {
+                                   type_kind: TYPE_MAP
+                                   map_type {
+                                     key_type { type_kind: TYPE_INT64 }
+                                     value_type { type_kind: TYPE_INT64 }
+                                   }
+                                 }
+                                 value_type { type_kind: TYPE_INT64 }
+                               }
+                             )pb",
+                             R"pb(
+                               map_value {
+                                 entry {
+                                   key {
+                                     map_value {
+                                       entry {
+                                         key { int64_value: 1 }
+                                         value { int64_value: 10 }
+                                       }
+                                     }
+                                   }
+                                   value { int64_value: 100 }
+                                 }
+                                 entry {
+                                   key {
+                                     map_value {
+                                       entry {
+                                         key { int64_value: 2 }
+                                         value { int64_value: 20 }
+                                       }
+                                     }
+                                   }
+                                   value { int64_value: 200 }
+                                 }
+                               }
+                             )pb"),
+                         types::VariantType(), type_deserializer),
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("not groupable")));
+
+  ValueProto map_with_variant_keys_proto;
+  {
+    TypeProto map_variant_key_type_proto;
+    ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+        R"pb(
+          type_kind: TYPE_MAP
+          map_type {
+            key_type { type_kind: TYPE_VARIANT }
+            value_type { type_kind: TYPE_INT64 }
+          }
+        )pb",
+        &map_variant_key_type_proto));
+    ASSERT_TRUE(map_variant_key_type_proto.SerializeToString(
+        map_with_variant_keys_proto.mutable_variant_value()
+            ->mutable_serialized_inner_type()));
+    ValueProto::Map* map_val =
+        map_with_variant_keys_proto.mutable_variant_value()
+            ->mutable_inner_value()
+            ->mutable_map_value();
+    ValueProto::MapEntry* entry1 = map_val->add_entry();
+    *entry1->mutable_key() =
+        MakeVariantValueProto("type_kind: TYPE_INT64", "int64_value: 1");
+    entry1->mutable_value()->set_int64_value(10);
+    ValueProto::MapEntry* entry2 = map_val->add_entry();
+    *entry2->mutable_key() =
+        MakeVariantValueProto("type_kind: TYPE_INT64", "int64_value: 2");
+    entry2->mutable_value()->set_int64_value(20);
+  }
+  EXPECT_THAT(
+      Value::Deserialize(map_with_variant_keys_proto, types::VariantType(),
+                         type_deserializer),
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("not groupable")));
+
+  EXPECT_THAT(
+      Value::Deserialize(MakeVariantValueProto(
+                             R"pb(
+                               type_kind: TYPE_MAP
+                               map_type {
+                                 key_type { type_kind: TYPE_TOKENLIST }
+                                 value_type { type_kind: TYPE_INT64 }
+                               }
+                             )pb",
+                             "map_value {}"),
+                         types::VariantType(), type_deserializer),
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("not groupable")));
 }
 
 TEST_F(ValueTest, Deserialize) {

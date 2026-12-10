@@ -66,6 +66,8 @@
 
 namespace googlesql {
 
+class TypeDeserializer;
+
 // Represents a value in the GoogleSQL type system. Each valid value has a
 // type. Values are copied by value. Struct and array values have refcounted
 // contents so they can be copied cheaply. A value has type-specific methods
@@ -1156,8 +1158,21 @@ class Value {
 
   // Deserializes a ValueProto into Value. Since ValueProto does not know its
   // full type, the type information is passed as an additional parameter.
+  //
+  // Returns an error if deserializing `value_proto` requires deserializing
+  // embedded type information (e.g., TYPE_VARIANT); use the overload accepting
+  // `TypeDeserializer` in that case.
   static absl::StatusOr<Value> Deserialize(const ValueProto& value_proto,
                                            const Type* type);
+
+  // Deserializes a ValueProto into Value, using `type_deserializer` to
+  // deserialize any type information embedded in `value_proto` (e.g.,
+  // TYPE_VARIANT). Deserialized types are owned by
+  // `type_deserializer.type_factory()`, which (along with any referenced
+  // DescriptorPools) must outlive the returned Value.
+  static absl::StatusOr<Value> Deserialize(
+      const ValueProto& value_proto, const Type* type,
+      const TypeDeserializer& type_deserializer);
 
  private:
   // For access to StringRef and TypedList.
@@ -1184,6 +1199,10 @@ class Value {
 
   template <typename H>
   H HashValueInternal(H h) const;
+
+  static absl::StatusOr<Value> DeserializeInternal(
+      const ValueProto& value_proto, const Type* type,
+      const TypeDeserializer* type_deserializer);
 
   friend class InternalValue;  // Defined in googlesql/common/internal_value.h.
   friend struct InternalComparer;  // Defined in value.cc.

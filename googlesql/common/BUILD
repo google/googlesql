@@ -95,8 +95,10 @@ cc_library(
     hdrs = ["determinism.h"],
     deps = [
         ":internal_value",
+        "//googlesql/public:type_cc_proto",
         "//googlesql/public:value",
         "//googlesql/public/types",
+        "@com_google_absl//absl/status:statusor",
     ],
 )
 
@@ -109,6 +111,7 @@ cc_test(
         ":internal_value",
         "//googlesql/base/testing:googlesql_gtest_main",
         "//googlesql/base/testing:status_matchers",
+        "//googlesql/public:json_value",
         "//googlesql/public:value",
         "//googlesql/public/types",
         "//googlesql/testdata:test_schema_cc_proto",
@@ -217,7 +220,6 @@ cc_library(
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
-        "@com_google_absl//absl/types:span",
     ],
 )
 

@@ -210,6 +210,7 @@ class SampleCatalogImpl {
   absl::Status LoadCompositeKeyPropertyGraphs();
   absl::Status LoadPropertyGraphWithDynamicLabelAndProperties();
   absl::Status LoadPropertyGraphWithReadOnlyDynamicProperties();
+  absl::Status LoadPropertyGraphWithKeyDynamicLabel();
   absl::Status LoadPropertyGraphWithDynamicMultiLabelsAndProperties();
   absl::Status LoadPropertyGraphWithMixedDynamicAndStaticTables();
 

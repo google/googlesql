@@ -828,7 +828,34 @@ class FunctionArgumentType {
   // the number of occurrences is greater than -1.
   bool IsConcrete() const;
 
-  bool IsTemplated() const;
+  // "Templated" means two different things for a function argument, and
+  // callers must pick the one they mean:
+  //
+  //  - ContainsTemplatedTypes(): the argument's type is not fixed by the
+  //    signature, so signature matching has to derive it from the call. This
+  //    is the case for templated kinds (ARG_TYPE_ANY_1, relations without a
+  //    schema, models, connections, ...) and for lambdas with such an argument
+  //    or body type. Code that reasons about an argument's type should use this
+  //    function.
+  //
+  //  - MakesFunctionTemplated(): a SQL function or TVF body that references
+  //    the argument can only be resolved per call, so the function as a whole
+  //    is templated. Engines rely on this to defer body
+  //    resolution to the call site. Code that checks arguments to
+  //    decide whether a function is templated must use this notion, not
+  //    ContainsTemplatedTypes().
+  bool MakesFunctionTemplated() const;
+  bool ContainsTemplatedTypes() const;
+
+  // Deprecated name of MakesFunctionTemplated(). Callers that mean "the
+  // argument's type is not fixed" must use ContainsTemplatedTypes() instead.
+  // TODO: Migrate the remaining callers and remove this.
+  [[deprecated(
+      "Use MakesFunctionTemplated(), or ContainsTemplatedTypes() if the "
+      "argument's type is what matters")]] ABSL_REFACTOR_INLINE bool
+  IsTemplated() const {
+    return MakesFunctionTemplated();
+  }
 
   bool IsScalar() const;
   bool IsRelation() const { return kind_ == ARG_KIND_RELATION; }
@@ -837,6 +864,10 @@ class FunctionArgumentType {
   bool IsLambda() const { return kind_ == ARG_KIND_LAMBDA; }
   bool IsSequence() const { return kind_ == ARG_KIND_SEQUENCE; }
   bool IsGraph() const { return kind_ == ARG_KIND_GRAPH; }
+  bool IsColumnListSpec() const {
+    return kind_ == ARG_KIND_EXPR_FIXED && type_ != nullptr &&
+           type_->IsColumnListSpec();
+  }
   bool IsFixedRelation() const {
     return kind_ == ARG_KIND_RELATION && options_->has_relation_input_schema();
   }
@@ -1689,10 +1720,12 @@ class FunctionSignature {
   void SetConcreteResultType(const Type* type,
                              SignatureArgumentKind original_kind);
 
-  // Returns true if this function signature contains any templated arguments.
+  // Returns true if this function signature contains any argument that makes
+  // the function templated, i.e. whose SQL body can only be resolved per call.
+  // See `FunctionArgumentType::MakesFunctionTemplated()`.
   bool IsTemplated() const {
     for (const FunctionArgumentType& arg : arguments_) {
-      if (arg.IsTemplated()) {
+      if (arg.MakesFunctionTemplated()) {
         return true;
       }
     }

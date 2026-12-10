@@ -665,7 +665,7 @@ class MapReplaceKeysAndLambdaFunction : public SimpleBuiltinScalarFunction {
     }
 
     // The last argument in the args list is the lambda.
-    const googlesql_base::optional_ref<AlgebraArg>& last_arg =
+    const absl::optional_ref<AlgebraArg>& last_arg =
         extended_args()[extended_args().size() - 1];
     GOOGLESQL_RET_CHECK(last_arg.has_value());
     GOOGLESQL_RET_CHECK(last_arg.value().has_inline_lambda_expr())

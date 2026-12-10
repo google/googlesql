@@ -16,6 +16,7 @@
 
 #include "googlesql/reference_impl/type_parameter_constraints.h"
 
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +25,7 @@
 #include "googlesql/public/numeric_value.h"
 #include "googlesql/public/options.pb.h"
 #include "googlesql/public/proto/vector_encoding_id.pb.h"
+#include "googlesql/public/timestamp_picos_value.h"
 #include "googlesql/public/type_parameters.pb.h"
 #include "googlesql/public/types/declarative_type.h"
 #include "googlesql/public/types/type.h"
@@ -34,8 +36,12 @@
 #include "googlesql/public/value.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/numeric/int128.h"
 #include "absl/status/status.h"
+#include "googlesql/base/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
+#include "absl/time/time.h"
 #include "absl/types/span.h"
 
 using ::googlesql::BigNumericValue;
@@ -613,6 +619,156 @@ TEST(TypeParametersTest, NonVectorDeclarativeTypeWithParametersFails) {
       StatusIs(
           absl::StatusCode::kInternal,
           HasSubstr("Type parameters are not handled for type MyCustomType")));
+}
+
+// Creates `TypeParameters` for `TIMESTAMP(precision)`.
+absl::StatusOr<TypeParameters> MakeTimestampTypeParameters(int64_t precision) {
+  TimestampTypeParametersProto proto;
+  proto.set_precision(precision);
+  return TypeParameters::MakeTimestampTypeParameters(proto);
+}
+
+// Parses a UTC timestamp string into a `Value` of type `TIMESTAMP`.
+absl::StatusOr<Value> MakeTimestampValue(absl::string_view timestamp_str) {
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      TimestampPicosValue ts,
+      TimestampPicosValue::FromString(timestamp_str, absl::UTCTimeZone(),
+                                      /*allow_tz_in_str=*/true));
+  return Value::Timestamp(ts);
+}
+
+TEST(TypeParametersTest, TimestampPostEpochPrecisionTruncatesOk) {
+  const std::vector<std::pair<int64_t, absl::string_view>> cases = {
+      {0, "2020-03-22 19:00:29+00"},
+      {3, "2020-03-22 19:00:29.123+00"},
+      {6, "2020-03-22 19:00:29.123456+00"},
+      {9, "2020-03-22 19:00:29.123456789+00"},
+      {12, "2020-03-22 19:00:29.123456789012+00"},
+  };
+  for (const auto& [precision, expected_str] : cases) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        Value value, MakeTimestampValue("2020-03-22 19:00:29.123456789012+00"));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(TypeParameters type_params,
+                         MakeTimestampTypeParameters(precision));
+    GOOGLESQL_ASSERT_OK(ApplyConstraints(type_params, PRODUCT_INTERNAL, value));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value expected, MakeTimestampValue(expected_str));
+    EXPECT_EQ(value, expected) << "precision=" << precision;
+  }
+}
+
+TEST(TypeParametersTest, TimestampPreEpochPrecisionFloorsOk) {
+  // Verify that negative (pre-1970) timestamps floor to the target precision
+  // rather than truncating toward Unix epoch (rounding up).
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value value,
+                         MakeTimestampValue("1969-12-31 23:59:59.9+00"));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(TypeParameters type_params,
+                         MakeTimestampTypeParameters(0));
+    GOOGLESQL_ASSERT_OK(ApplyConstraints(type_params, PRODUCT_INTERNAL, value));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value expected,
+                         MakeTimestampValue("1969-12-31 23:59:59+00"));
+    EXPECT_EQ(value, expected);
+  }
+
+  const std::vector<std::pair<int64_t, absl::string_view>> cases = {
+      {0, "1969-07-20 20:17:40+00"},
+      {3, "1969-07-20 20:17:40.123+00"},
+      {6, "1969-07-20 20:17:40.123456+00"},
+      {9, "1969-07-20 20:17:40.123456789+00"},
+      {12, "1969-07-20 20:17:40.123456789012+00"},
+  };
+  for (const auto& [precision, expected_str] : cases) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        Value value, MakeTimestampValue("1969-07-20 20:17:40.123456789012+00"));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(TypeParameters type_params,
+                         MakeTimestampTypeParameters(precision));
+    GOOGLESQL_ASSERT_OK(ApplyConstraints(type_params, PRODUCT_INTERNAL, value));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value expected, MakeTimestampValue(expected_str));
+    EXPECT_EQ(value, expected) << "precision=" << precision;
+  }
+}
+
+TEST(TypeParametersTest, TimestampMinusOnePicosecondPrecisionFloorsOk) {
+  // -1 picosecond is 1969-12-31 23:59:59.999999999999+00.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(TimestampPicosValue minus_one_pico,
+                       TimestampPicosValue::FromUnixPicos(-1));
+  const std::vector<std::pair<int64_t, absl::int128>> cases = {
+      {0, -1'000'000'000'000},
+      {3, -1'000'000'000},
+      {6, -1'000'000},
+      {9, -1'000},
+      {12, -1},
+  };
+  for (const auto& [precision, expected_unix_picos] : cases) {
+    Value value = Value::Timestamp(minus_one_pico);
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(TypeParameters type_params,
+                         MakeTimestampTypeParameters(precision));
+    GOOGLESQL_ASSERT_OK(ApplyConstraints(type_params, PRODUCT_INTERNAL, value));
+    EXPECT_EQ(value.ToUnixPicos().ToUnixPicos(), expected_unix_picos)
+        << "precision=" << precision;
+  }
+}
+
+TEST(TypeParametersTest, TimestampExactUnitAndRangeBoundariesOk) {
+  // Exact pre-epoch multiples of the target unit have remainder == 0 and must
+  // not be shifted backward by an extra unit.
+  const std::vector<std::pair<int64_t, absl::string_view>> exact_cases = {
+      {0, "1969-12-31 23:59:59+00"},
+      {3, "1969-12-31 23:59:59.123+00"},
+      {6, "1969-12-31 23:59:59.123456+00"},
+      {9, "1969-12-31 23:59:59.123456789+00"},
+      {12, "1969-12-31 23:59:59.123456789012+00"},
+  };
+  for (const auto& [min_precision, ts_str] : exact_cases) {
+    for (int64_t precision : {0, 3, 6, 9, 12}) {
+      if (precision < min_precision) {
+        continue;
+      }
+      GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value value, MakeTimestampValue(ts_str));
+      GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value expected, MakeTimestampValue(ts_str));
+      GOOGLESQL_ASSERT_OK_AND_ASSIGN(TypeParameters type_params,
+                           MakeTimestampTypeParameters(precision));
+      GOOGLESQL_ASSERT_OK(ApplyConstraints(type_params, PRODUCT_INTERNAL, value));
+      EXPECT_EQ(value, expected)
+          << "ts=" << ts_str << " precision=" << precision;
+    }
+  }
+
+  // MinValue (0001-01-01 00:00:00+00) and MinValue + 1 picosecond floor to
+  // MinValue without underflowing.
+  const TimestampPicosValue min_ts = TimestampPicosValue::MinValue();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      const TimestampPicosValue min_plus_one_pico,
+      TimestampPicosValue::FromUnixPicos(min_ts.ToUnixPicos() + 1));
+  for (int64_t precision : {0, 3, 6, 9, 12}) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(TypeParameters type_params,
+                         MakeTimestampTypeParameters(precision));
+
+    Value min_val = Value::Timestamp(min_ts);
+    GOOGLESQL_ASSERT_OK(ApplyConstraints(type_params, PRODUCT_INTERNAL, min_val));
+    EXPECT_EQ(min_val, Value::Timestamp(min_ts)) << "precision=" << precision;
+
+    Value min_plus_one_val = Value::Timestamp(min_plus_one_pico);
+    GOOGLESQL_ASSERT_OK(
+        ApplyConstraints(type_params, PRODUCT_INTERNAL, min_plus_one_val));
+    Value expected =
+        Value::Timestamp(precision == 12 ? min_plus_one_pico : min_ts);
+    EXPECT_EQ(min_plus_one_val, expected) << "precision=" << precision;
+  }
+
+  // MaxValue (9999-12-31 23:59:59.999999999999+00) floors cleanly.
+  Value max_val = Value::Timestamp(TimestampPicosValue::MaxValue());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(TypeParameters p0_params,
+                       MakeTimestampTypeParameters(0));
+  GOOGLESQL_ASSERT_OK(ApplyConstraints(p0_params, PRODUCT_INTERNAL, max_val));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value expected_max_p0,
+                       MakeTimestampValue("9999-12-31 23:59:59+00"));
+  EXPECT_EQ(max_val, expected_max_p0);
+
+  // NULL timestamp is preserved.
+  Value null_val = Value::NullTimestamp();
+  GOOGLESQL_ASSERT_OK(ApplyConstraints(p0_params, PRODUCT_INTERNAL, null_val));
+  EXPECT_TRUE(null_val.is_null());
 }
 
 }  // namespace

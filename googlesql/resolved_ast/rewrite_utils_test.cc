@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -27,6 +28,7 @@
 #include "googlesql/base/testing/status_matchers.h"
 #include "googlesql/public/analyzer_options.h"
 #include "googlesql/public/annotation/collation.h"
+#include "googlesql/public/annotation/default_annotation_spec.h"
 #include "googlesql/public/builtin_function.pb.h"
 #include "googlesql/public/builtin_function_options.h"
 #include "googlesql/public/function.h"
@@ -69,9 +71,17 @@ namespace googlesql {
 namespace {
 
 using ::googlesql::MakeResolvedTVFScan;
+using ::testing::AllOf;
+using ::testing::ElementsAre;
+using ::testing::Eq;
+using ::testing::ExplainMatchResult;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
+using ::testing::IsNull;
 using ::testing::Not;
+using ::testing::Pointee;
+using ::testing::Property;
+using ::testing::ResultOf;
 using ::testing::SizeIs;
 using ::testing::UnorderedElementsAre;
 using ::testing::Values;
@@ -287,389 +297,6 @@ TEST(RewriteUtilsTest, RemapSpecifiedColumnsInColumnList) {
   EXPECT_EQ(output[0].column_id(), 3);
   EXPECT_EQ(output[0].name(), "c3");
   EXPECT_EQ(output[1].column_id(), 2);
-}
-
-TEST(RewriteUtilsTest, RemoveUnusedColumnRefs) {
-  const Type* type = types::BoolType();
-  googlesql_base::SequenceNumber sequence;
-  IdStringPool id_string_pool;
-  ColumnFactory factory(0, &id_string_pool, &sequence);
-  ResolvedColumn cola = factory.MakeCol("table", "cola", type);
-  ResolvedColumn colb = factory.MakeCol("table", "colb", type);
-  std::vector<std::unique_ptr<const ResolvedColumnRef>> column_refs;
-  column_refs.emplace_back(
-      MakeResolvedColumnRef(type, cola, /*is_correlated=*/true));
-  column_refs.emplace_back(
-      MakeResolvedColumnRef(type, colb, /*is_correlated=*/false));
-
-  std::unique_ptr<const ResolvedScan> single_row_scan =
-      MakeResolvedSingleRowScan(/*column_list=*/{});
-  GOOGLESQL_ASSERT_OK(RemoveUnusedColumnRefs(*single_row_scan, column_refs));
-  EXPECT_THAT(column_refs, IsEmpty());
-
-  std::unique_ptr<const ResolvedExpr> filter_expr =
-      MakeResolvedColumnRef(type, colb, /*is_correlated=*/true);
-  std::unique_ptr<const ResolvedScan> filter_scan = MakeResolvedFilterScan(
-      /*column_list=*/{},
-      /*input_scan=*/std::move(single_row_scan),
-      /*filter_expr=*/std::move(filter_expr));
-
-  column_refs.emplace_back(
-      MakeResolvedColumnRef(type, cola, /*is_correlated=*/true));
-  column_refs.emplace_back(
-      MakeResolvedColumnRef(type, colb, /*is_correlated=*/false));
-  GOOGLESQL_ASSERT_OK(RemoveUnusedColumnRefs(*filter_scan, column_refs));
-  EXPECT_THAT(column_refs, SizeIs(1));
-  EXPECT_EQ(column_refs.front()->column(), colb);
-}
-
-TEST(RewriteUtilsTest, PruneUnusedCorrelatedParameters_SubqueryExpr) {
-  const Type* type = types::BoolType();
-  googlesql_base::SequenceNumber sequence;
-  IdStringPool id_string_pool;
-  ColumnFactory factory(0, &id_string_pool, &sequence);
-  ResolvedColumn cola = factory.MakeCol("table", "cola", type);
-  ResolvedColumn colb = factory.MakeCol("table", "colb", type);
-
-  // Build a subquery whose scan only references `colb`, while `in_expr`
-  // references `cola` in the enclosing scope and `parameter_list` lists both
-  // `cola` and `colb`.
-  auto subquery_scan = MakeResolvedFilterScan(
-      /*column_list=*/{},
-      /*input_scan=*/MakeResolvedSingleRowScan(/*column_list=*/{}),
-      /*filter_expr=*/
-      MakeResolvedColumnRef(type, colb, /*is_correlated=*/true));
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedSubqueryExpr> subquery_expr,
-      ResolvedSubqueryExprBuilder()
-          .set_type(type)
-          .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
-          .set_in_expr(
-              MakeResolvedColumnRef(type, cola, /*is_correlated=*/false))
-          .add_parameter_list(
-              MakeResolvedColumnRef(type, cola, /*is_correlated=*/false))
-          .add_parameter_list(
-              MakeResolvedColumnRef(type, colb, /*is_correlated=*/false))
-          .set_subquery(std::move(subquery_scan))
-          .Build());
-
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedNode> pruned_node,
-      PruneUnusedCorrelatedParameters(std::move(subquery_expr)));
-  const auto* pruned_subquery = pruned_node->GetAs<ResolvedSubqueryExpr>();
-  ASSERT_THAT(pruned_subquery->parameter_list(), SizeIs(1));
-  EXPECT_EQ(pruned_subquery->parameter_list(0)->column(), colb);
-}
-
-TEST(RewriteUtilsTest, PruneUnusedCorrelatedParameters_InlineLambda) {
-  const Type* type = types::Int64Type();
-  googlesql_base::SequenceNumber sequence;
-  IdStringPool id_string_pool;
-  ColumnFactory factory(0, &id_string_pool, &sequence);
-  ResolvedColumn arg_col = factory.MakeCol("lambda", "a", type);
-  ResolvedColumn cola = factory.MakeCol("table", "cola", type);
-  ResolvedColumn colb = factory.MakeCol("table", "colb", type);
-
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedInlineLambda> lambda,
-      ResolvedInlineLambdaBuilder()
-          .add_argument_list(arg_col)
-          .add_parameter_list(
-              MakeResolvedColumnRef(type, cola, /*is_correlated=*/false))
-          .add_parameter_list(
-              MakeResolvedColumnRef(type, colb, /*is_correlated=*/false))
-          .set_body(MakeResolvedColumnRef(type, colb, /*is_correlated=*/true))
-          .Build());
-
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedNode> pruned_node,
-                       PruneUnusedCorrelatedParameters(std::move(lambda)));
-  const auto* pruned_lambda = pruned_node->GetAs<ResolvedInlineLambda>();
-  ASSERT_THAT(pruned_lambda->parameter_list(), SizeIs(1));
-  EXPECT_EQ(pruned_lambda->parameter_list(0)->column(), colb);
-}
-
-TEST(RewriteUtilsTest, PruneUnusedCorrelatedParameters_LateralJoinScan) {
-  const Type* type = types::BoolType();
-  googlesql_base::SequenceNumber sequence;
-  IdStringPool id_string_pool;
-  ColumnFactory factory(0, &id_string_pool, &sequence);
-  ResolvedColumn cola = factory.MakeCol("table", "cola", type);
-  ResolvedColumn colb = factory.MakeCol("table", "colb", type);
-
-  // `left_scan` references `cola`, while `right_scan` only references `colb`.
-  // `JoinScan::parameter_list` scopes to `right_scan`, so `cola` should be
-  // pruned even though it appears in `left_scan`.
-  auto left_scan = MakeResolvedFilterScan(
-      /*column_list=*/{},
-      /*input_scan=*/MakeResolvedSingleRowScan(/*column_list=*/{}),
-      /*filter_expr=*/
-      MakeResolvedColumnRef(type, cola, /*is_correlated=*/false));
-  auto right_scan = MakeResolvedFilterScan(
-      /*column_list=*/{},
-      /*input_scan=*/MakeResolvedSingleRowScan(/*column_list=*/{}),
-      /*filter_expr=*/
-      MakeResolvedColumnRef(type, colb, /*is_correlated=*/true));
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedJoinScan> join_scan,
-                       ResolvedJoinScanBuilder()
-                           .set_join_type(ResolvedJoinScan::INNER)
-                           .set_left_scan(std::move(left_scan))
-                           .set_right_scan(std::move(right_scan))
-                           .set_is_lateral(true)
-                           .add_parameter_list(MakeResolvedColumnRef(
-                               type, cola, /*is_correlated=*/false))
-                           .add_parameter_list(MakeResolvedColumnRef(
-                               type, colb, /*is_correlated=*/false))
-                           .Build());
-
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedNode> pruned_node,
-                       PruneUnusedCorrelatedParameters(std::move(join_scan)));
-  const auto* pruned_join = pruned_node->GetAs<ResolvedJoinScan>();
-  ASSERT_THAT(pruned_join->parameter_list(), SizeIs(1));
-  EXPECT_EQ(pruned_join->parameter_list(0)->column(), colb);
-}
-
-TEST(RewriteUtilsTest, PruneUnusedCorrelatedParameters_GraphCallScan) {
-  const Type* type = types::BoolType();
-  googlesql_base::SequenceNumber sequence;
-  IdStringPool id_string_pool;
-  ColumnFactory factory(0, &id_string_pool, &sequence);
-  ResolvedColumn cola = factory.MakeCol("table", "cola", type);
-  ResolvedColumn colb = factory.MakeCol("table", "colb", type);
-
-  // `input_scan` references `cola`, while `subquery` only references `colb`.
-  // `GraphCallScan::parameter_list` scopes to `subquery`, so `cola` should be
-  // pruned.
-  auto input_scan = MakeResolvedFilterScan(
-      /*column_list=*/{},
-      /*input_scan=*/MakeResolvedSingleRowScan(/*column_list=*/{}),
-      /*filter_expr=*/
-      MakeResolvedColumnRef(type, cola, /*is_correlated=*/false));
-  auto subquery_scan = MakeResolvedFilterScan(
-      /*column_list=*/{},
-      /*input_scan=*/MakeResolvedSingleRowScan(/*column_list=*/{}),
-      /*filter_expr=*/
-      MakeResolvedColumnRef(type, colb, /*is_correlated=*/true));
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedGraphCallScan> call_scan,
-                       ResolvedGraphCallScanBuilder()
-                           .set_optional(false)
-                           .set_input_scan(std::move(input_scan))
-                           .set_subquery(std::move(subquery_scan))
-                           .add_parameter_list(MakeResolvedColumnRef(
-                               type, cola, /*is_correlated=*/false))
-                           .add_parameter_list(MakeResolvedColumnRef(
-                               type, colb, /*is_correlated=*/false))
-                           .Build());
-
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedNode> pruned_node,
-                       PruneUnusedCorrelatedParameters(std::move(call_scan)));
-  const auto* pruned_call = pruned_node->GetAs<ResolvedGraphCallScan>();
-  ASSERT_THAT(pruned_call->parameter_list(), SizeIs(1));
-  EXPECT_EQ(pruned_call->parameter_list(0)->column(), colb);
-}
-
-TEST(RewriteUtilsTest, PruneUnusedCorrelatedParameters_NestedBottomUp) {
-  const Type* type = types::Int64Type();
-  googlesql_base::SequenceNumber sequence;
-  IdStringPool id_string_pool;
-  ColumnFactory factory(0, &id_string_pool, &sequence);
-  ResolvedColumn cola = factory.MakeCol("table", "cola", type);
-  ResolvedColumn colb = factory.MakeCol("table", "colb", type);
-  ResolvedColumn inner_out = factory.MakeCol("inner", "out", type);
-  ResolvedColumn outer_out = factory.MakeCol("outer", "out", type);
-
-  // Inner subquery lists `cola` in its `parameter_list`, but its body does not
-  // reference `cola`.
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedSubqueryExpr> inner_subquery,
-      ResolvedSubqueryExprBuilder()
-          .set_type(type)
-          .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
-          .add_parameter_list(
-              MakeResolvedColumnRef(type, cola, /*is_correlated=*/true))
-          .set_subquery(MakeResolvedSingleRowScan(/*column_list=*/{}))
-          .Build());
-
-  // Outer subquery lists both `cola` and `colb` in its `parameter_list`. Once
-  // the inner subquery prunes `cola` bottom-up, `cola` becomes unreferenced in
-  // the outer subquery as well, while `colb` remains referenced.
-  std::vector<std::unique_ptr<const ResolvedComputedColumn>> expr_list;
-  expr_list.push_back(
-      MakeResolvedComputedColumn(inner_out, std::move(inner_subquery)));
-  expr_list.push_back(MakeResolvedComputedColumn(
-      outer_out, MakeResolvedColumnRef(type, colb, /*is_correlated=*/true)));
-  auto outer_scan =
-      MakeResolvedProjectScan({inner_out, outer_out}, std::move(expr_list),
-                              MakeResolvedSingleRowScan(/*column_list=*/{}));
-
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedSubqueryExpr> outer_subquery,
-      ResolvedSubqueryExprBuilder()
-          .set_type(type)
-          .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
-          .add_parameter_list(
-              MakeResolvedColumnRef(type, cola, /*is_correlated=*/false))
-          .add_parameter_list(
-              MakeResolvedColumnRef(type, colb, /*is_correlated=*/false))
-          .set_subquery(std::move(outer_scan))
-          .Build());
-
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedNode> pruned_node,
-      PruneUnusedCorrelatedParameters(std::move(outer_subquery)));
-  const auto* pruned_outer = pruned_node->GetAs<ResolvedSubqueryExpr>();
-  ASSERT_THAT(pruned_outer->parameter_list(), SizeIs(1));
-  EXPECT_EQ(pruned_outer->parameter_list(0)->column(), colb);
-
-  const auto* pruned_project =
-      pruned_outer->subquery()->GetAs<ResolvedProjectScan>();
-  const auto* pruned_inner =
-      pruned_project->expr_list(0)->expr()->GetAs<ResolvedSubqueryExpr>();
-  EXPECT_THAT(pruned_inner->parameter_list(), IsEmpty());
-}
-
-TEST(RewriteUtilsTest,
-     PruneUnusedCorrelatedParameters_NestedWithInExprAndJoinExpr) {
-  const Type* bool_type = types::BoolType();
-  googlesql_base::SequenceNumber sequence;
-  IdStringPool id_string_pool;
-  ColumnFactory factory(0, &id_string_pool, &sequence);
-  ResolvedColumn cola = factory.MakeCol("table", "cola", bool_type);
-  ResolvedColumn colb = factory.MakeCol("table", "colb", bool_type);
-  ResolvedColumn colc = factory.MakeCol("table", "colc", bool_type);
-  ResolvedColumn cold = factory.MakeCol("table", "cold", bool_type);
-  ResolvedColumn inner_out = factory.MakeCol("inner", "out", bool_type);
-
-  // Inner IN subquery references `cola` in `in_expr` (outer scope) and `cold`
-  // in `subquery` (inner scope), while listing `[cola, cold]` in its own
-  // `parameter_list`. `cola` should be pruned from the inner subquery, but
-  // kept in the outer subquery because `in_expr` is in the outer scope.
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedSubqueryExpr> inner_subquery,
-      ResolvedSubqueryExprBuilder()
-          .set_type(bool_type)
-          .set_subquery_type(ResolvedSubqueryExpr::IN)
-          .set_in_expr(
-              MakeResolvedColumnRef(bool_type, cola, /*is_correlated=*/true))
-          .add_parameter_list(
-              MakeResolvedColumnRef(bool_type, cola, /*is_correlated=*/true))
-          .add_parameter_list(
-              MakeResolvedColumnRef(bool_type, cold, /*is_correlated=*/true))
-          .set_subquery(MakeResolvedFilterScan(
-              /*column_list=*/{},
-              /*input_scan=*/MakeResolvedSingleRowScan(/*column_list=*/{}),
-              /*filter_expr=*/
-              MakeResolvedColumnRef(bool_type, cold, /*is_correlated=*/true)))
-          .Build());
-
-  // Nested lateral join references `colb` in `join_expr` (outer scope) while
-  // listing `[colb]` in `parameter_list` and using an empty `right_scan`.
-  // `colb` should be pruned from the lateral join, but kept in the outer
-  // subquery because `join_expr` is in the outer scope.
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedJoinScan> inner_join,
-      ResolvedJoinScanBuilder()
-          .set_join_type(ResolvedJoinScan::INNER)
-          .set_left_scan(MakeResolvedSingleRowScan(/*column_list=*/{}))
-          .set_right_scan(MakeResolvedSingleRowScan(/*column_list=*/{}))
-          .set_join_expr(
-              MakeResolvedColumnRef(bool_type, colb, /*is_correlated=*/true))
-          .set_is_lateral(true)
-          .add_parameter_list(
-              MakeResolvedColumnRef(bool_type, colb, /*is_correlated=*/true))
-          .Build());
-
-  std::vector<std::unique_ptr<const ResolvedComputedColumn>> expr_list;
-  expr_list.push_back(
-      MakeResolvedComputedColumn(inner_out, std::move(inner_subquery)));
-  auto outer_scan = MakeResolvedProjectScan({inner_out}, std::move(expr_list),
-                                            std::move(inner_join));
-
-  // Outer subquery lists `[cola, colb, colc, cold]`. `colc` is unused in both
-  // scopes and should be pruned; `cola`, `colb`, and `cold` should be kept.
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedSubqueryExpr> outer_subquery,
-      ResolvedSubqueryExprBuilder()
-          .set_type(bool_type)
-          .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
-          .add_parameter_list(
-              MakeResolvedColumnRef(bool_type, cola, /*is_correlated=*/false))
-          .add_parameter_list(
-              MakeResolvedColumnRef(bool_type, colb, /*is_correlated=*/false))
-          .add_parameter_list(
-              MakeResolvedColumnRef(bool_type, colc, /*is_correlated=*/false))
-          .add_parameter_list(
-              MakeResolvedColumnRef(bool_type, cold, /*is_correlated=*/false))
-          .set_subquery(std::move(outer_scan))
-          .Build());
-
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedNode> pruned_node,
-      PruneUnusedCorrelatedParameters(std::move(outer_subquery)));
-  const auto* pruned_outer = pruned_node->GetAs<ResolvedSubqueryExpr>();
-  ASSERT_THAT(pruned_outer->parameter_list(), SizeIs(3));
-  EXPECT_EQ(pruned_outer->parameter_list(0)->column(), cola);
-  EXPECT_EQ(pruned_outer->parameter_list(1)->column(), colb);
-  EXPECT_EQ(pruned_outer->parameter_list(2)->column(), cold);
-
-  const auto* pruned_project =
-      pruned_outer->subquery()->GetAs<ResolvedProjectScan>();
-  const auto* pruned_inner_subquery =
-      pruned_project->expr_list(0)->expr()->GetAs<ResolvedSubqueryExpr>();
-  ASSERT_THAT(pruned_inner_subquery->parameter_list(), SizeIs(1));
-  EXPECT_EQ(pruned_inner_subquery->parameter_list(0)->column(), cold);
-
-  const auto* pruned_inner_join =
-      pruned_project->input_scan()->GetAs<ResolvedJoinScan>();
-  EXPECT_THAT(pruned_inner_join->parameter_list(), IsEmpty());
-}
-
-TEST(RewriteUtilsTest,
-     PruneUnusedCorrelatedParameters_EmptyParametersAndNullBodies) {
-  const Type* type = types::BoolType();
-
-  // Boundary with non-null subquery and empty parameter_list.
-  auto empty_params_subquery = MakeResolvedSubqueryExpr(
-      type, ResolvedSubqueryExpr::SCALAR, /*parameter_list=*/{},
-      /*in_expr=*/nullptr, MakeResolvedSingleRowScan(/*column_list=*/{}));
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedNode> pruned_empty_params,
-      PruneUnusedCorrelatedParameters(std::move(empty_params_subquery)));
-  EXPECT_THAT(
-      pruned_empty_params->GetAs<ResolvedSubqueryExpr>()->parameter_list(),
-      IsEmpty());
-
-  // SubqueryExpr with null subquery.
-  auto null_subquery = MakeResolvedSubqueryExpr(
-      type, ResolvedSubqueryExpr::SCALAR, /*parameter_list=*/{},
-      /*in_expr=*/nullptr, /*subquery=*/nullptr);
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedNode> pruned_null_subquery,
-      PruneUnusedCorrelatedParameters(std::move(null_subquery)));
-  EXPECT_EQ(pruned_null_subquery->GetAs<ResolvedSubqueryExpr>()->subquery(),
-            nullptr);
-
-  // InlineLambda with null body.
-  auto null_lambda = MakeResolvedInlineLambda(
-      /*argument_list=*/{}, /*parameter_list=*/{}, /*body=*/nullptr);
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedNode> pruned_null_lambda,
-                       PruneUnusedCorrelatedParameters(std::move(null_lambda)));
-  EXPECT_EQ(pruned_null_lambda->GetAs<ResolvedInlineLambda>()->body(), nullptr);
-
-  // Lateral JoinScan with null right_scan.
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedJoinScan> null_right_scan_join,
-      ResolvedJoinScanBuilder()
-          .set_join_type(ResolvedJoinScan::INNER)
-          .set_left_scan(MakeResolvedSingleRowScan(/*column_list=*/{}))
-          .set_right_scan(nullptr)
-          .set_is_lateral(true)
-          .Build());
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<const ResolvedNode> pruned_null_right_scan_join,
-      PruneUnusedCorrelatedParameters(std::move(null_right_scan_join)));
-  EXPECT_EQ(
-      pruned_null_right_scan_join->GetAs<ResolvedJoinScan>()->right_scan(),
-      nullptr);
 }
 
 TEST(RewriteUtilsTest, SortUniqueColumnRefs) {
@@ -1316,6 +943,38 @@ FunctionCall(GoogleSQL:$make_array(repeated(2) STRING) -> ARRAY<STRING>)
 +-Literal(type=STRING, value="foo", has_explicit_type=TRUE)
 +-Literal(type=STRING, value="bar", has_explicit_type=TRUE)
 )"));
+}
+
+TEST_F(FunctionCallBuilderTest, ToJson) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedFunctionCall> to_json_fn,
+                       fn_builder_.ToJson(MakeResolvedLiteral(
+                           types::Int64Type(), Value::Int64(42),
+                           /*has_explicit_type=*/true)));
+  EXPECT_EQ(to_json_fn->DebugString(), absl::StripLeadingAsciiWhitespace(R"(
+FunctionCall(GoogleSQL:to_json(INT64, optional(1) BOOL stringify_wide_numbers) -> JSON)
++-Literal(type=INT64, value=42, has_explicit_type=TRUE)
++-Literal(type=BOOL, value=false)
+)"));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedFunctionCall> to_json_stringify_fn,
+      fn_builder_.ToJson(
+          MakeResolvedLiteral(types::Int64Type(), Value::Int64(42),
+                              /*has_explicit_type=*/true),
+          /*stringify_wide_numbers=*/true));
+  EXPECT_EQ(to_json_stringify_fn->DebugString(),
+            absl::StripLeadingAsciiWhitespace(R"(
+FunctionCall(GoogleSQL:to_json(INT64, optional(1) BOOL stringify_wide_numbers) -> JSON)
++-Literal(type=INT64, value=42, has_explicit_type=TRUE)
++-Literal(type=BOOL, value=true)
+)"));
+
+  EXPECT_THAT(fn_builder_.ToJson(nullptr),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(fn_builder_.ToJson(MakeResolvedLiteral(
+                  types::TokenListType(), Value::NullTokenList(),
+                  /*has_explicit_type=*/true)),
+              StatusIs(absl::StatusCode::kInternal));
 }
 
 TEST_F(FunctionCallBuilderTest, JsonObject) {
@@ -2949,6 +2608,271 @@ AggregateFunctionCall(GoogleSQL:array_agg(STRING) -> ARRAY<STRING>)
 )"));
 }
 
+// Matches a non-null Type* equal to `expected_type`.
+MATCHER_P(EqualsType, expected_type, "") {
+  if (arg == nullptr) {
+    *result_listener << "which is null";
+    return false;
+  }
+  if (!arg->Equals(expected_type)) {
+    *result_listener << "whose type is " << arg->DebugString();
+    return false;
+  }
+  return true;
+}
+
+// Matches a ResolvedExpr whose concrete node is a ResolvedColumnRef with the
+// expected type, column, and correlation flag. Uses node_kind()/GetAs() rather
+// than dynamic_cast to remain compatible with -fno-rtti builds.
+MATCHER_P3(IsColumnRef, expected_type, expected_column, expected_correlated,
+           "") {
+  if (arg.node_kind() != RESOLVED_COLUMN_REF) {
+    *result_listener << "whose node kind is " << arg.node_kind_string();
+    return false;
+  }
+  const auto* col_ref = arg.template GetAs<ResolvedColumnRef>();
+  return ExplainMatchResult(
+      AllOf(
+          Property("type", &ResolvedColumnRef::type, EqualsType(expected_type)),
+          Property("column", &ResolvedColumnRef::column, Eq(expected_column)),
+          Property("is_correlated", &ResolvedColumnRef::is_correlated,
+                   Eq(expected_correlated))),
+      *col_ref, result_listener);
+}
+
+struct AvgSignatureTestCase {
+  absl::string_view name;
+  const Type* input_type;
+  const Type* expected_result_type;
+  FunctionSignatureId expected_signature_id;
+  std::optional<LanguageFeature> required_feature = std::nullopt;
+};
+
+class FunctionCallBuilderAvgTest
+    : public FunctionCallBuilderTest,
+      public ::testing::WithParamInterface<AvgSignatureTestCase> {};
+
+TEST_P(FunctionCallBuilderAvgTest, BuildsExpectedCall) {
+  const AvgSignatureTestCase& param = GetParam();
+  AnalyzerOptions analyzer_options = MakeAnalyzerOptions();
+  if (param.required_feature.has_value()) {
+    analyzer_options.mutable_language()->EnableLanguageFeature(
+        *param.required_feature);
+  }
+  SimpleCatalog catalog("avg_builder_catalog");
+  catalog.AddBuiltinFunctions(
+      BuiltinFunctionOptions(analyzer_options.language()));
+  FunctionCallBuilder fn_builder(analyzer_options, catalog, type_factory_);
+
+  ResolvedColumn col(1, IdString::MakeGlobal("t"), IdString::MakeGlobal("c"),
+                     param.input_type);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedAggregateFunctionCall> function,
+      fn_builder.Avg(MakeResolvedColumnRef(param.input_type, col,
+                                           /*is_correlated=*/false)));
+  EXPECT_THAT(
+      function,
+      Pointee(AllOf(
+          Property("type", &ResolvedAggregateFunctionCall::type,
+                   EqualsType(param.expected_result_type)),
+          Property(
+              "function", &ResolvedAggregateFunctionCall::function,
+              Pointee(AllOf(Property("Name", &Function::Name, Eq("avg")),
+                            Property("IsGoogleSQLBuiltin",
+                                     static_cast<bool (Function::*)() const>(
+                                         &Function::IsGoogleSQLBuiltin),
+                                     Eq(true))))),
+          Property(
+              "signature", &ResolvedAggregateFunctionCall::signature,
+              AllOf(Property("context_id", &FunctionSignature::context_id,
+                             Eq(param.expected_signature_id)),
+                    Property("result_type", &FunctionSignature::result_type,
+                             Property("type", &FunctionArgumentType::type,
+                                      EqualsType(param.expected_result_type))),
+                    Property("arguments", &FunctionSignature::arguments,
+                             ElementsAre(
+                                 Property("type", &FunctionArgumentType::type,
+                                          EqualsType(param.input_type)))))),
+          Property(
+              "argument_list",
+              static_cast<
+                  const std::vector<std::unique_ptr<const ResolvedExpr>>& (
+                      ResolvedFunctionCallBase::*)() const>(
+                  &ResolvedFunctionCallBase::argument_list),
+              ElementsAre(Pointee(IsColumnRef(param.input_type, col, false)))),
+          Property("error_mode", &ResolvedAggregateFunctionCall::error_mode,
+                   Eq(ResolvedFunctionCall::DEFAULT_ERROR_MODE)),
+          Property("distinct", &ResolvedAggregateFunctionCall::distinct,
+                   Eq(false)),
+          Property("having_modifier",
+                   &ResolvedAggregateFunctionCall::having_modifier, IsNull()),
+          Property("type_annotation_map",
+                   &ResolvedAggregateFunctionCall::type_annotation_map,
+                   IsNull()))));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    AvgSignatures, FunctionCallBuilderAvgTest,
+    Values(AvgSignatureTestCase{.name = "Int64",
+                                .input_type = types::Int64Type(),
+                                .expected_result_type = types::DoubleType(),
+                                .expected_signature_id = FN_AVG_INT64},
+           AvgSignatureTestCase{.name = "Uint64",
+                                .input_type = types::Uint64Type(),
+                                .expected_result_type = types::DoubleType(),
+                                .expected_signature_id = FN_AVG_UINT64},
+           AvgSignatureTestCase{.name = "Double",
+                                .input_type = types::DoubleType(),
+                                .expected_result_type = types::DoubleType(),
+                                .expected_signature_id = FN_AVG_DOUBLE},
+           AvgSignatureTestCase{.name = "Interval",
+                                .input_type = types::IntervalType(),
+                                .expected_result_type = types::IntervalType(),
+                                .expected_signature_id = FN_AVG_INTERVAL},
+           AvgSignatureTestCase{.name = "Numeric",
+                                .input_type = types::NumericType(),
+                                .expected_result_type = types::NumericType(),
+                                .expected_signature_id = FN_AVG_NUMERIC,
+                                .required_feature = FEATURE_NUMERIC_TYPE},
+           AvgSignatureTestCase{.name = "BigNumeric",
+                                .input_type = types::BigNumericType(),
+                                .expected_result_type = types::BigNumericType(),
+                                .expected_signature_id = FN_AVG_BIGNUMERIC,
+                                .required_feature = FEATURE_BIGNUMERIC_TYPE}),
+    [](const ::testing::TestParamInfo<AvgSignatureTestCase>& info) {
+      return std::string(info.param.name);
+    });
+
+class FunctionCallBuilderAvgHavingTest
+    : public FunctionCallBuilderTest,
+      public ::testing::WithParamInterface<
+          ResolvedAggregateHavingModifier::HavingModifierKind> {};
+
+TEST_P(FunctionCallBuilderAvgHavingTest, SetsHavingModifier) {
+  const ResolvedAggregateHavingModifier::HavingModifierKind having_kind =
+      GetParam();
+  ResolvedColumn input_col(1, IdString::MakeGlobal("t"),
+                           IdString::MakeGlobal("x"), types::Int64Type());
+  ResolvedColumn having_col(2, IdString::MakeGlobal("t"),
+                            IdString::MakeGlobal("y"), types::StringType());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedAggregateFunctionCall> function,
+      fn_builder_.Avg(MakeResolvedColumnRef(types::Int64Type(), input_col,
+                                            /*is_correlated=*/false),
+                      MakeResolvedColumnRef(types::StringType(), having_col,
+                                            /*is_correlated=*/false),
+                      having_kind));
+  EXPECT_THAT(
+      function,
+      Pointee(AllOf(
+          Property("type", &ResolvedAggregateFunctionCall::type,
+                   EqualsType(types::DoubleType())),
+          Property("function", &ResolvedAggregateFunctionCall::function,
+                   Pointee(Property("Name", &Function::Name, Eq("avg")))),
+          Property("signature", &ResolvedAggregateFunctionCall::signature,
+                   Property("context_id", &FunctionSignature::context_id,
+                            Eq(FN_AVG_INT64))),
+          Property("argument_list",
+                   static_cast<
+                       const std::vector<std::unique_ptr<const ResolvedExpr>>& (
+                           ResolvedFunctionCallBase::*)() const>(
+                       &ResolvedFunctionCallBase::argument_list),
+                   ElementsAre(Pointee(
+                       IsColumnRef(types::Int64Type(), input_col, false)))),
+          Property("having_modifier",
+                   &ResolvedAggregateFunctionCall::having_modifier,
+                   Pointee(AllOf(
+                       Property("kind", &ResolvedAggregateHavingModifier::kind,
+                                Eq(having_kind)),
+                       Property("having_expr",
+                                &ResolvedAggregateHavingModifier::having_expr,
+                                Pointee(IsColumnRef(types::StringType(),
+                                                    having_col, false)))))))));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    AvgHavingKinds, FunctionCallBuilderAvgHavingTest,
+    Values(ResolvedAggregateHavingModifier::MIN,
+           ResolvedAggregateHavingModifier::MAX),
+    [](const ::testing::TestParamInfo<
+        ResolvedAggregateHavingModifier::HavingModifierKind>& info) {
+      return ResolvedAggregateHavingModifierEnums::HavingModifierKind_Name(
+          info.param);
+    });
+
+TEST_F(FunctionCallBuilderTest, AvgMissingFromCatalog) {
+  SimpleCatalog empty_catalog("empty_catalog");
+  FunctionCallBuilder fn_builder(analyzer_options_, empty_catalog,
+                                 type_factory_);
+  EXPECT_THAT(fn_builder.Avg(MakeResolvedLiteral(Value::Int64(1))),
+              StatusIs(absl::StatusCode::kNotFound));
+}
+
+TEST_F(FunctionCallBuilderTest, AvgPropagatesAnnotation) {
+  // Built-in CollationAnnotation only propagates on STRING-bearing types, so
+  // use a minimal DefaultAnnotationSpec subclass to verify that
+  // FunctionCallBuilder::Avg invokes annotation propagation.
+  constexpr int kSampleAnnotationId =
+      static_cast<int>(AnnotationKind::kSampleAnnotation);
+  class TestAnnotationSpec : public DefaultAnnotationSpec {
+   public:
+    int Id() const override { return kSampleAnnotationId; }
+    absl::Status CheckAndPropagateForFunctionCallBase(
+        const ResolvedFunctionCallBase& function_call,
+        AnnotationMap* result_annotation_map) override {
+      return MergeAnnotations(
+          function_call.argument_list(0)->type_annotation_map(),
+          *result_annotation_map);
+    }
+  };
+
+  TestAnnotationSpec annotation_spec;
+  AnalyzerOptions analyzer_options = MakeAnalyzerOptions();
+  analyzer_options.set_annotation_specs({&annotation_spec});
+  SimpleCatalog catalog("avg_annotation_catalog");
+  catalog.AddBuiltinFunctions(
+      BuiltinFunctionOptions(analyzer_options.language()));
+  FunctionCallBuilder fn_builder(analyzer_options, catalog, type_factory_);
+
+  std::unique_ptr<AnnotationMap> annotation =
+      AnnotationMap::Create(types::Int64Type());
+  annotation->SetAnnotation(kSampleAnnotationId,
+                            SimpleValue::String("unit_ms"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const AnnotationMap* owned_annotation,
+                       type_factory_.TakeOwnership(std::move(annotation)));
+  ResolvedColumn col(1, IdString::MakeGlobal("t"), IdString::MakeGlobal("c"),
+                     AnnotatedType(types::Int64Type(), owned_annotation));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedAggregateFunctionCall> function,
+      fn_builder.Avg(MakeResolvedColumnRef(col, /*is_correlated=*/false)));
+  auto has_unit_ms_annotation = Pointee(ResultOf(
+      "sample annotation",
+      [](const AnnotationMap& map) {
+        return map.GetAnnotation(kSampleAnnotationId);
+      },
+      Pointee(Eq(SimpleValue::String("unit_ms")))));
+  EXPECT_THAT(
+      function,
+      Pointee(AllOf(
+          Property("type", &ResolvedAggregateFunctionCall::type,
+                   EqualsType(types::DoubleType())),
+          Property("type_annotation_map",
+                   &ResolvedAggregateFunctionCall::type_annotation_map,
+                   has_unit_ms_annotation),
+          Property("argument_list",
+                   static_cast<
+                       const std::vector<std::unique_ptr<const ResolvedExpr>>& (
+                           ResolvedFunctionCallBase::*)() const>(
+                       &ResolvedFunctionCallBase::argument_list),
+                   ElementsAre(Pointee(
+                       AllOf(IsColumnRef(types::Int64Type(), col, false),
+                             Property("type_annotation_map",
+                                      &ResolvedExpr::type_annotation_map,
+                                      has_unit_ms_annotation))))))));
+}
+
 // FEATURE_ANALYTIC_FUNCTIONS is required to load the IS_FIRST function in the
 // catalog.
 TEST_F(FunctionCallBuilderTest, IsFirstKCatalogMissingFn) {
@@ -3186,6 +3110,135 @@ FunctionCall(GoogleSQL:array_distinct(ARRAY<STRING> input_array) -> ARRAY<STRING
   EXPECT_THAT(fn_builder_.ArrayDistinct(MakeResolvedLiteral(
                   json_array_type, Value::EmptyArray(json_array_type),
                   /*has_explicit_type=*/true)),
+              StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST_F(FunctionCallBuilderTest, ArrayFilter) {
+  auto make_string_array = []() {
+    return MakeResolvedLiteral(types::StringArrayType(),
+                               values::StringArray({"Vip", "Admin"}),
+                               /*has_explicit_type=*/true);
+  };
+  ResolvedColumn elem_col(1, IdString::MakeGlobal("$lambda_arg"),
+                          IdString::MakeGlobal("e"), types::StringType());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedExpr> is_null,
+                       fn_builder_.IsNull(MakeResolvedColumnRef(
+                           elem_col, /*is_correlated=*/false)));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedFunctionCall> array_filter_fn,
+      fn_builder_.ArrayFilter(
+          make_string_array(),
+          MakeResolvedInlineLambda({elem_col}, /*parameter_list=*/{},
+                                   std::move(is_null))));
+  EXPECT_EQ(array_filter_fn->DebugString(),
+            absl::StripLeadingAsciiWhitespace(R"(
+FunctionCall(GoogleSQL:array_filter(ARRAY<STRING> array_to_filter, FUNCTION<STRING->BOOL> condition) -> ARRAY<STRING>)
++-FunctionArgument
+| +-expr=
+|   +-Literal(type=ARRAY<STRING>, value=["Vip", "Admin"], has_explicit_type=TRUE)
++-FunctionArgument
+  +-inline_lambda=
+    +-InlineLambda
+      +-argument_list=[$lambda_arg.e#1]
+      +-body=
+        +-FunctionCall(GoogleSQL:$is_null(STRING) -> BOOL)
+          +-ColumnRef(type=STRING, column=$lambda_arg.e#1)
+)"));
+  EXPECT_EQ(array_filter_fn->signature().context_id(), FN_ARRAY_FILTER);
+  EXPECT_EQ(array_filter_fn->signature().argument(1).original_kind(),
+            array_filter_fn->signature().argument(1).kind());
+  ASSERT_TRUE(
+      array_filter_fn->signature().options().rewrite_options().has_value());
+  EXPECT_TRUE(
+      array_filter_fn->signature().options().rewrite_options()->enabled());
+  EXPECT_EQ(
+      array_filter_fn->signature().options().rewrite_options()->rewriter(),
+      REWRITE_BUILTIN_FUNCTION_INLINER);
+
+  ResolvedColumn int_col(2, IdString::MakeGlobal("$lambda_arg"),
+                         IdString::MakeGlobal("i"), types::Int64Type());
+  ResolvedColumn str_col(3, IdString::MakeGlobal("$lambda_arg"),
+                         IdString::MakeGlobal("s"), types::StringType());
+  auto make_const_true_lambda = [](const ResolvedColumn& arg_col) {
+    return MakeResolvedInlineLambda(
+        {arg_col}, /*parameter_list=*/{},
+        MakeResolvedLiteral(types::BoolType(), Value::Bool(true)));
+  };
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::vector<std::unique_ptr<const ResolvedExpr>> collated_elems,
+      testing::BuildResolvedLiteralsWithCollationForTest(
+          {{"Vip", "und:ci"}, {"Admin", "und:ci"}}, analyzer_options_, catalog_,
+          type_factory_));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedExpr> collated_arr,
+      fn_builder_.MakeArray(types::StringType(), std::move(collated_elems)));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedFunctionCall> collated_filter_fn,
+      fn_builder_.ArrayFilter(std::move(collated_arr),
+                              make_const_true_lambda(str_col)));
+  ASSERT_NE(collated_filter_fn->type_annotation_map(), nullptr);
+  EXPECT_EQ(collated_filter_fn->type_annotation_map()->DebugString(),
+            "<{Collation:\"und:ci\"}>");
+  EXPECT_THAT(collated_filter_fn->collation_list(), IsEmpty());
+
+  EXPECT_THAT(fn_builder_.ArrayFilter(nullptr, make_const_true_lambda(str_col)),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(fn_builder_.ArrayFilter(make_string_array(), nullptr),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(fn_builder_.ArrayFilter(
+                  MakeResolvedLiteral(types::Int64Type(), Value::Int64(1),
+                                      /*has_explicit_type=*/true),
+                  make_const_true_lambda(str_col)),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(
+      fn_builder_.ArrayFilter(
+          make_string_array(),
+          MakeResolvedInlineLambda(
+              /*argument_list=*/{}, /*parameter_list=*/{},
+              MakeResolvedLiteral(types::BoolType(), Value::Bool(true)))),
+      StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(
+      fn_builder_.ArrayFilter(
+          make_string_array(),
+          MakeResolvedInlineLambda(
+              {str_col, int_col}, /*parameter_list=*/{},
+              MakeResolvedLiteral(types::BoolType(), Value::Bool(true)))),
+      StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(fn_builder_.ArrayFilter(make_string_array(),
+                                      make_const_true_lambda(ResolvedColumn())),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(fn_builder_.ArrayFilter(make_string_array(),
+                                      make_const_true_lambda(int_col)),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(fn_builder_.ArrayFilter(
+                  make_string_array(),
+                  MakeResolvedInlineLambda({str_col}, /*parameter_list=*/{},
+                                           /*body=*/nullptr)),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(
+      fn_builder_.ArrayFilter(
+          make_string_array(),
+          MakeResolvedInlineLambda(
+              {str_col}, /*parameter_list=*/{},
+              MakeResolvedLiteral(types::StringType(), Value::String("x")))),
+      StatusIs(absl::StatusCode::kInternal));
+
+  SimpleCatalog empty_catalog("empty");
+  FunctionCallBuilder empty_builder(analyzer_options_, empty_catalog,
+                                    type_factory_);
+  EXPECT_THAT(empty_builder.ArrayFilter(make_string_array(),
+                                        make_const_true_lambda(str_col)),
+              StatusIs(absl::StatusCode::kNotFound));
+
+  SimpleCatalog missing_sig_catalog("missing_sig");
+  GoogleSQLBuiltinFunctionOptions builtin_options(analyzer_options_.language());
+  builtin_options.exclude_function_ids.insert(FN_ARRAY_FILTER);
+  missing_sig_catalog.AddBuiltinFunctions(builtin_options);
+  FunctionCallBuilder missing_sig_builder(analyzer_options_,
+                                          missing_sig_catalog, type_factory_);
+  EXPECT_THAT(missing_sig_builder.ArrayFilter(make_string_array(),
+                                              make_const_true_lambda(str_col)),
               StatusIs(absl::StatusCode::kInternal));
 }
 

@@ -18,6 +18,7 @@
 
 #include "googlesql/common/internal_value.h"
 #include "googlesql/base/testing/status_matchers.h"
+#include "googlesql/public/json_value.h"
 #include "googlesql/public/types/array_type.h"
 #include "googlesql/public/types/struct_type.h"
 #include "googlesql/public/types/type.h"
@@ -74,6 +75,129 @@ TEST(DeterminismTest, HasFloatingPointProtoTypes) {
       MakeProtoType(googlesql_test::KitchenSinkPB::descriptor())));
   EXPECT_FALSE(HasFloatingPoint(
       MakeProtoType(googlesql_test::EmptyMessage::descriptor())));
+}
+
+TEST(DeterminismTest, HasFloatingPointValueStaticTypes) {
+  EXPECT_FALSE(HasFloatingPoint(Value()));
+  EXPECT_TRUE(HasFloatingPoint(Value::Float(1.5f)));
+  EXPECT_TRUE(HasFloatingPoint(Value::Double(1.5)));
+  EXPECT_TRUE(HasFloatingPoint(Value::NullDouble()));
+  EXPECT_TRUE(HasFloatingPoint(Value::NullGeography()));
+  EXPECT_FALSE(HasFloatingPoint(Value::Int64(42)));
+}
+
+TEST(DeterminismTest, HasFloatingPointValueVariantPayloads) {
+  EXPECT_TRUE(HasFloatingPoint(test_values::Variant(Value::Double(1.5))));
+  EXPECT_FALSE(HasFloatingPoint(test_values::Variant(Value::Int64(42))));
+  EXPECT_FALSE(
+      HasFloatingPoint(test_values::Variant(Value::Json(JSONValue(1.5)))));
+  EXPECT_FALSE(HasFloatingPoint(Value::NullVariant()));
+  EXPECT_FALSE(HasFloatingPoint(Value::VariantNull()));
+}
+
+TEST(DeterminismTest, HasFloatingPointValueVariantInContainers) {
+  EXPECT_TRUE(HasFloatingPoint(
+      test_values::Struct({{"v", test_values::Variant(Value::Double(1.25))}})));
+  EXPECT_FALSE(HasFloatingPoint(
+      test_values::Struct({{"v", test_values::Variant(Value::Int64(1))}})));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value array_with_variant_double,
+      Value::MakeArray(types::VariantArrayType(),
+                       {test_values::Variant(Value::Double(1.25))}));
+  EXPECT_TRUE(HasFloatingPoint(array_with_variant_double));
+  EXPECT_TRUE(
+      HasFloatingPoint(test_values::Variant(array_with_variant_double)));
+
+  Value map_with_variant_double = test_values::Map(
+      {{Value::String("k"), test_values::Variant(Value::Double(1.25))}});
+  EXPECT_TRUE(HasFloatingPoint(map_with_variant_double));
+  EXPECT_TRUE(HasFloatingPoint(test_values::Variant(
+      test_values::Map({{Value::String("k"), Value::Double(1.25)}}))));
+}
+
+TEST(DeterminismTest, HasFloatingPointValueVariantProtoAndUnvalidatedJson) {
+  const ProtoType* float_proto_type =
+      MakeProtoType(googlesql_test::KitchenSinkPB::descriptor());
+  const ProtoType* empty_proto_type =
+      MakeProtoType(googlesql_test::EmptyMessage::descriptor());
+  EXPECT_TRUE(HasFloatingPoint(
+      test_values::Variant(Value::Proto(float_proto_type, {}))));
+  EXPECT_FALSE(HasFloatingPoint(
+      test_values::Variant(Value::Proto(empty_proto_type, {}))));
+  EXPECT_FALSE(HasFloatingPoint(
+      test_values::Variant(Value::UnvalidatedJsonString("{invalid"))));
+}
+
+TEST(DeterminismTest, HasFloatingPointValueNestedVariantArrayNegative) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value array_with_variant_int,
+      Value::MakeArray(types::VariantArrayType(),
+                       {test_values::Variant(Value::Int64(1))}));
+  EXPECT_FALSE(HasFloatingPoint(array_with_variant_int));
+  EXPECT_FALSE(HasFloatingPoint(test_values::Variant(array_with_variant_int)));
+}
+
+TEST(DeterminismTest, HasFloatingPointValueGraphElementWithVariant) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value node_with_double,
+      test_values::GraphNode({"g"}, "n1",
+                             {{"v", test_values::Variant(Value::Double(1.25))}},
+                             {"Person"}, "Person"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value node_with_int,
+      test_values::GraphNode({"g"}, "n2",
+                             {{"v", test_values::Variant(Value::Int64(1))}},
+                             {"Person"}, "Person"));
+  EXPECT_TRUE(HasFloatingPoint(node_with_double));
+  EXPECT_FALSE(HasFloatingPoint(node_with_int));
+}
+
+TEST(DeterminismTest, HasFloatingPointValueMapWithGraphElementKeyVariant) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value node_with_double,
+      test_values::GraphNode({"g"}, "n1",
+                             {{"v", test_values::Variant(Value::Double(1.25))}},
+                             {"Person"}, "Person"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value node_with_int,
+      test_values::GraphNode({"g"}, "n2",
+                             {{"v", test_values::Variant(Value::Int64(1))}},
+                             {"Person"}, "Person"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      const Type* map_type,
+      MakeMapType(node_with_double.type(), types::Int64Type()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value map_with_double,
+      Value::MakeMap(map_type, {{node_with_double, Int64(1)}}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value map_with_int,
+                       Value::MakeMap(map_type, {{node_with_int, Int64(1)}}));
+  EXPECT_TRUE(HasFloatingPoint(map_with_double));
+  EXPECT_FALSE(HasFloatingPoint(map_with_int));
+}
+
+TEST(DeterminismTest, HasFloatingPointValueGraphPathWithVariant) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value node_with_double,
+      test_values::GraphNode({"g"}, "n1",
+                             {{"v", test_values::Variant(Value::Double(1.25))}},
+                             {"Person"}, "Person"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value node_with_int,
+      test_values::GraphNode({"g"}, "n2",
+                             {{"v", test_values::Variant(Value::Int64(1))}},
+                             {"Person"}, "Person"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Value edge,
+      test_values::GraphEdge({"g"}, "e1", {}, {"Knows"}, "Knows", "n1", "n2"));
+  const GraphPathType* path_type = test_values::MakeGraphPathType(
+      node_with_double.type()->AsGraphElement(), edge.type()->AsGraphElement());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value path_with_double,
+                       Value::MakeGraphPath(path_type, {node_with_double}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Value path_with_int,
+                       Value::MakeGraphPath(path_type, {node_with_int}));
+  EXPECT_TRUE(HasFloatingPoint(path_with_double));
+  EXPECT_FALSE(HasFloatingPoint(path_with_int));
 }
 
 TEST(DeterminismTest, CastHasPotentialNondeterminismScalars) {
@@ -197,6 +321,16 @@ TEST(DeterminismTest, HasNonDeterministicArrayCastToJsonHandlesVariant) {
       HasNonDeterministicArrayCastToJson(ordered_map, map_int_json_type));
   EXPECT_TRUE(
       HasNonDeterministicArrayCastToJson(unordered_map, map_int_json_type));
+}
+
+TEST(DeterminismTest, HasFloatingPointValueDeeplyNestedVariant) {
+  Value current = test_values::Variant(Value::Double(1.5));
+  for (int i = 0; i < 5000; ++i) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        Value arr, Value::MakeArray(types::VariantArrayType(), {current}));
+    current = test_values::Variant(arr);
+  }
+  EXPECT_TRUE(HasFloatingPoint(current));
 }
 
 }  // namespace

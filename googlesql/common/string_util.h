@@ -18,6 +18,7 @@
 #define GOOGLESQL_COMMON_STRING_UTIL_H_
 
 #include <cmath>
+#include <limits>
 #include <string>
 
 #include "googlesql/common/canonicalize_signed_zero_to_string.h"
@@ -25,6 +26,23 @@
 #include "googlesql/base/string_numbers.h"
 
 namespace googlesql {
+
+// Converts a double into a string which, if passed to `strtod()`, will produce
+// the original double to the same precision.
+//
+// Exception: for NaN values, `strtod(RoundTripDoubleToString(NaN))`
+// may produce any NaN value, not necessarily the original NaN value.
+//
+// No guarantees are made about 'compactness' of the returned string.
+// `1.0` may print as `1.0000000000000` or as `1.0`
+//
+// If this round-trip property is not required, consider simply absl::StrCat(v).
+inline std::string RoundTripDoubleToString(double d) {
+  if (!std::isnan(d)) {
+    return googlesql_base::RoundTripDoubleToString(d);
+  }
+  return "nan";
+}
 
 // Converts a float into a string which, if passed to `strtof()`, will produce
 // the original float to the same precision.
@@ -43,21 +61,15 @@ inline std::string RoundTripFloatToString(float f) {
   return "nan";
 }
 
-// Converts a double into a string which, if passed to `strtod()`, will produce
-// the original float to the same precision.
-//
-// Exception: for NaN values, `strtod(RoundTripDoubleToString(NaN))`
-// may produce any NaN value, not necessarily the original NaN value.
-//
-// No guarantees are made about 'compactness' of the returned string.
-// `1.0` may print as `1.0000000000000` or as `1.0`
-//
-// If this round-trip property is not required, consider simply absl::StrCat(v).
-inline std::string RoundTripDoubleToString(double d) {
-  if (!std::isnan(d)) {
-    return googlesql_base::RoundTripDoubleToString(d);
-  }
-  return "nan";
+// Formats a finite float for use in an unquoted SQL DOUBLE literal that will be
+// cast or coerced to FLOAT (e.g. `CAST(... AS FLOAT)` or
+// `ENCODE_VECTOR([...])`). Same as RoundTripFloatToString, except ±FLT_MAX is
+// formatted with double round-trip precision so the parsed DOUBLE literal stays
+// within FLOAT range.
+inline std::string RoundTripFloatToSQLString(float f) {
+  return std::abs(f) == std::numeric_limits<float>::max()
+             ? RoundTripDoubleToString(static_cast<double>(f))
+             : RoundTripFloatToString(f);
 }
 
 }  // namespace googlesql

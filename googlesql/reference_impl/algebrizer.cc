@@ -3844,6 +3844,15 @@ absl::StatusOr<std::unique_ptr<RelationalOp>> Algebrizer::AlgebrizeTableScan(
       measure_column_to_expr_->TrackMeasureColumnsEmittedByTableScan(
           *table_scan));
 
+  GOOGLESQL_RET_CHECK(!table_scan->read_as_row_type())
+      << "Reading table as ROW type not supported";
+
+  std::vector<const Column*> table_column_list =
+      table_scan->table_column_list();
+  std::vector<int> column_idx_list = table_scan->column_index_list();
+  GOOGLESQL_RET_CHECK(column_idx_list.empty() || table_column_list.empty())
+      << "ResolvedTableScan has both column_index_list and table_column_list";
+
   if (algebrizer_options_.use_arrays_for_tables) {
     // Construct the list of fields of the SELECT and place a scan operator
     // over the table.  The scan is required because a table has array type.
@@ -3853,21 +3862,45 @@ absl::StatusOr<std::unique_ptr<RelationalOp>> Algebrizer::AlgebrizeTableScan(
                      CreateTableArrayType(table_scan->column_list(),
                                           table_scan->table()->IsValueTable(),
                                           type_factory_));
+    if (!table_column_list.empty()) {
+      // Tables which don't support ListLazyColumns() can't be used with
+      // `use_arrays_for_tables`, as they provide no way to correlate
+      // table_column_list with fields of the table array.
+      GOOGLESQL_RET_CHECK(table_scan->table()->SupportsListLazyColumns());
+      GOOGLESQL_RET_CHECK_EQ(table_scan->column_list().size(), table_column_list.size());
+      // The STRUCT fields of the array registered in `EvaluationContext` must
+      // match the order of Columns returned by Table::ListLazyColumns(). Use
+      // this to compute a fake column index list, and then produce an expr the
+      // same as for a non-lazy table.
+
+      // The RowType which would store the analysis-time scan context was
+      // already removed from the Resolved AST, we cannot provide any context.
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          std::vector<const Column*> all_columns,
+          table_scan->table()->ListLazyColumns(/*context=*/nullptr));
+      absl::flat_hash_map<const Column*, int> column_to_idx;
+      column_to_idx.reserve(all_columns.size());
+      for (int i = 0; i < all_columns.size(); ++i) {
+        column_to_idx[all_columns[i]] = i;
+      }
+      column_idx_list.reserve(table_column_list.size());
+      for (const Column* column : table_column_list) {
+        GOOGLESQL_RET_CHECK_NE(column, nullptr);
+        const int* idx = googlesql_base::FindOrNull(column_to_idx, column);
+        GOOGLESQL_RET_CHECK(idx != nullptr)
+            << "Column " << column->FullName() << " not found in table "
+            << table_scan->table()->FullName();
+        column_idx_list.push_back(*idx);
+      }
+    }
     GOOGLESQL_ASSIGN_OR_RETURN(auto table_as_array_expr,
                      TableAsArrayExpr::Create(table_name, table_type,
-                                              table_scan->column_index_list()));
+                                              std::move(column_idx_list)));
     return CreateScanOfTableAsArray(table_scan,
                                     table_scan->table()->IsValueTable(),
                                     std::move(table_as_array_expr));
   } else {
-    GOOGLESQL_RET_CHECK(!table_scan->read_as_row_type())
-        << "Reading table as ROW type not supported";
     const ResolvedColumnList& column_list = table_scan->column_list();
-    std::vector<const Column*> table_column_list =
-        table_scan->table_column_list();
-    const std::vector<int>& column_idx_list = table_scan->column_index_list();
-    GOOGLESQL_RET_CHECK(column_idx_list.empty() || table_column_list.empty())
-        << "ResolvedTableScan has both column_index_list and table_column_list";
     // If we had `column_index_list`, build `table_column_list` instead.
     if (table_column_list.empty()) {
       GOOGLESQL_RET_CHECK_EQ(column_list.size(), column_idx_list.size());

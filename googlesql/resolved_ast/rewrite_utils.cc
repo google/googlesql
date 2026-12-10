@@ -193,21 +193,16 @@ class CorrelateColumnRefCopyVisitor : public ResolvedASTDeepCopyVisitor {
   absl::flat_hash_set<ResolvedColumn> correlated_columns_;
 };
 
-// Base visitor that tracks the set of columns referenced within each active
-// correlation scope in a single pass and invokes `RewriteScopeParameters` when
-// exiting a scope.
-class CorrelationBoundaryRewriter : public ResolvedASTRewriteVisitor {
+// Updates `is_correlated` flags on references to `outer_columns_` and adds
+// referenced outer columns to enclosing boundary `parameter_list`s in a single
+// bottom-up pass.
+class OuterColumnCorrelator : public ResolvedASTRewriteVisitor {
+ public:
+  explicit OuterColumnCorrelator(
+      absl::flat_hash_map<ResolvedColumn, bool> outer_columns)
+      : outer_columns_(std::move(outer_columns)) {}
+
  protected:
-  bool InCorrelationScope() const { return !referenced_columns_stack_.empty(); }
-
-  // Updates `parameter_list` for the correlation scope that just exited, given
-  // the set of columns referenced inside that scope.
-  virtual absl::Status RewriteScopeParameters(
-      const absl::flat_hash_set<ResolvedColumn>& referenced_columns,
-      std::vector<std::unique_ptr<const ResolvedColumnRef>>&
-          parameter_list) = 0;
-
- private:
   absl::Status EnterCorrelationScope(
       absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list)
       override {
@@ -219,37 +214,10 @@ class CorrelationBoundaryRewriter : public ResolvedASTRewriteVisitor {
       std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
       override {
     GOOGLESQL_RET_CHECK(!referenced_columns_stack_.empty());
-    absl::flat_hash_set<ResolvedColumn> referenced =
+    absl::flat_hash_set<ResolvedColumn> referenced_columns =
         std::move(referenced_columns_stack_.back());
     referenced_columns_stack_.pop_back();
-    return RewriteScopeParameters(referenced, parameter_list);
-  }
 
-  absl::Status PreVisitResolvedColumnRef(
-      const ResolvedColumnRef& node) override {
-    if (!referenced_columns_stack_.empty()) {
-      referenced_columns_stack_.back().insert(node.column());
-    }
-    return absl::OkStatus();
-  }
-
-  std::vector<absl::flat_hash_set<ResolvedColumn>> referenced_columns_stack_;
-};
-
-// Updates `is_correlated` flags on references to `outer_columns_` and adds
-// referenced outer columns to enclosing boundary `parameter_list`s in a single
-// bottom-up pass.
-class OuterColumnCorrelator : public CorrelationBoundaryRewriter {
- public:
-  explicit OuterColumnCorrelator(
-      absl::flat_hash_map<ResolvedColumn, bool> outer_columns)
-      : outer_columns_(std::move(outer_columns)) {}
-
- protected:
-  absl::Status RewriteScopeParameters(
-      const absl::flat_hash_set<ResolvedColumn>& referenced_columns,
-      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
-      override {
     absl::flat_hash_set<ResolvedColumn> existing;
     existing.reserve(parameter_list.size());
     for (const auto& ref : parameter_list) {
@@ -277,6 +245,14 @@ class OuterColumnCorrelator : public CorrelationBoundaryRewriter {
   }
 
  private:
+  absl::Status PreVisitResolvedColumnRef(
+      const ResolvedColumnRef& node) override {
+    if (!referenced_columns_stack_.empty()) {
+      referenced_columns_stack_.back().insert(node.column());
+    }
+    return absl::OkStatus();
+  }
+
   absl::StatusOr<std::unique_ptr<const ResolvedNode>>
   PostVisitResolvedColumnRef(
       std::unique_ptr<const ResolvedColumnRef> node) override {
@@ -284,7 +260,7 @@ class OuterColumnCorrelator : public CorrelationBoundaryRewriter {
     if (it == outer_columns_.end()) {
       return node;
     }
-    const bool is_correlated = InCorrelationScope() || it->second;
+    const bool is_correlated = correlation_scope_depth() > 0 || it->second;
     if (node->is_correlated() == is_correlated) {
       return node;
     }
@@ -293,25 +269,7 @@ class OuterColumnCorrelator : public CorrelationBoundaryRewriter {
 
   const absl::flat_hash_map<ResolvedColumn, /*is_already_correlated=*/bool>
       outer_columns_;
-};
-
-// Removes unreferenced `parameter_list` entries across correlation boundaries
-// in a single bottom-up pass.
-class UnusedCorrelatedParameterPruner : public CorrelationBoundaryRewriter {
- protected:
-  absl::Status RewriteScopeParameters(
-      const absl::flat_hash_set<ResolvedColumn>& referenced_columns,
-      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
-      override {
-    if (parameter_list.empty()) {
-      return absl::OkStatus();
-    }
-    std::erase_if(parameter_list,
-                  [&](const std::unique_ptr<const ResolvedColumnRef>& ref) {
-                    return !referenced_columns.contains(ref->column());
-                  });
-    return absl::OkStatus();
-  }
+  std::vector<absl::flat_hash_set<ResolvedColumn>> referenced_columns_stack_;
 };
 
 // A visitor which collects the ResolvedColumnRef that are referenced, but not
@@ -410,25 +368,6 @@ absl::Status CollectColumnRefs(
     bool correlate) {
   ColumnRefCollectorOwned column_ref_collector(column_refs, correlate);
   return node.Accept(&column_ref_collector);
-}
-
-absl::Status RemoveUnusedColumnRefs(
-    const ResolvedNode& node,
-    std::vector<std::unique_ptr<const ResolvedColumnRef>>& column_refs) {
-  GOOGLESQL_ASSIGN_OR_RETURN(auto free_refs, CollectFreeColumnRefs(node));
-  absl::flat_hash_set<ResolvedColumn> referenced_columns;
-  for (const ResolvedColumnRef* ref : free_refs) {
-    referenced_columns.insert(ref->column());
-  }
-  std::erase_if(column_refs, [&](const auto& ref) {
-    return !referenced_columns.contains(ref->column());
-  });
-  return absl::OkStatus();
-}
-
-absl::StatusOr<std::unique_ptr<const ResolvedNode>>
-PruneUnusedCorrelatedParameters(std::unique_ptr<const ResolvedNode> node) {
-  return UnusedCorrelatedParameterPruner().VisitAll(std::move(node));
 }
 
 void SortUniqueColumnRefs(
@@ -995,6 +934,58 @@ FunctionCallBuilder::MakeArray(
 }
 
 absl::StatusOr<std::unique_ptr<const ResolvedFunctionCall>>
+FunctionCallBuilder::ToJson(std::unique_ptr<const ResolvedExpr> expr,
+                            bool stringify_wide_numbers) {
+  GOOGLESQL_RET_CHECK(expr != nullptr);
+
+  const Function* to_json_fn = nullptr;
+  GOOGLESQL_RETURN_IF_ERROR(GetBuiltinFunctionFromCatalog("to_json", &to_json_fn));
+  GOOGLESQL_RET_CHECK(to_json_fn != nullptr);
+
+  const FunctionSignature* signature = GetSignature(to_json_fn, FN_TO_JSON);
+  GOOGLESQL_RET_CHECK(signature != nullptr);
+  GOOGLESQL_RET_CHECK_EQ(signature->arguments().size(), 2);
+
+  FunctionArgumentType val_arg(expr->type(), signature->argument(0).options(),
+                               /*num_occurrences=*/1);
+  val_arg.set_original_kind(signature->argument(0).kind());
+
+  FunctionArgumentTypeOptions stringify_options =
+      signature->argument(1).options();
+  stringify_options.clear_default();
+  FunctionArgumentType stringify_arg(types::BoolType(), stringify_options,
+                                     /*num_occurrences=*/1);
+  stringify_arg.set_original_kind(signature->argument(1).kind());
+
+  FunctionArgumentType result_arg(types::JsonType(),
+                                  signature->result_type().options(),
+                                  /*num_occurrences=*/1);
+  result_arg.set_original_kind(signature->result_type().kind());
+
+  FunctionSignature concrete_signature(
+      std::move(result_arg), {std::move(val_arg), std::move(stringify_arg)},
+      signature->context_id(), signature->options());
+  GOOGLESQL_RET_CHECK(concrete_signature.IsConcrete());
+
+  std::unique_ptr<ResolvedLiteral> stringify_lit = MakeResolvedLiteral(
+      types::BoolType(), Value::Bool(stringify_wide_numbers));
+  std::vector<InputArgumentType> input_arguments = {
+      InputArgumentType(expr->type()),
+      InputArgumentType(stringify_lit->value())};
+  GOOGLESQL_RET_CHECK_OK(to_json_fn->CheckPostResolutionArgumentConstraints(
+      concrete_signature, input_arguments, analyzer_options_.language()));
+
+  std::unique_ptr<ResolvedFunctionCall> resolved_function =
+      MakeResolvedFunctionCall(
+          types::JsonType(), to_json_fn, std::move(concrete_signature),
+          MakeNodeVector(std::move(expr), std::move(stringify_lit)),
+          ResolvedFunctionCall::DEFAULT_ERROR_MODE);
+  GOOGLESQL_RETURN_IF_ERROR(
+      PropagateAnnotationsAndProcessCollationList(resolved_function.get()));
+  return resolved_function;
+}
+
+absl::StatusOr<std::unique_ptr<const ResolvedFunctionCall>>
 FunctionCallBuilder::JsonObject(
     std::vector<std::unique_ptr<const ResolvedExpr>> keys,
     std::vector<std::unique_ptr<const ResolvedExpr>> values) {
@@ -1321,6 +1312,86 @@ FunctionCallBuilder::ArrayDistinct(std::unique_ptr<const ResolvedExpr> array) {
           .set_function(array_distinct_fn)
           .set_signature(std::move(concrete_signature))
           .set_argument_list(MakeNodeVector(std::move(array)))
+          .set_error_mode(ResolvedFunctionCall::DEFAULT_ERROR_MODE)
+          .set_function_call_info(std::make_shared<ResolvedFunctionCallInfo>())
+          .BuildMutable());
+  GOOGLESQL_RETURN_IF_ERROR(
+      PropagateAnnotationsAndProcessCollationList(resolved_function.get()));
+  return resolved_function;
+}
+
+absl::StatusOr<std::unique_ptr<const ResolvedFunctionCall>>
+FunctionCallBuilder::ArrayFilter(
+    std::unique_ptr<const ResolvedExpr> array,
+    std::unique_ptr<const ResolvedInlineLambda> condition) {
+  GOOGLESQL_RET_CHECK(array != nullptr);
+  GOOGLESQL_RET_CHECK(condition != nullptr);
+  GOOGLESQL_RET_CHECK(array->type()->IsArray());
+  const Type* array_type = array->type();
+  const Type* element_type = array_type->AsArray()->element_type();
+  GOOGLESQL_RET_CHECK_EQ(condition->argument_list_size(), 1);
+  GOOGLESQL_RET_CHECK(condition->argument_list(0).type() != nullptr);
+  GOOGLESQL_RET_CHECK(condition->argument_list(0).type()->Equals(element_type));
+  GOOGLESQL_RET_CHECK(condition->body() != nullptr);
+  GOOGLESQL_RET_CHECK(condition->body()->type()->IsBool());
+
+  const Function* array_filter_fn = nullptr;
+  GOOGLESQL_RETURN_IF_ERROR(
+      GetBuiltinFunctionFromCatalog("array_filter", &array_filter_fn));
+  GOOGLESQL_RET_CHECK(array_filter_fn != nullptr);
+
+  const FunctionSignature* signature =
+      GetSignature(array_filter_fn, FN_ARRAY_FILTER);
+  GOOGLESQL_RET_CHECK(signature != nullptr)
+      << "Signature ID FN_ARRAY_FILTER not found on function "
+      << array_filter_fn->FullName();
+  GOOGLESQL_RET_CHECK_EQ(signature->arguments().size(), 2);
+  GOOGLESQL_RET_CHECK(signature->argument(1).IsLambda());
+  const FunctionArgumentType::ArgumentTypeLambda& signature_lambda =
+      signature->argument(1).lambda();
+  GOOGLESQL_RET_CHECK_EQ(signature_lambda.argument_types().size(), 1);
+
+  FunctionArgumentType result_arg(array_type,
+                                  signature->result_type().options(),
+                                  /*num_occurrences=*/1);
+  result_arg.set_original_kind(signature->result_type().kind());
+
+  FunctionArgumentType array_arg(array_type, signature->argument(0).options(),
+                                 /*num_occurrences=*/1);
+  array_arg.set_original_kind(signature->argument(0).kind());
+
+  const FunctionArgumentType& signature_lambda_elem =
+      signature_lambda.argument_types()[0];
+  FunctionArgumentType lambda_elem_arg(
+      element_type, signature_lambda_elem.options(), /*num_occurrences=*/1);
+  lambda_elem_arg.set_original_kind(signature_lambda_elem.kind());
+  const FunctionArgumentType& signature_lambda_body =
+      signature_lambda.body_type();
+  FunctionArgumentType lambda_body_arg(types::BoolType(),
+                                       signature_lambda_body.options(),
+                                       /*num_occurrences=*/1);
+  lambda_body_arg.set_original_kind(signature_lambda_body.kind());
+  FunctionArgumentType lambda_arg = FunctionArgumentType::Lambda(
+      {std::move(lambda_elem_arg)}, std::move(lambda_body_arg),
+      signature->argument(1).options());
+  lambda_arg.set_original_kind(signature->argument(1).kind());
+
+  FunctionSignature concrete_signature(
+      std::move(result_arg), {std::move(array_arg), std::move(lambda_arg)},
+      signature->context_id(), signature->options());
+  GOOGLESQL_RET_CHECK(concrete_signature.IsConcrete());
+
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<ResolvedFunctionCall> resolved_function,
+      ResolvedFunctionCallBuilder()
+          .set_type(array_type)
+          .set_function(array_filter_fn)
+          .set_signature(std::move(concrete_signature))
+          .add_generic_argument_list(
+              ResolvedFunctionArgumentBuilder().set_expr(std::move(array)))
+          .add_generic_argument_list(
+              ResolvedFunctionArgumentBuilder().set_inline_lambda(
+                  std::move(condition)))
           .set_error_mode(ResolvedFunctionCall::DEFAULT_ERROR_MODE)
           .set_function_call_info(std::make_shared<ResolvedFunctionCallInfo>())
           .BuildMutable());
@@ -3055,6 +3126,83 @@ FunctionCallBuilder::ArrayAgg(
                                     .set_kind(having_kind));
   }
   GOOGLESQL_ASSIGN_OR_RETURN(auto call, std::move(builder).BuildMutable());
+  GOOGLESQL_RETURN_IF_ERROR(PropagateAnnotationsAndProcessCollationList(call.get()));
+  return call;
+}
+
+absl::StatusOr<std::unique_ptr<const ResolvedAggregateFunctionCall>>
+FunctionCallBuilder::Avg(
+    std::unique_ptr<const ResolvedExpr> input_expr,
+    std::unique_ptr<const ResolvedExpr> having_min_max_expr,
+    ResolvedAggregateHavingModifier::HavingModifierKind having_kind) {
+  GOOGLESQL_RET_CHECK_NE(input_expr.get(), nullptr);
+  const Type* input_type = input_expr->type();
+  GOOGLESQL_RET_CHECK_NE(input_type, nullptr);
+
+  const Function* avg_fn = nullptr;
+  GOOGLESQL_RETURN_IF_ERROR(GetBuiltinFunctionFromCatalog("avg", &avg_fn));
+
+  // Look up an exact single-argument built-in AVG signature from the catalog
+  // (no resolution or implicit coercion; see header contract).
+  const FunctionSignature* catalog_signature = nullptr;
+  for (const FunctionSignature& signature : avg_fn->signatures()) {
+    if (signature.arguments().size() == 1 &&
+        signature.argument(0).type() != nullptr &&
+        input_type->Equals(signature.argument(0).type())) {
+      catalog_signature = &signature;
+      break;
+    }
+  }
+  GOOGLESQL_RET_CHECK_NE(catalog_signature, nullptr)
+      << "The provided catalog does not have an avg signature for input type "
+      << input_type->DebugString();
+  const Type* result_type = catalog_signature->result_type().type();
+  GOOGLESQL_RET_CHECK_NE(result_type, nullptr);
+
+  GOOGLESQL_ASSIGN_OR_RETURN(FunctionSignature concrete_signature,
+                   MakeConcreteSignature(*catalog_signature, result_type,
+                                         {{input_type, 1}}));
+
+  ResolvedAggregateFunctionCallBuilder builder =
+      ResolvedAggregateFunctionCallBuilder()
+          .set_type(result_type)
+          .set_function(avg_fn)
+          .set_signature(std::move(concrete_signature))
+          .add_argument_list(std::move(input_expr))
+          .set_error_mode(ResolvedFunctionCall::DEFAULT_ERROR_MODE);
+  if (having_min_max_expr != nullptr) {
+    switch (having_kind) {
+      case ResolvedAggregateHavingModifier::MIN:
+      case ResolvedAggregateHavingModifier::MAX:
+        break;
+      case ResolvedAggregateHavingModifier::INVALID:
+        // Use the proto enum name rather than HavingModifierKindToString, which
+        // triggers ABSL_LOG(ERROR) on INVALID.
+        GOOGLESQL_RET_CHECK_FAIL()
+            << "Invalid HAVING modifier kind for AVG: "
+            << ResolvedAggregateHavingModifierEnums::HavingModifierKind_Name(
+                   having_kind);
+    }
+    GOOGLESQL_RET_CHECK_NE(having_min_max_expr->type(), nullptr);
+    // Match Resolver::ResolveHavingMaxMinModifier: HAVING MIN/MAX requires an
+    // orderable non-ARRAY expression type.
+    GOOGLESQL_RET_CHECK(having_min_max_expr->type()->SupportsOrdering(
+                  analyzer_options_.language(), /*type_description=*/nullptr) &&
+              !having_min_max_expr->type()->IsArray())
+        << "HAVING modifier does not support expressions of type "
+        << having_min_max_expr->type()->DebugString();
+    builder.set_having_modifier(
+        ResolvedAggregateHavingModifierBuilder()
+            .set_having_expr(std::move(having_min_max_expr))
+            .set_kind(having_kind));
+  } else {
+    GOOGLESQL_RET_CHECK_EQ(having_kind, ResolvedAggregateHavingModifier::INVALID)
+        << "HAVING modifier kind provided without a having_min_max_expr: "
+        << ResolvedAggregateHavingModifierEnums::HavingModifierKind_Name(
+               having_kind);
+  }
+  GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ResolvedAggregateFunctionCall> call,
+                   std::move(builder).BuildMutable());
   GOOGLESQL_RETURN_IF_ERROR(PropagateAnnotationsAndProcessCollationList(call.get()));
   return call;
 }

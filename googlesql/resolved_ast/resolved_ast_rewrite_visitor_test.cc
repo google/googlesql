@@ -1088,7 +1088,13 @@ TEST_F(ResolvedASTRewriteVisitorTest,
   ResolvedColumn col1(1, pool.Make("T"), pool.Make("x"), types::Int64Type());
   ResolvedColumn col2(2, pool.Make("T"), pool.Make("y"), types::Int64Type());
   auto left_scan = ResolvedSingleRowScanBuilder();
-  auto right_scan = ResolvedSingleRowScanBuilder();
+  auto right_scan = MakeResolvedFilterScan(
+      /*column_list=*/{},
+      MakeResolvedFilterScan(
+          /*column_list=*/{}, MakeResolvedSingleRowScan(),
+          MakeResolvedColumnRef(types::Int64Type(), col1,
+                                /*is_correlated=*/true)),
+      MakeResolvedColumnRef(types::Int64Type(), col2, /*is_correlated=*/true));
   auto join_expr = ResolvedLiteralBuilder()
                        .set_value(Value::Bool(true))
                        .set_type(types::BoolType());
@@ -1198,7 +1204,10 @@ TEST_F(ResolvedASTRewriteVisitorTest,
           .set_type(types::BoolType())
           .set_subquery_type(ResolvedSubqueryExpr::EXISTS)
           .set_parameter_list(std::move(params))
-          .set_subquery(ResolvedSingleRowScanBuilder())
+          .set_subquery(MakeResolvedFilterScan(
+              /*column_list=*/{}, MakeResolvedSingleRowScan(),
+              MakeResolvedColumnRef(types::Int64Type(), col2,
+                                    /*is_correlated=*/true)))
           .Build());
 
   ReplacingParameterListOrderVisitor visitor(col2);
@@ -1212,6 +1221,7 @@ TEST_F(ResolvedASTRewriteVisitorTest,
   EXPECT_THAT(visitor.events(),
               testing::ElementsAre(
                   std::make_pair(std::string("EnterCorrelationScope"), 1),
+                  std::make_pair(std::string("ColumnRef:y(correlated)"), 1),
                   std::make_pair(std::string("ExitCorrelationScope"), 1),
                   std::make_pair(std::string("ColumnRef:y"), 0)));
   ASSERT_EQ(rewritten->parameter_list_size(), 1);
@@ -1230,13 +1240,13 @@ TEST_F(ResolvedASTRewriteVisitorTest,
                                                   .set_is_correlated(false)
                                                   .Build());
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedInlineLambda> lambda,
-                       ResolvedInlineLambdaBuilder()
-                           .set_parameter_list(std::move(params))
-                           .set_body(ResolvedLiteralBuilder()
-                                         .set_value(Value::Int64(1))
-                                         .set_type(types::Int64Type()))
-                           .Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedInlineLambda> lambda,
+      ResolvedInlineLambdaBuilder()
+          .set_parameter_list(std::move(params))
+          .set_body(MakeResolvedColumnRef(types::Int64Type(), col2,
+                                          /*is_correlated=*/true))
+          .Build());
 
   ReplacingParameterListOrderVisitor visitor(col2);
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
@@ -1249,10 +1259,379 @@ TEST_F(ResolvedASTRewriteVisitorTest,
   EXPECT_THAT(visitor.events(),
               testing::ElementsAre(
                   std::make_pair(std::string("EnterCorrelationScope"), 1),
+                  std::make_pair(std::string("ColumnRef:y(correlated)"), 1),
                   std::make_pair(std::string("ExitCorrelationScope"), 1),
                   std::make_pair(std::string("ColumnRef:y"), 0)));
   ASSERT_EQ(rewritten->parameter_list_size(), 1);
   EXPECT_EQ(rewritten->parameter_list(0)->column(), col2);
+}
+
+TEST_F(ResolvedASTRewriteVisitorTest,
+       CorrelationScopeDepthTrackedAcrossNestingAndErrors) {
+  class DepthTrackingRewriter : public ResolvedASTRewriteVisitor {
+   public:
+    explicit DepthTrackingRewriter(bool fail_on_literal)
+        : fail_on_literal_(fail_on_literal) {}
+
+    int current_depth() const { return correlation_scope_depth(); }
+    const std::vector<std::pair<std::string, int>>& events() const {
+      return events_;
+    }
+
+   protected:
+    absl::Status EnterCorrelationScope(
+        absl::Span<const std::unique_ptr<const ResolvedColumnRef>>) override {
+      events_.emplace_back("Enter", correlation_scope_depth());
+      return absl::OkStatus();
+    }
+
+    absl::Status ExitCorrelationScope(
+        std::vector<std::unique_ptr<const ResolvedColumnRef>>&) override {
+      events_.emplace_back("Exit", correlation_scope_depth());
+      return absl::OkStatus();
+    }
+
+    absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+    PostVisitResolvedLiteral(
+        std::unique_ptr<const ResolvedLiteral> node) override {
+      events_.emplace_back("Literal", correlation_scope_depth());
+      if (fail_on_literal_) {
+        return absl::InternalError("forced error");
+      }
+      return node;
+    }
+
+    absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+    PostVisitResolvedColumnRef(
+        std::unique_ptr<const ResolvedColumnRef> node) override {
+      events_.emplace_back(absl::StrCat("ColumnRef:", node->column().name()),
+                           correlation_scope_depth());
+      return node;
+    }
+
+   private:
+    bool fail_on_literal_;
+    std::vector<std::pair<std::string, int>> events_;
+  };
+
+  IdStringPool pool;
+  ResolvedColumn col(1, pool.Make("T"), pool.Make("x"), types::Int64Type());
+
+  auto make_nested =
+      [&]() -> absl::StatusOr<std::unique_ptr<const ResolvedNode>> {
+    std::vector<std::unique_ptr<const ResolvedColumnRef>> params;
+    params.push_back(MakeResolvedColumnRef(types::Int64Type(), col,
+                                           /*is_correlated=*/false));
+    auto inner_subquery = MakeResolvedSubqueryExpr(
+        types::BoolType(), ResolvedSubqueryExpr::EXISTS, /*parameter_list=*/{},
+        /*in_expr=*/nullptr,
+        MakeResolvedFilterScan(/*column_list=*/{}, MakeResolvedSingleRowScan(),
+                               MakeResolvedLiteral(Value::Bool(true))));
+    return MakeResolvedSubqueryExpr(
+        types::BoolType(), ResolvedSubqueryExpr::EXISTS, std::move(params),
+        /*in_expr=*/nullptr,
+        MakeResolvedFilterScan(/*column_list=*/{}, MakeResolvedSingleRowScan(),
+                               std::move(inner_subquery)));
+  };
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto ast1, make_nested());
+  DepthTrackingRewriter ok_rewriter(/*fail_on_literal=*/false);
+  EXPECT_EQ(ok_rewriter.current_depth(), 0);
+  GOOGLESQL_ASSERT_OK(ok_rewriter.VisitAll(std::move(ast1)));
+  EXPECT_EQ(ok_rewriter.current_depth(), 0);
+  // Deferred parameter_list visitation sees depth 0 (enclosing scope).
+  EXPECT_THAT(
+      ok_rewriter.events(),
+      testing::ElementsAre(std::make_pair(std::string("Enter"), 1),
+                           std::make_pair(std::string("Enter"), 2),
+                           std::make_pair(std::string("Literal"), 2),
+                           std::make_pair(std::string("Exit"), 2),
+                           std::make_pair(std::string("Exit"), 1),
+                           std::make_pair(std::string("ColumnRef:x"), 0)));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto ast2, make_nested());
+  DepthTrackingRewriter failing_rewriter(/*fail_on_literal=*/true);
+  EXPECT_THAT(failing_rewriter.VisitAll(std::move(ast2)),
+              absl_testing::StatusIs(absl::StatusCode::kInternal));
+  EXPECT_EQ(failing_rewriter.current_depth(), 0);
+}
+
+TEST_F(ResolvedASTRewriteVisitorTest,
+       AutoPruneUnusedCorrelatedParametersPrunesAllUnused) {
+  IdStringPool pool;
+  ResolvedColumn unused_col(1, pool.Make("T"), pool.Make("unused"),
+                            types::Int64Type());
+  std::vector<std::unique_ptr<const ResolvedColumnRef>> params;
+  params.push_back(MakeResolvedColumnRef(types::Int64Type(), unused_col,
+                                         /*is_correlated=*/false));
+  auto lambda =
+      MakeResolvedInlineLambda(/*argument_list=*/{}, std::move(params),
+                               MakeResolvedLiteral(Value::Int64(1)));
+
+  ResolvedASTRewriteVisitor visitor;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedInlineLambda> pruned,
+      visitor.VisitAll<ResolvedInlineLambda>(std::move(lambda)));
+  EXPECT_EQ(pruned->parameter_list_size(), 0);
+}
+
+TEST_F(ResolvedASTRewriteVisitorTest,
+       AutoPruneUnusedCorrelatedParametersAcrossAllBoundaries) {
+  IdStringPool pool;
+  ResolvedColumn used_col(1, pool.Make("T"), pool.Make("used"),
+                          types::Int64Type());
+  ResolvedColumn unused_col(2, pool.Make("T"), pool.Make("unused"),
+                            types::Int64Type());
+  auto make_params = [&]() {
+    std::vector<std::unique_ptr<const ResolvedColumnRef>> params;
+    params.push_back(MakeResolvedColumnRef(types::Int64Type(), used_col,
+                                           /*is_correlated=*/false));
+    params.push_back(MakeResolvedColumnRef(types::Int64Type(), unused_col,
+                                           /*is_correlated=*/false));
+    return params;
+  };
+  ResolvedASTRewriteVisitor pruner;
+
+  // 1. SubqueryExpr.
+  {
+    auto subquery_expr = MakeResolvedSubqueryExpr(
+        types::BoolType(), ResolvedSubqueryExpr::EXISTS, make_params(),
+        /*in_expr=*/nullptr,
+        MakeResolvedFilterScan(
+            /*column_list=*/{}, MakeResolvedSingleRowScan(),
+            MakeResolvedColumnRef(types::Int64Type(), used_col,
+                                  /*is_correlated=*/true)));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto rewritten, pruner.VisitAll<ResolvedSubqueryExpr>(
+                                             std::move(subquery_expr)));
+    ASSERT_EQ(rewritten->parameter_list_size(), 1);
+    EXPECT_EQ(rewritten->parameter_list(0)->column(), used_col);
+  }
+
+  // 2. InlineLambda.
+  {
+    auto lambda = MakeResolvedInlineLambda(
+        /*argument_list=*/{}, make_params(),
+        MakeResolvedColumnRef(types::Int64Type(), used_col,
+                              /*is_correlated=*/true));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto rewritten, pruner.VisitAll<ResolvedInlineLambda>(
+                                             std::move(lambda)));
+    ASSERT_EQ(rewritten->parameter_list_size(), 1);
+    EXPECT_EQ(rewritten->parameter_list(0)->column(), used_col);
+  }
+
+  // 3. Lateral JoinScan.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto join_scan,
+        ResolvedJoinScanBuilder()
+            .set_join_type(ResolvedJoinScan::INNER)
+            .set_left_scan(MakeResolvedSingleRowScan())
+            .set_right_scan(MakeResolvedFilterScan(
+                /*column_list=*/{}, MakeResolvedSingleRowScan(),
+                MakeResolvedColumnRef(types::Int64Type(), used_col,
+                                      /*is_correlated=*/true)))
+            .set_is_lateral(true)
+            .set_parameter_list(make_params())
+            .Build());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto rewritten, pruner.VisitAll<ResolvedJoinScan>(
+                                             std::move(join_scan)));
+    ASSERT_EQ(rewritten->parameter_list_size(), 1);
+    EXPECT_EQ(rewritten->parameter_list(0)->column(), used_col);
+  }
+
+  // 4. GraphCallScan.
+  {
+    auto graph_call = MakeResolvedGraphCallScan(
+        /*column_list=*/{}, /*optional=*/false,
+        MakeResolvedFilterScan(
+            /*column_list=*/{}, MakeResolvedSingleRowScan(),
+            MakeResolvedColumnRef(types::Int64Type(), used_col,
+                                  /*is_correlated=*/true)),
+        MakeResolvedSingleRowScan(), make_params());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto rewritten, pruner.VisitAll<ResolvedGraphCallScan>(
+                                             std::move(graph_call)));
+    ASSERT_EQ(rewritten->parameter_list_size(), 1);
+    EXPECT_EQ(rewritten->parameter_list(0)->column(), used_col);
+  }
+}
+
+TEST_F(ResolvedASTRewriteVisitorTest,
+       AutoPruneUnusedCorrelatedParametersNestedAndPostVisitMutations) {
+  IdStringPool pool;
+  ResolvedColumn dropped_col(1, pool.Make("T"), pool.Make("dropped"),
+                             types::Int64Type());
+  ResolvedColumn synthesized_col(2, pool.Make("T"), pool.Make("synthesized"),
+                                 types::Int64Type());
+
+  // Rewrites FilterScan(dropped_col) -> SingleRowScan (dropping `dropped_col`)
+  // and Literal(42) -> ColumnRef(synthesized_col) (synthesizing a new ref), and
+  // adds `synthesized_col` in ExitCorrelationScope before auto-pruning runs.
+  class MutatingAutoPruneVisitor : public ResolvedASTRewriteVisitor {
+   public:
+    MutatingAutoPruneVisitor(ResolvedColumn dropped_col,
+                             ResolvedColumn synthesized_col)
+        : dropped_col_(dropped_col), synthesized_col_(synthesized_col) {}
+
+    const std::vector<std::vector<std::string>>& post_visit_subquery_params()
+        const {
+      return post_visit_subquery_params_;
+    }
+
+   protected:
+    absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+    PostVisitResolvedFilterScan(
+        std::unique_ptr<const ResolvedFilterScan> scan) override {
+      if (scan->filter_expr()->Is<ResolvedColumnRef>() &&
+          scan->filter_expr()->GetAs<ResolvedColumnRef>()->column() ==
+              dropped_col_) {
+        return MakeResolvedSingleRowScan();
+      }
+      return scan;
+    }
+
+    absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+    PostVisitResolvedLiteral(
+        std::unique_ptr<const ResolvedLiteral> literal) override {
+      if (literal->value().is_valid() && literal->type()->IsInt64() &&
+          literal->value().int64_value() == 42) {
+        return MakeResolvedColumnRef(types::Int64Type(), synthesized_col_,
+                                     /*is_correlated=*/true);
+      }
+      return literal;
+    }
+
+    absl::Status ExitCorrelationScope(
+        std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list)
+        override {
+      parameter_list.push_back(MakeResolvedColumnRef(
+          types::Int64Type(), synthesized_col_,
+          /*is_correlated=*/correlation_scope_depth() > 1));
+      return absl::OkStatus();
+    }
+
+    absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+    PostVisitResolvedSubqueryExpr(
+        std::unique_ptr<const ResolvedSubqueryExpr> expr) override {
+      std::vector<std::string> names;
+      for (const auto& param : expr->parameter_list()) {
+        names.push_back(param->column().name());
+      }
+      post_visit_subquery_params_.push_back(std::move(names));
+      return expr;
+    }
+
+   private:
+    ResolvedColumn dropped_col_;
+    ResolvedColumn synthesized_col_;
+    std::vector<std::vector<std::string>> post_visit_subquery_params_;
+  };
+
+  // Inner subquery references `dropped_col` (will be discarded by PostVisit)
+  // and Literal(42) (will be replaced with `synthesized_col`).
+  std::vector<std::unique_ptr<const ResolvedColumnRef>> inner_params;
+  inner_params.push_back(MakeResolvedColumnRef(types::Int64Type(), dropped_col,
+                                               /*is_correlated=*/true));
+  auto inner_subquery = MakeResolvedSubqueryExpr(
+      types::BoolType(), ResolvedSubqueryExpr::EXISTS, std::move(inner_params),
+      /*in_expr=*/nullptr,
+      MakeResolvedFilterScan(
+          /*column_list=*/{},
+          MakeResolvedFilterScan(
+              /*column_list=*/{}, MakeResolvedSingleRowScan(),
+              MakeResolvedColumnRef(types::Int64Type(), dropped_col,
+                                    /*is_correlated=*/true)),
+          MakeResolvedLiteral(Value::Int64(42))));
+
+  std::vector<std::unique_ptr<const ResolvedColumnRef>> outer_params;
+  outer_params.push_back(MakeResolvedColumnRef(types::Int64Type(), dropped_col,
+                                               /*is_correlated=*/false));
+  auto outer_subquery = MakeResolvedSubqueryExpr(
+      types::BoolType(), ResolvedSubqueryExpr::EXISTS, std::move(outer_params),
+      /*in_expr=*/nullptr,
+      MakeResolvedFilterScan(/*column_list=*/{}, MakeResolvedSingleRowScan(),
+                             std::move(inner_subquery)));
+
+  MutatingAutoPruneVisitor visitor(dropped_col, synthesized_col);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto rewritten_outer,
+      visitor.VisitAll<ResolvedSubqueryExpr>(std::move(outer_subquery)));
+
+  // Both outer and inner SubqueryExprs must prune `dropped_col` and retain
+  // `synthesized_col` in a single pass.
+  ASSERT_EQ(rewritten_outer->parameter_list_size(), 1);
+  EXPECT_EQ(rewritten_outer->parameter_list(0)->column(), synthesized_col);
+
+  const auto* rewritten_inner = rewritten_outer->subquery()
+                                    ->GetAs<ResolvedFilterScan>()
+                                    ->filter_expr()
+                                    ->GetAs<ResolvedSubqueryExpr>();
+  ASSERT_EQ(rewritten_inner->parameter_list_size(), 1);
+  EXPECT_EQ(rewritten_inner->parameter_list(0)->column(), synthesized_col);
+
+  // PostVisitResolvedSubqueryExpr observes the pruned parameter_list for both
+  // inner and outer subqueries.
+  EXPECT_THAT(visitor.post_visit_subquery_params(),
+              testing::ElementsAre(testing::ElementsAre("synthesized"),
+                                   testing::ElementsAre("synthesized")));
+}
+
+TEST_F(ResolvedASTRewriteVisitorTest,
+       AutoPruneUnusedCorrelatedParametersAfterPostVisitResolvedColumnRemap) {
+  IdStringPool pool;
+  ResolvedColumn old_used(1, pool.Make("T"), pool.Make("old_used"),
+                          types::Int64Type());
+  ResolvedColumn new_used(11, pool.Make("T"), pool.Make("new_used"),
+                          types::Int64Type());
+  ResolvedColumn old_unused(2, pool.Make("T"), pool.Make("old_unused"),
+                            types::Int64Type());
+  ResolvedColumn new_unused(12, pool.Make("T"), pool.Make("new_unused"),
+                            types::Int64Type());
+
+  class ColumnRemappingPruner : public ResolvedASTRewriteVisitor {
+   public:
+    ColumnRemappingPruner(ResolvedColumn old_used, ResolvedColumn new_used,
+                          ResolvedColumn old_unused, ResolvedColumn new_unused)
+        : old_used_(old_used),
+          new_used_(new_used),
+          old_unused_(old_unused),
+          new_unused_(new_unused) {}
+
+   protected:
+    absl::StatusOr<ResolvedColumn> PostVisitResolvedColumn(
+        const ResolvedColumn& column) override {
+      if (column == old_used_) return new_used_;
+      if (column == old_unused_) return new_unused_;
+      return column;
+    }
+
+   private:
+    ResolvedColumn old_used_;
+    ResolvedColumn new_used_;
+    ResolvedColumn old_unused_;
+    ResolvedColumn new_unused_;
+  };
+
+  std::vector<std::unique_ptr<const ResolvedColumnRef>> params;
+  params.push_back(MakeResolvedColumnRef(types::Int64Type(), old_used,
+                                         /*is_correlated=*/false));
+  params.push_back(MakeResolvedColumnRef(types::Int64Type(), old_unused,
+                                         /*is_correlated=*/false));
+  auto subquery_expr = MakeResolvedSubqueryExpr(
+      types::BoolType(), ResolvedSubqueryExpr::EXISTS, std::move(params),
+      /*in_expr=*/nullptr,
+      MakeResolvedFilterScan(
+          /*column_list=*/{}, MakeResolvedSingleRowScan(),
+          MakeResolvedColumnRef(types::Int64Type(), old_used,
+                                /*is_correlated=*/true)));
+
+  ColumnRemappingPruner pruner(old_used, new_used, old_unused, new_unused);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto rewritten, pruner.VisitAll<ResolvedSubqueryExpr>(
+                                           std::move(subquery_expr)));
+
+  // Pruning runs after parameter_list is visited by PostVisitResolvedColumn(),
+  // so `new_used` is retained and `new_unused` is pruned.
+  ASSERT_EQ(rewritten->parameter_list_size(), 1);
+  EXPECT_EQ(rewritten->parameter_list(0)->column(), new_used);
 }
 
 }  // namespace googlesql

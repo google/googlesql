@@ -237,6 +237,34 @@ class Type {
   bool IsUuid() const { return kind_ == TYPE_UUID; }
   bool IsColumnListSpec() const { return kind_ == TYPE_COLUMN_LIST_SPEC; }
 
+  // Analysis-only types are types whose values are consumed by the analyzer
+  // while a statement is resolved, and never computed when it executes. Such a
+  // value can exist as a Value (e.g. in a ResolvedLiteral argument or a
+  // parameter default), but no query produces, stores or evaluates one at
+  // execution time. A type with an analysis-only component type (e.g. an ARRAY
+  // of one) is analysis-only as well, since its values cannot be computed
+  // either.
+  //
+  // Consequently, such a type cannot be returned by a query or stored in a
+  // column (the default SupportsReturningImpl rejects analysis-only kinds, and
+  // types with components recurse into them), and is only meaningful as the
+  // type of a function parameter. A function argument of such a type makes the
+  // function templated, since its value is needed to resolve the body. Other
+  // capabilities, such as grouping or equality, are independent of this
+  // property and remain per-type decisions.
+  //
+  // IsAnalysisOnlyTypeKind() lists the kinds that are analysis-only by
+  // themselves; IsAnalysisOnlyType() also looks at component types.
+  static bool IsAnalysisOnlyTypeKind(TypeKind kind) {
+    switch (kind) {
+      case TYPE_COLUMN_LIST_SPEC:
+        return true;
+      default:
+        return false;
+    }
+  }
+  bool IsAnalysisOnlyType() const;
+
   // Simple types are those builtin types that can be represented with just a
   // TypeKind, with no parameters. This exists instead of IsScalarType because
   // enums act more like scalars, but require parameters.
@@ -350,6 +378,9 @@ class Type {
   // - Returns a description of the type in 'type_description' if it is not
   //   null.
   // - Returns that type itself in 'non_returnable_type' if it is not null.
+  // Analysis-only types (see IsAnalysisOnlyType) are never returnable; for a
+  // compound type, the component that makes it analysis-only is the type
+  // reported.
   bool SupportsReturning(const LanguageOptions& language_options,
                          std::string* type_description = nullptr,
                          const Type** non_returnable_type = nullptr) const;
@@ -901,6 +932,9 @@ class Type {
 
   // Recursive implementation of SupportsReturning, which returns in
   // `no_returning_type` the contained type that made returning unsupported.
+  // The default implementation rejects analysis-only kinds (see
+  // IsAnalysisOnlyTypeKind); overrides for types with components must recurse
+  // into them.
   virtual bool SupportsReturningImpl(const LanguageOptions& language_options,
                                      const Type** no_returning_type) const;
 

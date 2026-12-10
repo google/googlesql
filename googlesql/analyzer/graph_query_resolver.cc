@@ -620,7 +620,7 @@ GraphTableQueryResolver::ValidatePathPatternInternal(
 
 absl::Status GraphTableQueryResolver::ResolveGraphTableQuery(
     const ASTGraphTableQuery* graph_table_query, const NameScope* scope,
-    bool is_nested, std::unique_ptr<const ResolvedScan>* output,
+    bool is_standalone_statement, std::unique_ptr<const ResolvedScan>* output,
     NameListPtr* output_name_list) {
   if (!resolver_->language().LanguageFeatureEnabled(FEATURE_SQL_GRAPH)) {
     return MakeSqlErrorAt(graph_table_query) << "Graph query is not supported";
@@ -678,8 +678,9 @@ absl::Status GraphTableQueryResolver::ResolveGraphTableQuery(
         auto result,
         ResolveGqlLinearQueryList(
             *gql_query, scope, std::move(graph_named_variables),
-            GqlQueryContext{.is_first_statement_in_graph_query = true,
-                            .is_nested = is_nested}));
+            GqlQueryContext{
+                .is_first_statement_in_graph_query = true,
+                .is_standalone_statement = is_standalone_statement}));
     graph_pattern_scan = std::move(result.resolved_node);
     graph_table_columns = graph_pattern_scan->column_list();
     *output_name_list = result.graph_name_lists.singleton_name_list;
@@ -910,7 +911,7 @@ absl::Status GraphTableQueryResolver::ResolveGqlLinearOpsQuery(
           {.resolved_node = std::move(input_scan),
            .graph_name_lists = CreateEmptyGraphNameLists(query)},
           GqlQueryContext{.is_first_statement_in_graph_query = true,
-                          .is_nested = true}));
+                          .is_standalone_statement = false}));
 
   ResolvedColumn column(resolver_->AllocateColumnId(), kGraphTableName,
                         resolver_->MakeIdString("literal_true"),
@@ -2938,9 +2939,9 @@ absl::Status GraphTableQueryResolver::ValidateGqlDmlOperator(
       GOOGLESQL_RET_CHECK_FAIL() << "Unexpected GQL DML operator: "
                        << gql_op->DebugString();
   }
-  if (context.is_nested) {
+  if (!context.is_standalone_statement) {
     return MakeSqlErrorAt(gql_op)
-           << op_name << " is not allowed in non-top-level graph statement";
+           << op_name << " is only allowed in a standalone graph statement";
   }
   if (context.is_set_op) {
     return MakeSqlErrorAt(gql_op)
@@ -3628,7 +3629,9 @@ static bool ContainsGqlOpOfKind(const ASTGqlOperator* op, ASTNodeKind kind) {
 absl::Status GraphTableQueryResolver::ValidateGqlLinearQueryListDml(
     const ASTGqlOperatorList& gql_ops_list,
     const GqlQueryContext& context) const {
-  if (context.is_nested) {
+  // Defer to `ValidateGqlDmlOperator` for non-standalone graph queries so they
+  // report a placement error rather than a NEXT-chaining error.
+  if (!context.is_standalone_statement) {
     return absl::OkStatus();
   }
   const bool insert_enabled = resolver_->language().LanguageFeatureEnabled(
@@ -4393,7 +4396,7 @@ GraphTableQueryResolver::ResolveGqlInlineSubqueryCall(
   auto lateral_scope = std::make_unique<NameScope>(filtered_local_scope.get(),
                                                    &dummy_correlated_columns);
 
-  context.is_nested = true;
+  context.is_standalone_statement = false;
   GOOGLESQL_ASSIGN_OR_RETURN(
       auto resolved_subquery_with_names,
       ResolveGqlOperatorList(

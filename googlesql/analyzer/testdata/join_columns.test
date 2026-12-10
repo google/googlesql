@@ -108,27 +108,27 @@ QueryStmt
     |     +-type=STRING
     |     +-subquery_type=SCALAR
     |     +-parameter_list=
-    |     | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#11)
+    |     | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#9)
     |     +-subquery=
     |       +-FilterScan
-    |         +-column_list=[Region.R_NAME#10]
+    |         +-column_list=[Region.R_NAME#11]
     |         +-input_scan=
-    |         | +-TableScan(column_list=Region.[R_REGIONKEY#9, R_NAME#10], table=Region, table_column_list=[Region.R_REGIONKEY,Region.R_NAME])
+    |         | +-TableScan(column_list=Region.[R_REGIONKEY#10, R_NAME#11], table=Region, table_column_list=[Region.R_REGIONKEY,Region.R_NAME])
     |         +-filter_expr=
     |           +-FunctionCall(GoogleSQL:$equal(STRUCT<R_REGIONKEY UINT64>, STRUCT<R_REGIONKEY UINT64>) -> BOOL)
     |             +-MakeStruct
     |             | +-type=STRUCT<R_REGIONKEY UINT64>
     |             | +-field_list=
-    |             |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#9)
-    |             +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#11, is_correlated=TRUE)
+    |             |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#10)
+    |             +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#9, is_correlated=TRUE)
     +-input_scan=
       +-ProjectScan
-        +-column_list=[Nation.$Region$join_row#11]
+        +-column_list=[Nation.$Region$join_row#9]
         +-input_scan=
           +-ProjectScan
-            +-column_list=[Nation.$Region$join_row#11]
+            +-column_list=[Nation.$Region$join_row#9]
             +-expr_list=
-            | +-$Region$join_row#11 :=
+            | +-$Region$join_row#9 :=
             |   +-MakeStruct
             |     +-type=STRUCT<R_REGIONKEY UINT64>
             |     +-field_list=
@@ -171,24 +171,24 @@ QueryStmt
     |     +-type=STRING
     |     +-subquery_type=SCALAR
     |     +-parameter_list=
-    |     | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#11)
+    |     | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#9)
     |     +-subquery=
     |       +-FilterScan
-    |         +-column_list=[Region.R_NAME#10]
+    |         +-column_list=[Region.R_NAME#11]
     |         +-input_scan=
-    |         | +-TableScan(column_list=Region.[R_REGIONKEY#9, R_NAME#10], table=Region, table_column_list=[Region.R_REGIONKEY,Region.R_NAME])
+    |         | +-TableScan(column_list=Region.[R_REGIONKEY#10, R_NAME#11], table=Region, table_column_list=[Region.R_REGIONKEY,Region.R_NAME])
     |         +-filter_expr=
     |           +-FunctionCall(GoogleSQL:$equal(STRUCT<R_REGIONKEY UINT64>, STRUCT<R_REGIONKEY UINT64>) -> BOOL)
     |             +-MakeStruct
     |             | +-type=STRUCT<R_REGIONKEY UINT64>
     |             | +-field_list=
-    |             |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#9)
-    |             +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#11, is_correlated=TRUE)
+    |             |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#10)
+    |             +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#9, is_correlated=TRUE)
     +-input_scan=
       +-ProjectScan
-        +-column_list=Nation.[N_NAME#2, $Region$join_row#11]
+        +-column_list=Nation.[N_NAME#2, $Region$join_row#9]
         +-expr_list=
-        | +-$Region$join_row#11 :=
+        | +-$Region$join_row#9 :=
         |   +-MakeStruct
         |     +-type=STRUCT<R_REGIONKEY UINT64>
         |     +-field_list=
@@ -261,7 +261,7 @@ QueryStmt
     |     +-type=STRING
     |     +-subquery_type=SCALAR
     |     +-parameter_list=
-    |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order$join_row#35)
+    |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order$join_row#23)
     |     +-subquery=
     |       +-ProjectScan
     |         +-column_list=[$with_expr.injected#38]
@@ -271,29 +271,29 @@ QueryStmt
     |         |     +-type=STRING
     |         |     +-subquery_type=SCALAR
     |         |     +-parameter_list=
-    |         |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#32)
+    |         |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#33)
     |         |     +-subquery=
     |         |       +-FilterScan
-    |         |         +-column_list=[Nation.N_NAME#34]
+    |         |         +-column_list=[Nation.N_NAME#35]
     |         |         +-input_scan=
-    |         |         | +-TableScan(column_list=Nation.[N_NATIONKEY#33, N_NAME#34], table=Nation, table_column_list=[Nation.N_NATIONKEY,Nation.N_NAME])
+    |         |         | +-TableScan(column_list=Nation.[N_NATIONKEY#34, N_NAME#35], table=Nation, table_column_list=[Nation.N_NATIONKEY,Nation.N_NAME])
     |         |         +-filter_expr=
     |         |           +-FunctionCall(GoogleSQL:$equal(STRUCT<N_NATIONKEY UINT64>, STRUCT<N_NATIONKEY UINT64>) -> BOOL)
     |         |             +-MakeStruct
     |         |             | +-type=STRUCT<N_NATIONKEY UINT64>
     |         |             | +-field_list=
-    |         |             |   +-ColumnRef(type=UINT64, column=Nation.N_NATIONKEY#33)
-    |         |             +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#32, is_correlated=TRUE)
+    |         |             |   +-ColumnRef(type=UINT64, column=Nation.N_NATIONKEY#34)
+    |         |             +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#33, is_correlated=TRUE)
     |         +-input_scan=
     |           +-ProjectScan
-    |             +-column_list=[$with_expr.$with_col#32]
+    |             +-column_list=[$with_expr.$with_col#33]
     |             +-expr_list=
-    |             | +-$with_col#32 :=
+    |             | +-$with_col#33 :=
     |             |   +-SubqueryExpr
     |             |     +-type=STRUCT<N_NATIONKEY UINT64>
     |             |     +-subquery_type=SCALAR
     |             |     +-parameter_list=
-    |             |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order$join_row#35, is_correlated=TRUE)
+    |             |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order$join_row#23, is_correlated=TRUE)
     |             |     +-subquery=
     |             |       +-ProjectScan
     |             |         +-column_list=[$with_expr.injected#37]
@@ -303,68 +303,68 @@ QueryStmt
     |             |         |     +-type=STRUCT<N_NATIONKEY UINT64>
     |             |         |     +-subquery_type=SCALAR
     |             |         |     +-parameter_list=
-    |             |         |     | +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=$with_expr.$with_col#27)
+    |             |         |     | +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=$with_expr.$with_col#28)
     |             |         |     +-subquery=
     |             |         |       +-FilterScan
-    |             |         |         +-column_list=[Customer.$Nation$join_row#30]
+    |             |         |         +-column_list=[Customer.$Nation$join_row#31]
     |             |         |         +-input_scan=
     |             |         |         | +-ProjectScan
-    |             |         |         |   +-column_list=Customer.[C_CUSTKEY#28, $Nation$join_row#30]
+    |             |         |         |   +-column_list=Customer.[C_CUSTKEY#29, $Nation$join_row#31]
     |             |         |         |   +-expr_list=
-    |             |         |         |   | +-$Nation$join_row#30 :=
+    |             |         |         |   | +-$Nation$join_row#31 :=
     |             |         |         |   |   +-MakeStruct
     |             |         |         |   |     +-type=STRUCT<N_NATIONKEY UINT64>
     |             |         |         |   |     +-field_list=
-    |             |         |         |   |       +-ColumnRef(type=UINT64, column=Customer.C_NATIONKEY#31)
+    |             |         |         |   |       +-ColumnRef(type=UINT64, column=Customer.C_NATIONKEY#32)
     |             |         |         |   +-input_scan=
-    |             |         |         |     +-TableScan(column_list=Customer.[C_CUSTKEY#28, C_NATIONKEY#31], table=Customer, table_column_list=[Customer.C_CUSTKEY,Customer.C_NATIONKEY])
+    |             |         |         |     +-TableScan(column_list=Customer.[C_CUSTKEY#29, C_NATIONKEY#32], table=Customer, table_column_list=[Customer.C_CUSTKEY,Customer.C_NATIONKEY])
     |             |         |         +-filter_expr=
     |             |         |           +-FunctionCall(GoogleSQL:$equal(STRUCT<C_CUSTKEY UINT64>, STRUCT<C_CUSTKEY UINT64>) -> BOOL)
     |             |         |             +-MakeStruct
     |             |         |             | +-type=STRUCT<C_CUSTKEY UINT64>
     |             |         |             | +-field_list=
-    |             |         |             |   +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#28)
-    |             |         |             +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=$with_expr.$with_col#27, is_correlated=TRUE)
+    |             |         |             |   +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#29)
+    |             |         |             +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=$with_expr.$with_col#28, is_correlated=TRUE)
     |             |         +-input_scan=
     |             |           +-ProjectScan
-    |             |             +-column_list=[$with_expr.$with_col#27]
+    |             |             +-column_list=[$with_expr.$with_col#28]
     |             |             +-expr_list=
-    |             |             | +-$with_col#27 :=
+    |             |             | +-$with_col#28 :=
     |             |             |   +-SubqueryExpr
     |             |             |     +-type=STRUCT<C_CUSTKEY UINT64>
     |             |             |     +-subquery_type=SCALAR
     |             |             |     +-parameter_list=
-    |             |             |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order$join_row#35, is_correlated=TRUE)
+    |             |             |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order$join_row#23, is_correlated=TRUE)
     |             |             |     +-subquery=
     |             |             |       +-FilterScan
-    |             |             |         +-column_list=[Orders.$Customer$join_row#25]
+    |             |             |         +-column_list=[Orders.$Customer$join_row#26]
     |             |             |         +-input_scan=
     |             |             |         | +-ProjectScan
-    |             |             |         |   +-column_list=Orders.[O_ORDERKEY#23, $Customer$join_row#25]
+    |             |             |         |   +-column_list=Orders.[O_ORDERKEY#24, $Customer$join_row#26]
     |             |             |         |   +-expr_list=
-    |             |             |         |   | +-$Customer$join_row#25 :=
+    |             |             |         |   | +-$Customer$join_row#26 :=
     |             |             |         |   |   +-MakeStruct
     |             |             |         |   |     +-type=STRUCT<C_CUSTKEY UINT64>
     |             |             |         |   |     +-field_list=
-    |             |             |         |   |       +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#26)
+    |             |             |         |   |       +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#27)
     |             |             |         |   +-input_scan=
-    |             |             |         |     +-TableScan(column_list=Orders.[O_ORDERKEY#23, O_CUSTKEY#26], table=Orders, table_column_list=[Orders.O_ORDERKEY,Orders.O_CUSTKEY])
+    |             |             |         |     +-TableScan(column_list=Orders.[O_ORDERKEY#24, O_CUSTKEY#27], table=Orders, table_column_list=[Orders.O_ORDERKEY,Orders.O_CUSTKEY])
     |             |             |         +-filter_expr=
     |             |             |           +-FunctionCall(GoogleSQL:$equal(STRUCT<O_ORDERKEY UINT64>, STRUCT<O_ORDERKEY UINT64>) -> BOOL)
     |             |             |             +-MakeStruct
     |             |             |             | +-type=STRUCT<O_ORDERKEY UINT64>
     |             |             |             | +-field_list=
-    |             |             |             |   +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#23)
-    |             |             |             +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order$join_row#35, is_correlated=TRUE)
+    |             |             |             |   +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#24)
+    |             |             |             +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order$join_row#23, is_correlated=TRUE)
     |             |             +-input_scan=
     |             |               +-SingleRowScan
     |             +-input_scan=
     |               +-SingleRowScan
     +-input_scan=
       +-ProjectScan
-        +-column_list=[LineItem.$Order$join_row#35]
+        +-column_list=[LineItem.$Order$join_row#23]
         +-expr_list=
-        | +-$Order$join_row#35 :=
+        | +-$Order$join_row#23 :=
         |   +-MakeStruct
         |     +-type=STRUCT<O_ORDERKEY UINT64>
         |     +-field_list=
@@ -422,60 +422,60 @@ QueryStmt
     | |   +-type=UINT64
     | |   +-subquery_type=SCALAR
     | |   +-parameter_list=
-    | |   | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#16)
+    | |   | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#11)
     | |   +-subquery=
     | |     +-FilterScan
-    | |       +-column_list=[Region.R_REGIONKEY#11]
+    | |       +-column_list=[Region.R_REGIONKEY#12]
     | |       +-input_scan=
-    | |       | +-TableScan(column_list=[Region.R_REGIONKEY#11], table=Region, table_column_list=[Region.R_REGIONKEY])
-    | |       +-filter_expr=
-    | |         +-FunctionCall(GoogleSQL:$equal(STRUCT<R_REGIONKEY UINT64>, STRUCT<R_REGIONKEY UINT64>) -> BOOL)
-    | |           +-MakeStruct
-    | |           | +-type=STRUCT<R_REGIONKEY UINT64>
-    | |           | +-field_list=
-    | |           |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#11)
-    | |           +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#16, is_correlated=TRUE)
-    | +-R_NAME#9 :=
-    | | +-SubqueryExpr
-    | |   +-type=STRING
-    | |   +-subquery_type=SCALAR
-    | |   +-parameter_list=
-    | |   | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#16)
-    | |   +-subquery=
-    | |     +-FilterScan
-    | |       +-column_list=[Region.R_NAME#13]
-    | |       +-input_scan=
-    | |       | +-TableScan(column_list=Region.[R_REGIONKEY#12, R_NAME#13], table=Region, table_column_list=[Region.R_REGIONKEY,Region.R_NAME])
+    | |       | +-TableScan(column_list=[Region.R_REGIONKEY#12], table=Region, table_column_list=[Region.R_REGIONKEY])
     | |       +-filter_expr=
     | |         +-FunctionCall(GoogleSQL:$equal(STRUCT<R_REGIONKEY UINT64>, STRUCT<R_REGIONKEY UINT64>) -> BOOL)
     | |           +-MakeStruct
     | |           | +-type=STRUCT<R_REGIONKEY UINT64>
     | |           | +-field_list=
     | |           |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#12)
-    | |           +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#16, is_correlated=TRUE)
+    | |           +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#11, is_correlated=TRUE)
+    | +-R_NAME#9 :=
+    | | +-SubqueryExpr
+    | |   +-type=STRING
+    | |   +-subquery_type=SCALAR
+    | |   +-parameter_list=
+    | |   | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#11)
+    | |   +-subquery=
+    | |     +-FilterScan
+    | |       +-column_list=[Region.R_NAME#14]
+    | |       +-input_scan=
+    | |       | +-TableScan(column_list=Region.[R_REGIONKEY#13, R_NAME#14], table=Region, table_column_list=[Region.R_REGIONKEY,Region.R_NAME])
+    | |       +-filter_expr=
+    | |         +-FunctionCall(GoogleSQL:$equal(STRUCT<R_REGIONKEY UINT64>, STRUCT<R_REGIONKEY UINT64>) -> BOOL)
+    | |           +-MakeStruct
+    | |           | +-type=STRUCT<R_REGIONKEY UINT64>
+    | |           | +-field_list=
+    | |           |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#13)
+    | |           +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#11, is_correlated=TRUE)
     | +-R_COMMENT#10 :=
     |   +-SubqueryExpr
     |     +-type=STRING
     |     +-subquery_type=SCALAR
     |     +-parameter_list=
-    |     | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#16)
+    |     | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#11)
     |     +-subquery=
     |       +-FilterScan
-    |         +-column_list=[Region.R_COMMENT#15]
+    |         +-column_list=[Region.R_COMMENT#16]
     |         +-input_scan=
-    |         | +-TableScan(column_list=Region.[R_REGIONKEY#14, R_COMMENT#15], table=Region, table_column_list=[Region.R_REGIONKEY,Region.R_COMMENT])
+    |         | +-TableScan(column_list=Region.[R_REGIONKEY#15, R_COMMENT#16], table=Region, table_column_list=[Region.R_REGIONKEY,Region.R_COMMENT])
     |         +-filter_expr=
     |           +-FunctionCall(GoogleSQL:$equal(STRUCT<R_REGIONKEY UINT64>, STRUCT<R_REGIONKEY UINT64>) -> BOOL)
     |             +-MakeStruct
     |             | +-type=STRUCT<R_REGIONKEY UINT64>
     |             | +-field_list=
-    |             |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#14)
-    |             +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#16, is_correlated=TRUE)
+    |             |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#15)
+    |             +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#11, is_correlated=TRUE)
     +-input_scan=
       +-ProjectScan
-        +-column_list=[Nation.$Region$join_row#16]
+        +-column_list=[Nation.$Region$join_row#11]
         +-expr_list=
-        | +-$Region$join_row#16 :=
+        | +-$Region$join_row#11 :=
         |   +-MakeStruct
         |     +-type=STRUCT<R_REGIONKEY UINT64>
         |     +-field_list=
@@ -526,42 +526,42 @@ QueryStmt
     | |   +-type=UINT64
     | |   +-subquery_type=SCALAR
     | |   +-parameter_list=
-    | |   | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#13)
+    | |   | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#10)
     | |   +-subquery=
     | |     +-FilterScan
-    | |       +-column_list=[Region.R_REGIONKEY#10]
+    | |       +-column_list=[Region.R_REGIONKEY#11]
     | |       +-input_scan=
-    | |       | +-TableScan(column_list=[Region.R_REGIONKEY#10], table=Region, table_column_list=[Region.R_REGIONKEY])
+    | |       | +-TableScan(column_list=[Region.R_REGIONKEY#11], table=Region, table_column_list=[Region.R_REGIONKEY])
     | |       +-filter_expr=
     | |         +-FunctionCall(GoogleSQL:$equal(STRUCT<R_REGIONKEY UINT64>, STRUCT<R_REGIONKEY UINT64>) -> BOOL)
     | |           +-MakeStruct
     | |           | +-type=STRUCT<R_REGIONKEY UINT64>
     | |           | +-field_list=
-    | |           |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#10)
-    | |           +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#13, is_correlated=TRUE)
+    | |           |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#11)
+    | |           +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#10, is_correlated=TRUE)
     | +-R_NAME#9 :=
     |   +-SubqueryExpr
     |     +-type=STRING
     |     +-subquery_type=SCALAR
     |     +-parameter_list=
-    |     | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#13)
+    |     | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#10)
     |     +-subquery=
     |       +-FilterScan
-    |         +-column_list=[Region.R_NAME#12]
+    |         +-column_list=[Region.R_NAME#13]
     |         +-input_scan=
-    |         | +-TableScan(column_list=Region.[R_REGIONKEY#11, R_NAME#12], table=Region, table_column_list=[Region.R_REGIONKEY,Region.R_NAME])
+    |         | +-TableScan(column_list=Region.[R_REGIONKEY#12, R_NAME#13], table=Region, table_column_list=[Region.R_REGIONKEY,Region.R_NAME])
     |         +-filter_expr=
     |           +-FunctionCall(GoogleSQL:$equal(STRUCT<R_REGIONKEY UINT64>, STRUCT<R_REGIONKEY UINT64>) -> BOOL)
     |             +-MakeStruct
     |             | +-type=STRUCT<R_REGIONKEY UINT64>
     |             | +-field_list=
-    |             |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#11)
-    |             +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#13, is_correlated=TRUE)
+    |             |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#12)
+    |             +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#10, is_correlated=TRUE)
     +-input_scan=
       +-ProjectScan
-        +-column_list=[Nation.$Region$join_row#13]
+        +-column_list=[Nation.$Region$join_row#10]
         +-expr_list=
-        | +-$Region$join_row#13 :=
+        | +-$Region$join_row#10 :=
         |   +-MakeStruct
         |     +-type=STRUCT<R_REGIONKEY UINT64>
         |     +-field_list=
@@ -614,7 +614,7 @@ QueryStmt
     |     +-type=ARRAY<DATE>
     |     +-subquery_type=SCALAR
     |     +-parameter_list=
-    |     | +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#18)
+    |     | +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#16)
     |     +-subquery=
     |       +-ProjectScan
     |         +-column_list=[$with_expr.injected#21]
@@ -622,13 +622,13 @@ QueryStmt
     |         | +-injected#21 :=
     |         |   +-FunctionCall(GoogleSQL:if(BOOL, ARRAY<DATE>, ARRAY<DATE>) -> ARRAY<DATE>)
     |         |     +-FunctionCall(GoogleSQL:$is_null(STRUCT<O_CUSTKEY UINT64>) -> BOOL)
-    |         |     | +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=$flatten_input.$injected$join_multirow#20)
+    |         |     | +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=$flatten_input.$injected$join_multirow#15)
     |         |     +-Literal(type=ARRAY<DATE>, value=NULL)
     |         |     +-SubqueryExpr
     |         |       +-type=ARRAY<DATE>
     |         |       +-subquery_type=ARRAY
     |         |       +-parameter_list=
-    |         |       | +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=$flatten_input.$injected$join_multirow#20)
+    |         |       | +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=$flatten_input.$injected$join_multirow#15)
     |         |       +-subquery=
     |         |         +-ProjectScan
     |         |           +-column_list=[$flatten.injected#14]
@@ -637,49 +637,49 @@ QueryStmt
     |         |           |   +-GetStructField
     |         |           |     +-type=DATE
     |         |           |     +-expr=
-    |         |           |     | +-ColumnRef(type=STRUCT<O_ORDERDATE DATE>, column=$flatten.$injected$scanrow#15)
+    |         |           |     | +-ColumnRef(type=STRUCT<O_ORDERDATE DATE>, column=$flatten.$injected$scanrow#17)
     |         |           |     +-field_idx=0
     |         |           +-input_scan=
     |         |             +-JoinScan
-    |         |               +-column_list=[$flatten.$injected$scanrow#15]
+    |         |               +-column_list=[$flatten.$injected$scanrow#17]
     |         |               +-left_scan=
     |         |               | +-SingleRowScan
     |         |               +-right_scan=
     |         |               | +-ProjectScan
-    |         |               |   +-column_list=[Orders.O_CUSTKEY#16, $flatten.$injected$scanrow#15]
+    |         |               |   +-column_list=[Orders.O_CUSTKEY#18, $flatten.$injected$scanrow#17]
     |         |               |   +-expr_list=
-    |         |               |   | +-$injected$scanrow#15 :=
+    |         |               |   | +-$injected$scanrow#17 :=
     |         |               |   |   +-MakeStruct
     |         |               |   |     +-type=STRUCT<O_ORDERDATE DATE>
     |         |               |   |     +-field_list=
-    |         |               |   |       +-ColumnRef(type=DATE, column=Orders.O_ORDERDATE#17)
+    |         |               |   |       +-ColumnRef(type=DATE, column=Orders.O_ORDERDATE#19)
     |         |               |   +-input_scan=
-    |         |               |     +-TableScan(column_list=Orders.[O_CUSTKEY#16, O_ORDERDATE#17], table=Orders, table_column_list=[Orders.O_CUSTKEY,Orders.O_ORDERDATE])
+    |         |               |     +-TableScan(column_list=Orders.[O_CUSTKEY#18, O_ORDERDATE#19], table=Orders, table_column_list=[Orders.O_CUSTKEY,Orders.O_ORDERDATE])
     |         |               +-join_expr=
     |         |                 +-FunctionCall(GoogleSQL:$equal(STRUCT<O_CUSTKEY UINT64>, STRUCT<O_CUSTKEY UINT64>) -> BOOL)
     |         |                   +-MakeStruct
     |         |                   | +-type=STRUCT<O_CUSTKEY UINT64>
     |         |                   | +-field_list=
-    |         |                   |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#16)
-    |         |                   +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=$flatten_input.$injected$join_multirow#20, is_correlated=TRUE)
+    |         |                   |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#18)
+    |         |                   +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=$flatten_input.$injected$join_multirow#15, is_correlated=TRUE)
     |         +-input_scan=
     |           +-ProjectScan
-    |             +-column_list=[$flatten_input.$injected$join_multirow#20]
+    |             +-column_list=[$flatten_input.$injected$join_multirow#15]
     |             +-expr_list=
-    |             | +-$injected$join_multirow#20 := ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#18, is_correlated=TRUE)
+    |             | +-$injected$join_multirow#15 := ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#16, is_correlated=TRUE)
     |             +-input_scan=
     |               +-SingleRowScan
     +-input_scan=
       +-ProjectScan
-        +-column_list=[Customer.$Orders$join_multirow#18]
+        +-column_list=[Customer.$Orders$join_multirow#16]
         +-expr_list=
-        | +-$Orders$join_multirow#18 :=
+        | +-$Orders$join_multirow#16 :=
         |   +-MakeStruct
         |     +-type=STRUCT<O_CUSTKEY UINT64>
         |     +-field_list=
-        |       +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#19)
+        |       +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#20)
         +-input_scan=
-          +-TableScan(column_list=[Customer.C_CUSTKEY#19], table=Customer, alias="c", table_column_list=[Customer.C_CUSTKEY])
+          +-TableScan(column_list=[Customer.C_CUSTKEY#20], table=Customer, alias="c", table_column_list=[Customer.C_CUSTKEY])
 ==
 
 # FLATTEN through an N:1 ROW join column.
@@ -720,7 +720,7 @@ QueryStmt
     |     +-type=ARRAY<STRING>
     |     +-subquery_type=SCALAR
     |     +-parameter_list=
-    |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=Customer.$Nation$join_row#18)
+    |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=Customer.$Nation$join_row#16)
     |     +-subquery=
     |       +-ProjectScan
     |         +-column_list=[$with_expr.injected#21]
@@ -728,13 +728,13 @@ QueryStmt
     |         | +-injected#21 :=
     |         |   +-FunctionCall(GoogleSQL:if(BOOL, ARRAY<STRING>, ARRAY<STRING>) -> ARRAY<STRING>)
     |         |     +-FunctionCall(GoogleSQL:$is_null(STRUCT<N_NATIONKEY UINT64>) -> BOOL)
-    |         |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$flatten_input.$injected$join_row#20)
+    |         |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$flatten_input.$injected$join_row#15)
     |         |     +-Literal(type=ARRAY<STRING>, value=NULL)
     |         |     +-SubqueryExpr
     |         |       +-type=ARRAY<STRING>
     |         |       +-subquery_type=ARRAY
     |         |       +-parameter_list=
-    |         |       | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$flatten_input.$injected$join_row#20)
+    |         |       | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$flatten_input.$injected$join_row#15)
     |         |       +-subquery=
     |         |         +-ProjectScan
     |         |           +-column_list=[$flatten.injected#14]
@@ -743,49 +743,49 @@ QueryStmt
     |         |           |   +-GetStructField
     |         |           |     +-type=STRING
     |         |           |     +-expr=
-    |         |           |     | +-ColumnRef(type=STRUCT<N_NAME STRING>, column=$flatten.$injected$scanrow#15)
+    |         |           |     | +-ColumnRef(type=STRUCT<N_NAME STRING>, column=$flatten.$injected$scanrow#17)
     |         |           |     +-field_idx=0
     |         |           +-input_scan=
     |         |             +-JoinScan
-    |         |               +-column_list=[$flatten.$injected$scanrow#15]
+    |         |               +-column_list=[$flatten.$injected$scanrow#17]
     |         |               +-left_scan=
     |         |               | +-SingleRowScan
     |         |               +-right_scan=
     |         |               | +-ProjectScan
-    |         |               |   +-column_list=[Nation.N_NATIONKEY#16, $flatten.$injected$scanrow#15]
+    |         |               |   +-column_list=[Nation.N_NATIONKEY#18, $flatten.$injected$scanrow#17]
     |         |               |   +-expr_list=
-    |         |               |   | +-$injected$scanrow#15 :=
+    |         |               |   | +-$injected$scanrow#17 :=
     |         |               |   |   +-MakeStruct
     |         |               |   |     +-type=STRUCT<N_NAME STRING>
     |         |               |   |     +-field_list=
-    |         |               |   |       +-ColumnRef(type=STRING, column=Nation.N_NAME#17)
+    |         |               |   |       +-ColumnRef(type=STRING, column=Nation.N_NAME#19)
     |         |               |   +-input_scan=
-    |         |               |     +-TableScan(column_list=Nation.[N_NATIONKEY#16, N_NAME#17], table=Nation, table_column_list=[Nation.N_NATIONKEY,Nation.N_NAME])
+    |         |               |     +-TableScan(column_list=Nation.[N_NATIONKEY#18, N_NAME#19], table=Nation, table_column_list=[Nation.N_NATIONKEY,Nation.N_NAME])
     |         |               +-join_expr=
     |         |                 +-FunctionCall(GoogleSQL:$equal(STRUCT<N_NATIONKEY UINT64>, STRUCT<N_NATIONKEY UINT64>) -> BOOL)
     |         |                   +-MakeStruct
     |         |                   | +-type=STRUCT<N_NATIONKEY UINT64>
     |         |                   | +-field_list=
-    |         |                   |   +-ColumnRef(type=UINT64, column=Nation.N_NATIONKEY#16)
-    |         |                   +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$flatten_input.$injected$join_row#20, is_correlated=TRUE)
+    |         |                   |   +-ColumnRef(type=UINT64, column=Nation.N_NATIONKEY#18)
+    |         |                   +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$flatten_input.$injected$join_row#15, is_correlated=TRUE)
     |         +-input_scan=
     |           +-ProjectScan
-    |             +-column_list=[$flatten_input.$injected$join_row#20]
+    |             +-column_list=[$flatten_input.$injected$join_row#15]
     |             +-expr_list=
-    |             | +-$injected$join_row#20 := ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=Customer.$Nation$join_row#18, is_correlated=TRUE)
+    |             | +-$injected$join_row#15 := ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=Customer.$Nation$join_row#16, is_correlated=TRUE)
     |             +-input_scan=
     |               +-SingleRowScan
     +-input_scan=
       +-ProjectScan
-        +-column_list=[Customer.$Nation$join_row#18]
+        +-column_list=[Customer.$Nation$join_row#16]
         +-expr_list=
-        | +-$Nation$join_row#18 :=
+        | +-$Nation$join_row#16 :=
         |   +-MakeStruct
         |     +-type=STRUCT<N_NATIONKEY UINT64>
         |     +-field_list=
-        |       +-ColumnRef(type=UINT64, column=Customer.C_NATIONKEY#19)
+        |       +-ColumnRef(type=UINT64, column=Customer.C_NATIONKEY#20)
         +-input_scan=
-          +-TableScan(column_list=[Customer.C_NATIONKEY#19], table=Customer, alias="c", table_column_list=[Customer.C_NATIONKEY])
+          +-TableScan(column_list=[Customer.C_NATIONKEY#20], table=Customer, alias="c", table_column_list=[Customer.C_NATIONKEY])
 ==
 
 # Multi-step FLATTEN with ROWs and MULTIROWS.
@@ -842,7 +842,7 @@ QueryStmt
     |     +-type=ARRAY<STRING>
     |     +-subquery_type=SCALAR
     |     +-parameter_list=
-    |     | +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#31)
+    |     | +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#19)
     |     +-subquery=
     |       +-ProjectScan
     |         +-column_list=[$with_expr.injected#34]
@@ -850,13 +850,13 @@ QueryStmt
     |         | +-injected#34 :=
     |         |   +-FunctionCall(GoogleSQL:if(BOOL, ARRAY<STRING>, ARRAY<STRING>) -> ARRAY<STRING>)
     |         |     +-FunctionCall(GoogleSQL:$is_null(STRUCT<O_CUSTKEY UINT64>) -> BOOL)
-    |         |     | +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=$flatten_input.$injected$join_multirow#33)
+    |         |     | +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=$flatten_input.$injected$join_multirow#18)
     |         |     +-Literal(type=ARRAY<STRING>, value=NULL)
     |         |     +-SubqueryExpr
     |         |       +-type=ARRAY<STRING>
     |         |       +-subquery_type=ARRAY
     |         |       +-parameter_list=
-    |         |       | +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=$flatten_input.$injected$join_multirow#33)
+    |         |       | +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=$flatten_input.$injected$join_multirow#18)
     |         |       +-subquery=
     |         |         +-ProjectScan
     |         |           +-column_list=[$flatten.injected#17]
@@ -865,72 +865,72 @@ QueryStmt
     |         |           |   +-GetStructField
     |         |           |     +-type=STRING
     |         |           |     +-expr=
-    |         |           |     | +-ColumnRef(type=STRUCT<P_NAME STRING>, column=$flatten.$injected$scanrow#18)
+    |         |           |     | +-ColumnRef(type=STRUCT<P_NAME STRING>, column=$flatten.$injected$scanrow#20)
     |         |           |     +-field_idx=0
     |         |           +-input_scan=
     |         |             +-JoinScan
-    |         |               +-column_list=$flatten.[$injected$scanrow#20, $injected$scanrow#23, $injected$scanrow#28, $injected$scanrow#18]
+    |         |               +-column_list=$flatten.[$injected$scanrow#21, $injected$scanrow#24, $injected$scanrow#28, $injected$scanrow#20]
     |         |               +-left_scan=
     |         |               | +-JoinScan
-    |         |               |   +-column_list=$flatten.[$injected$scanrow#20, $injected$scanrow#23, $injected$scanrow#28]
+    |         |               |   +-column_list=$flatten.[$injected$scanrow#21, $injected$scanrow#24, $injected$scanrow#28]
     |         |               |   +-left_scan=
     |         |               |   | +-JoinScan
-    |         |               |   |   +-column_list=$flatten.[$injected$scanrow#20, $injected$scanrow#23]
+    |         |               |   |   +-column_list=$flatten.[$injected$scanrow#21, $injected$scanrow#24]
     |         |               |   |   +-left_scan=
     |         |               |   |   | +-JoinScan
-    |         |               |   |   |   +-column_list=[$flatten.$injected$scanrow#20]
+    |         |               |   |   |   +-column_list=[$flatten.$injected$scanrow#21]
     |         |               |   |   |   +-left_scan=
     |         |               |   |   |   | +-SingleRowScan
     |         |               |   |   |   +-right_scan=
     |         |               |   |   |   | +-ProjectScan
-    |         |               |   |   |   |   +-column_list=[Orders.O_CUSTKEY#19, $flatten.$injected$scanrow#20]
+    |         |               |   |   |   |   +-column_list=[Orders.O_CUSTKEY#22, $flatten.$injected$scanrow#21]
     |         |               |   |   |   |   +-expr_list=
-    |         |               |   |   |   |   | +-$injected$scanrow#20 :=
+    |         |               |   |   |   |   | +-$injected$scanrow#21 :=
     |         |               |   |   |   |   |   +-MakeStruct
     |         |               |   |   |   |   |     +-type=STRUCT<LineItems STRUCT<L_ORDERKEY UINT64>>
     |         |               |   |   |   |   |     +-field_list=
     |         |               |   |   |   |   |       +-MakeStruct
     |         |               |   |   |   |   |         +-type=STRUCT<L_ORDERKEY UINT64>
     |         |               |   |   |   |   |         +-field_list=
-    |         |               |   |   |   |   |           +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#21)
+    |         |               |   |   |   |   |           +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#23)
     |         |               |   |   |   |   +-input_scan=
-    |         |               |   |   |   |     +-TableScan(column_list=Orders.[O_CUSTKEY#19, O_ORDERKEY#21], table=Orders, table_column_list=[Orders.O_CUSTKEY,Orders.O_ORDERKEY])
+    |         |               |   |   |   |     +-TableScan(column_list=Orders.[O_CUSTKEY#22, O_ORDERKEY#23], table=Orders, table_column_list=[Orders.O_CUSTKEY,Orders.O_ORDERKEY])
     |         |               |   |   |   +-join_expr=
     |         |               |   |   |     +-FunctionCall(GoogleSQL:$equal(STRUCT<O_CUSTKEY UINT64>, STRUCT<O_CUSTKEY UINT64>) -> BOOL)
     |         |               |   |   |       +-MakeStruct
     |         |               |   |   |       | +-type=STRUCT<O_CUSTKEY UINT64>
     |         |               |   |   |       | +-field_list=
-    |         |               |   |   |       |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#19)
-    |         |               |   |   |       +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=$flatten_input.$injected$join_multirow#33, is_correlated=TRUE)
+    |         |               |   |   |       |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#22)
+    |         |               |   |   |       +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=$flatten_input.$injected$join_multirow#18, is_correlated=TRUE)
     |         |               |   |   +-right_scan=
     |         |               |   |   | +-ProjectScan
-    |         |               |   |   |   +-column_list=[LineItem.L_ORDERKEY#22, $flatten.$injected$scanrow#23]
+    |         |               |   |   |   +-column_list=[LineItem.L_ORDERKEY#25, $flatten.$injected$scanrow#24]
     |         |               |   |   |   +-expr_list=
-    |         |               |   |   |   | +-$injected$scanrow#23 :=
+    |         |               |   |   |   | +-$injected$scanrow#24 :=
     |         |               |   |   |   |   +-MakeStruct
     |         |               |   |   |   |     +-type=STRUCT<PartSupp STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>>
     |         |               |   |   |   |     +-field_list=
     |         |               |   |   |   |       +-MakeStruct
     |         |               |   |   |   |         +-type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>
     |         |               |   |   |   |         +-field_list=
-    |         |               |   |   |   |           +-ColumnRef(type=UINT64, column=LineItem.L_PARTKEY#24)
-    |         |               |   |   |   |           +-ColumnRef(type=UINT64, column=LineItem.L_SUPPKEY#25)
+    |         |               |   |   |   |           +-ColumnRef(type=UINT64, column=LineItem.L_PARTKEY#26)
+    |         |               |   |   |   |           +-ColumnRef(type=UINT64, column=LineItem.L_SUPPKEY#27)
     |         |               |   |   |   +-input_scan=
-    |         |               |   |   |     +-TableScan(column_list=LineItem.[L_ORDERKEY#22, L_PARTKEY#24, L_SUPPKEY#25], table=LineItem, table_column_list=[LineItem.L_ORDERKEY,LineItem.L_PARTKEY,LineItem.L_SUPPKEY])
+    |         |               |   |   |     +-TableScan(column_list=LineItem.[L_ORDERKEY#25, L_PARTKEY#26, L_SUPPKEY#27], table=LineItem, table_column_list=[LineItem.L_ORDERKEY,LineItem.L_PARTKEY,LineItem.L_SUPPKEY])
     |         |               |   |   +-join_expr=
     |         |               |   |     +-FunctionCall(GoogleSQL:$equal(STRUCT<L_ORDERKEY UINT64>, STRUCT<L_ORDERKEY UINT64>) -> BOOL)
     |         |               |   |       +-MakeStruct
     |         |               |   |       | +-type=STRUCT<L_ORDERKEY UINT64>
     |         |               |   |       | +-field_list=
-    |         |               |   |       |   +-ColumnRef(type=UINT64, column=LineItem.L_ORDERKEY#22)
+    |         |               |   |       |   +-ColumnRef(type=UINT64, column=LineItem.L_ORDERKEY#25)
     |         |               |   |       +-GetStructField
     |         |               |   |         +-type=STRUCT<L_ORDERKEY UINT64>
     |         |               |   |         +-expr=
-    |         |               |   |         | +-ColumnRef(type=STRUCT<LineItems STRUCT<L_ORDERKEY UINT64>>, column=$flatten.$injected$scanrow#20)
+    |         |               |   |         | +-ColumnRef(type=STRUCT<LineItems STRUCT<L_ORDERKEY UINT64>>, column=$flatten.$injected$scanrow#21)
     |         |               |   |         +-field_idx=0
     |         |               |   +-right_scan=
     |         |               |   | +-ProjectScan
-    |         |               |   |   +-column_list=[PartSupp.PS_PARTKEY#26, PartSupp.PS_SUPPKEY#27, $flatten.$injected$scanrow#28]
+    |         |               |   |   +-column_list=[PartSupp.PS_PARTKEY#29, PartSupp.PS_SUPPKEY#30, $flatten.$injected$scanrow#28]
     |         |               |   |   +-expr_list=
     |         |               |   |   | +-$injected$scanrow#28 :=
     |         |               |   |   |   +-MakeStruct
@@ -939,38 +939,38 @@ QueryStmt
     |         |               |   |   |       +-MakeStruct
     |         |               |   |   |         +-type=STRUCT<P_PARTKEY UINT64>
     |         |               |   |   |         +-field_list=
-    |         |               |   |   |           +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#26)
+    |         |               |   |   |           +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#29)
     |         |               |   |   +-input_scan=
-    |         |               |   |     +-TableScan(column_list=PartSupp.[PS_PARTKEY#26, PS_SUPPKEY#27], table=PartSupp, table_column_list=[PartSupp.PS_PARTKEY,PartSupp.PS_SUPPKEY])
+    |         |               |   |     +-TableScan(column_list=PartSupp.[PS_PARTKEY#29, PS_SUPPKEY#30], table=PartSupp, table_column_list=[PartSupp.PS_PARTKEY,PartSupp.PS_SUPPKEY])
     |         |               |   +-join_expr=
     |         |               |     +-FunctionCall(GoogleSQL:$equal(STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>) -> BOOL)
     |         |               |       +-MakeStruct
     |         |               |       | +-type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>
     |         |               |       | +-field_list=
-    |         |               |       |   +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#26)
-    |         |               |       |   +-ColumnRef(type=UINT64, column=PartSupp.PS_SUPPKEY#27)
+    |         |               |       |   +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#29)
+    |         |               |       |   +-ColumnRef(type=UINT64, column=PartSupp.PS_SUPPKEY#30)
     |         |               |       +-GetStructField
     |         |               |         +-type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>
     |         |               |         +-expr=
-    |         |               |         | +-ColumnRef(type=STRUCT<PartSupp STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>>, column=$flatten.$injected$scanrow#23)
+    |         |               |         | +-ColumnRef(type=STRUCT<PartSupp STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>>, column=$flatten.$injected$scanrow#24)
     |         |               |         +-field_idx=0
     |         |               +-right_scan=
     |         |               | +-ProjectScan
-    |         |               |   +-column_list=[Part.P_PARTKEY#29, $flatten.$injected$scanrow#18]
+    |         |               |   +-column_list=[Part.P_PARTKEY#31, $flatten.$injected$scanrow#20]
     |         |               |   +-expr_list=
-    |         |               |   | +-$injected$scanrow#18 :=
+    |         |               |   | +-$injected$scanrow#20 :=
     |         |               |   |   +-MakeStruct
     |         |               |   |     +-type=STRUCT<P_NAME STRING>
     |         |               |   |     +-field_list=
-    |         |               |   |       +-ColumnRef(type=STRING, column=Part.P_NAME#30)
+    |         |               |   |       +-ColumnRef(type=STRING, column=Part.P_NAME#32)
     |         |               |   +-input_scan=
-    |         |               |     +-TableScan(column_list=Part.[P_PARTKEY#29, P_NAME#30], table=Part, table_column_list=[Part.P_PARTKEY,Part.P_NAME])
+    |         |               |     +-TableScan(column_list=Part.[P_PARTKEY#31, P_NAME#32], table=Part, table_column_list=[Part.P_PARTKEY,Part.P_NAME])
     |         |               +-join_expr=
     |         |                 +-FunctionCall(GoogleSQL:$equal(STRUCT<P_PARTKEY UINT64>, STRUCT<P_PARTKEY UINT64>) -> BOOL)
     |         |                   +-MakeStruct
     |         |                   | +-type=STRUCT<P_PARTKEY UINT64>
     |         |                   | +-field_list=
-    |         |                   |   +-ColumnRef(type=UINT64, column=Part.P_PARTKEY#29)
+    |         |                   |   +-ColumnRef(type=UINT64, column=Part.P_PARTKEY#31)
     |         |                   +-GetStructField
     |         |                     +-type=STRUCT<P_PARTKEY UINT64>
     |         |                     +-expr=
@@ -978,22 +978,22 @@ QueryStmt
     |         |                     +-field_idx=0
     |         +-input_scan=
     |           +-ProjectScan
-    |             +-column_list=[$flatten_input.$injected$join_multirow#33]
+    |             +-column_list=[$flatten_input.$injected$join_multirow#18]
     |             +-expr_list=
-    |             | +-$injected$join_multirow#33 := ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#31, is_correlated=TRUE)
+    |             | +-$injected$join_multirow#18 := ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#19, is_correlated=TRUE)
     |             +-input_scan=
     |               +-SingleRowScan
     +-input_scan=
       +-ProjectScan
-        +-column_list=[Customer.$Orders$join_multirow#31]
+        +-column_list=[Customer.$Orders$join_multirow#19]
         +-expr_list=
-        | +-$Orders$join_multirow#31 :=
+        | +-$Orders$join_multirow#19 :=
         |   +-MakeStruct
         |     +-type=STRUCT<O_CUSTKEY UINT64>
         |     +-field_list=
-        |       +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#32)
+        |       +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#33)
         +-input_scan=
-          +-TableScan(column_list=[Customer.C_CUSTKEY#32], table=Customer, alias="c", table_column_list=[Customer.C_CUSTKEY])
+          +-TableScan(column_list=[Customer.C_CUSTKEY#33], table=Customer, alias="c", table_column_list=[Customer.C_CUSTKEY])
 ==
 
 # The FLATTEN path cannot currently end with a row type (which would make
@@ -1273,29 +1273,29 @@ QueryStmt
     |     +-field_idx=0
     +-input_scan=
       +-ProjectScan
-        +-column_list=[Customer.C_NAME#2, Customer.$Orders$join_multirow#16, $array.$l$scanrow#15]
+        +-column_list=[Customer.C_NAME#2, Customer.$Orders$join_multirow#17, $array.$l$scanrow#15]
         +-expr_list=
-        | +-$l$scanrow#15 := ColumnRef(type=STRUCT<L_QUANTITY DOUBLE>, column=$flatten.$injected$scanrow#22)
+        | +-$l$scanrow#15 := ColumnRef(type=STRUCT<L_QUANTITY DOUBLE>, column=$flatten.$injected$scanrow#16)
         +-input_scan=
           +-JoinScan
-            +-column_list=[Customer.C_NAME#2, Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#19, $flatten.$injected$scanrow#22]
+            +-column_list=[Customer.C_NAME#2, Customer.$Orders$join_multirow#17, $flatten.$injected$scanrow#19, $flatten.$injected$scanrow#16]
             +-left_scan=
             | +-JoinScan
-            |   +-column_list=[Customer.C_NAME#2, Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#19]
+            |   +-column_list=[Customer.C_NAME#2, Customer.$Orders$join_multirow#17, $flatten.$injected$scanrow#19]
             |   +-left_scan=
             |   | +-ProjectScan
-            |   |   +-column_list=Customer.[C_NAME#2, $Orders$join_multirow#16]
+            |   |   +-column_list=Customer.[C_NAME#2, $Orders$join_multirow#17]
             |   |   +-expr_list=
-            |   |   | +-$Orders$join_multirow#16 :=
+            |   |   | +-$Orders$join_multirow#17 :=
             |   |   |   +-MakeStruct
             |   |   |     +-type=STRUCT<O_CUSTKEY UINT64>
             |   |   |     +-field_list=
-            |   |   |       +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#17)
+            |   |   |       +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#18)
             |   |   +-input_scan=
-            |   |     +-TableScan(column_list=Customer.[C_NAME#2, C_CUSTKEY#17], table=Customer, alias="c", table_column_list=[Customer.C_NAME,Customer.C_CUSTKEY])
+            |   |     +-TableScan(column_list=Customer.[C_NAME#2, C_CUSTKEY#18], table=Customer, alias="c", table_column_list=[Customer.C_NAME,Customer.C_CUSTKEY])
             |   +-right_scan=
             |   | +-ProjectScan
-            |   |   +-column_list=[Orders.O_CUSTKEY#18, $flatten.$injected$scanrow#19]
+            |   |   +-column_list=[Orders.O_CUSTKEY#20, $flatten.$injected$scanrow#19]
             |   |   +-expr_list=
             |   |   | +-$injected$scanrow#19 :=
             |   |   |   +-MakeStruct
@@ -1304,33 +1304,33 @@ QueryStmt
             |   |   |       +-MakeStruct
             |   |   |         +-type=STRUCT<L_ORDERKEY UINT64>
             |   |   |         +-field_list=
-            |   |   |           +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#20)
+            |   |   |           +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#21)
             |   |   +-input_scan=
-            |   |     +-TableScan(column_list=Orders.[O_CUSTKEY#18, O_ORDERKEY#20], table=Orders, table_column_list=[Orders.O_CUSTKEY,Orders.O_ORDERKEY])
+            |   |     +-TableScan(column_list=Orders.[O_CUSTKEY#20, O_ORDERKEY#21], table=Orders, table_column_list=[Orders.O_CUSTKEY,Orders.O_ORDERKEY])
             |   +-join_expr=
             |     +-FunctionCall(GoogleSQL:$equal(STRUCT<O_CUSTKEY UINT64>, STRUCT<O_CUSTKEY UINT64>) -> BOOL)
             |       +-MakeStruct
             |       | +-type=STRUCT<O_CUSTKEY UINT64>
             |       | +-field_list=
-            |       |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#18)
-            |       +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#16)
+            |       |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#20)
+            |       +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#17)
             +-right_scan=
             | +-ProjectScan
-            |   +-column_list=[LineItem.L_ORDERKEY#21, $flatten.$injected$scanrow#22]
+            |   +-column_list=[LineItem.L_ORDERKEY#22, $flatten.$injected$scanrow#16]
             |   +-expr_list=
-            |   | +-$injected$scanrow#22 :=
+            |   | +-$injected$scanrow#16 :=
             |   |   +-MakeStruct
             |   |     +-type=STRUCT<L_QUANTITY DOUBLE>
             |   |     +-field_list=
             |   |       +-ColumnRef(type=DOUBLE, column=LineItem.L_QUANTITY#23)
             |   +-input_scan=
-            |     +-TableScan(column_list=LineItem.[L_ORDERKEY#21, L_QUANTITY#23], table=LineItem, table_column_list=[LineItem.L_ORDERKEY,LineItem.L_QUANTITY])
+            |     +-TableScan(column_list=LineItem.[L_ORDERKEY#22, L_QUANTITY#23], table=LineItem, table_column_list=[LineItem.L_ORDERKEY,LineItem.L_QUANTITY])
             +-join_expr=
               +-FunctionCall(GoogleSQL:$equal(STRUCT<L_ORDERKEY UINT64>, STRUCT<L_ORDERKEY UINT64>) -> BOOL)
                 +-MakeStruct
                 | +-type=STRUCT<L_ORDERKEY UINT64>
                 | +-field_list=
-                |   +-ColumnRef(type=UINT64, column=LineItem.L_ORDERKEY#21)
+                |   +-ColumnRef(type=UINT64, column=LineItem.L_ORDERKEY#22)
                 +-GetStructField
                   +-type=STRUCT<L_ORDERKEY UINT64>
                   +-expr=
@@ -1390,7 +1390,7 @@ QueryStmt
         | +-q#11 := ColumnRef(type=DOUBLE, column=$flatten.injected#14)
         +-input_scan=
           +-ProjectScan
-            +-column_list=[Customer.C_NAME#2, Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#19, $flatten.$injected$scanrow#15, $flatten.injected#14]
+            +-column_list=[Customer.C_NAME#2, Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#18, $flatten.$injected$scanrow#15, $flatten.injected#14]
             +-expr_list=
             | +-injected#14 :=
             |   +-GetStructField
@@ -1400,10 +1400,10 @@ QueryStmt
             |     +-field_idx=0
             +-input_scan=
               +-JoinScan
-                +-column_list=[Customer.C_NAME#2, Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#19, $flatten.$injected$scanrow#15]
+                +-column_list=[Customer.C_NAME#2, Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#18, $flatten.$injected$scanrow#15]
                 +-left_scan=
                 | +-JoinScan
-                |   +-column_list=[Customer.C_NAME#2, Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#19]
+                |   +-column_list=[Customer.C_NAME#2, Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#18]
                 |   +-left_scan=
                 |   | +-ProjectScan
                 |   |   +-column_list=Customer.[C_NAME#2, $Orders$join_multirow#16]
@@ -1417,9 +1417,9 @@ QueryStmt
                 |   |     +-TableScan(column_list=Customer.[C_NAME#2, C_CUSTKEY#17], table=Customer, alias="c", table_column_list=[Customer.C_NAME,Customer.C_CUSTKEY])
                 |   +-right_scan=
                 |   | +-ProjectScan
-                |   |   +-column_list=[Orders.O_CUSTKEY#18, $flatten.$injected$scanrow#19]
+                |   |   +-column_list=[Orders.O_CUSTKEY#19, $flatten.$injected$scanrow#18]
                 |   |   +-expr_list=
-                |   |   | +-$injected$scanrow#19 :=
+                |   |   | +-$injected$scanrow#18 :=
                 |   |   |   +-MakeStruct
                 |   |   |     +-type=STRUCT<LineItems STRUCT<L_ORDERKEY UINT64>>
                 |   |   |     +-field_list=
@@ -1428,13 +1428,13 @@ QueryStmt
                 |   |   |         +-field_list=
                 |   |   |           +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#20)
                 |   |   +-input_scan=
-                |   |     +-TableScan(column_list=Orders.[O_CUSTKEY#18, O_ORDERKEY#20], table=Orders, table_column_list=[Orders.O_CUSTKEY,Orders.O_ORDERKEY])
+                |   |     +-TableScan(column_list=Orders.[O_CUSTKEY#19, O_ORDERKEY#20], table=Orders, table_column_list=[Orders.O_CUSTKEY,Orders.O_ORDERKEY])
                 |   +-join_expr=
                 |     +-FunctionCall(GoogleSQL:$equal(STRUCT<O_CUSTKEY UINT64>, STRUCT<O_CUSTKEY UINT64>) -> BOOL)
                 |       +-MakeStruct
                 |       | +-type=STRUCT<O_CUSTKEY UINT64>
                 |       | +-field_list=
-                |       |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#18)
+                |       |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#19)
                 |       +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#16)
                 +-right_scan=
                 | +-ProjectScan
@@ -1456,7 +1456,7 @@ QueryStmt
                     +-GetStructField
                       +-type=STRUCT<L_ORDERKEY UINT64>
                       +-expr=
-                      | +-ColumnRef(type=STRUCT<LineItems STRUCT<L_ORDERKEY UINT64>>, column=$flatten.$injected$scanrow#19)
+                      | +-ColumnRef(type=STRUCT<LineItems STRUCT<L_ORDERKEY UINT64>>, column=$flatten.$injected$scanrow#18)
                       +-field_idx=0
 ==
 
@@ -1515,27 +1515,27 @@ QueryStmt
       +-ProjectScan
         +-column_list=[$array.$Lineitems$scanrow#15]
         +-expr_list=
-        | +-$Lineitems$scanrow#15 := ColumnRef(type=STRUCT<L_QUANTITY DOUBLE>, column=$flatten.$injected$scanrow#22)
+        | +-$Lineitems$scanrow#15 := ColumnRef(type=STRUCT<L_QUANTITY DOUBLE>, column=$flatten.$injected$scanrow#16)
         +-input_scan=
           +-JoinScan
-            +-column_list=[Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#19, $flatten.$injected$scanrow#22]
+            +-column_list=[Customer.$Orders$join_multirow#17, $flatten.$injected$scanrow#19, $flatten.$injected$scanrow#16]
             +-left_scan=
             | +-JoinScan
-            |   +-column_list=[Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#19]
+            |   +-column_list=[Customer.$Orders$join_multirow#17, $flatten.$injected$scanrow#19]
             |   +-left_scan=
             |   | +-ProjectScan
-            |   |   +-column_list=[Customer.$Orders$join_multirow#16]
+            |   |   +-column_list=[Customer.$Orders$join_multirow#17]
             |   |   +-expr_list=
-            |   |   | +-$Orders$join_multirow#16 :=
+            |   |   | +-$Orders$join_multirow#17 :=
             |   |   |   +-MakeStruct
             |   |   |     +-type=STRUCT<O_CUSTKEY UINT64>
             |   |   |     +-field_list=
-            |   |   |       +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#17)
+            |   |   |       +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#18)
             |   |   +-input_scan=
-            |   |     +-TableScan(column_list=[Customer.C_CUSTKEY#17], table=Customer, table_column_list=[Customer.C_CUSTKEY])
+            |   |     +-TableScan(column_list=[Customer.C_CUSTKEY#18], table=Customer, table_column_list=[Customer.C_CUSTKEY])
             |   +-right_scan=
             |   | +-ProjectScan
-            |   |   +-column_list=[Orders.O_CUSTKEY#18, $flatten.$injected$scanrow#19]
+            |   |   +-column_list=[Orders.O_CUSTKEY#20, $flatten.$injected$scanrow#19]
             |   |   +-expr_list=
             |   |   | +-$injected$scanrow#19 :=
             |   |   |   +-MakeStruct
@@ -1544,33 +1544,33 @@ QueryStmt
             |   |   |       +-MakeStruct
             |   |   |         +-type=STRUCT<L_ORDERKEY UINT64>
             |   |   |         +-field_list=
-            |   |   |           +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#20)
+            |   |   |           +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#21)
             |   |   +-input_scan=
-            |   |     +-TableScan(column_list=Orders.[O_CUSTKEY#18, O_ORDERKEY#20], table=Orders, table_column_list=[Orders.O_CUSTKEY,Orders.O_ORDERKEY])
+            |   |     +-TableScan(column_list=Orders.[O_CUSTKEY#20, O_ORDERKEY#21], table=Orders, table_column_list=[Orders.O_CUSTKEY,Orders.O_ORDERKEY])
             |   +-join_expr=
             |     +-FunctionCall(GoogleSQL:$equal(STRUCT<O_CUSTKEY UINT64>, STRUCT<O_CUSTKEY UINT64>) -> BOOL)
             |       +-MakeStruct
             |       | +-type=STRUCT<O_CUSTKEY UINT64>
             |       | +-field_list=
-            |       |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#18)
-            |       +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#16)
+            |       |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#20)
+            |       +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#17)
             +-right_scan=
             | +-ProjectScan
-            |   +-column_list=[LineItem.L_ORDERKEY#21, $flatten.$injected$scanrow#22]
+            |   +-column_list=[LineItem.L_ORDERKEY#22, $flatten.$injected$scanrow#16]
             |   +-expr_list=
-            |   | +-$injected$scanrow#22 :=
+            |   | +-$injected$scanrow#16 :=
             |   |   +-MakeStruct
             |   |     +-type=STRUCT<L_QUANTITY DOUBLE>
             |   |     +-field_list=
             |   |       +-ColumnRef(type=DOUBLE, column=LineItem.L_QUANTITY#23)
             |   +-input_scan=
-            |     +-TableScan(column_list=LineItem.[L_ORDERKEY#21, L_QUANTITY#23], table=LineItem, table_column_list=[LineItem.L_ORDERKEY,LineItem.L_QUANTITY])
+            |     +-TableScan(column_list=LineItem.[L_ORDERKEY#22, L_QUANTITY#23], table=LineItem, table_column_list=[LineItem.L_ORDERKEY,LineItem.L_QUANTITY])
             +-join_expr=
               +-FunctionCall(GoogleSQL:$equal(STRUCT<L_ORDERKEY UINT64>, STRUCT<L_ORDERKEY UINT64>) -> BOOL)
                 +-MakeStruct
                 | +-type=STRUCT<L_ORDERKEY UINT64>
                 | +-field_list=
-                |   +-ColumnRef(type=UINT64, column=LineItem.L_ORDERKEY#21)
+                |   +-ColumnRef(type=UINT64, column=LineItem.L_ORDERKEY#22)
                 +-GetStructField
                   +-type=STRUCT<L_ORDERKEY UINT64>
                   +-expr=
@@ -1622,7 +1622,7 @@ QueryStmt
     | +-l_quantity#11 := ColumnRef(type=DOUBLE, column=$flatten.injected#14)
     +-input_scan=
       +-ProjectScan
-        +-column_list=[Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#19, $flatten.$injected$scanrow#15, $flatten.injected#14]
+        +-column_list=[Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#18, $flatten.$injected$scanrow#15, $flatten.injected#14]
         +-expr_list=
         | +-injected#14 :=
         |   +-GetStructField
@@ -1632,10 +1632,10 @@ QueryStmt
         |     +-field_idx=0
         +-input_scan=
           +-JoinScan
-            +-column_list=[Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#19, $flatten.$injected$scanrow#15]
+            +-column_list=[Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#18, $flatten.$injected$scanrow#15]
             +-left_scan=
             | +-JoinScan
-            |   +-column_list=[Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#19]
+            |   +-column_list=[Customer.$Orders$join_multirow#16, $flatten.$injected$scanrow#18]
             |   +-left_scan=
             |   | +-ProjectScan
             |   |   +-column_list=[Customer.$Orders$join_multirow#16]
@@ -1649,9 +1649,9 @@ QueryStmt
             |   |     +-TableScan(column_list=[Customer.C_CUSTKEY#17], table=Customer, table_column_list=[Customer.C_CUSTKEY])
             |   +-right_scan=
             |   | +-ProjectScan
-            |   |   +-column_list=[Orders.O_CUSTKEY#18, $flatten.$injected$scanrow#19]
+            |   |   +-column_list=[Orders.O_CUSTKEY#19, $flatten.$injected$scanrow#18]
             |   |   +-expr_list=
-            |   |   | +-$injected$scanrow#19 :=
+            |   |   | +-$injected$scanrow#18 :=
             |   |   |   +-MakeStruct
             |   |   |     +-type=STRUCT<LineItems STRUCT<L_ORDERKEY UINT64>>
             |   |   |     +-field_list=
@@ -1660,13 +1660,13 @@ QueryStmt
             |   |   |         +-field_list=
             |   |   |           +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#20)
             |   |   +-input_scan=
-            |   |     +-TableScan(column_list=Orders.[O_CUSTKEY#18, O_ORDERKEY#20], table=Orders, table_column_list=[Orders.O_CUSTKEY,Orders.O_ORDERKEY])
+            |   |     +-TableScan(column_list=Orders.[O_CUSTKEY#19, O_ORDERKEY#20], table=Orders, table_column_list=[Orders.O_CUSTKEY,Orders.O_ORDERKEY])
             |   +-join_expr=
             |     +-FunctionCall(GoogleSQL:$equal(STRUCT<O_CUSTKEY UINT64>, STRUCT<O_CUSTKEY UINT64>) -> BOOL)
             |       +-MakeStruct
             |       | +-type=STRUCT<O_CUSTKEY UINT64>
             |       | +-field_list=
-            |       |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#18)
+            |       |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#19)
             |       +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#16)
             +-right_scan=
             | +-ProjectScan
@@ -1688,7 +1688,7 @@ QueryStmt
                 +-GetStructField
                   +-type=STRUCT<L_ORDERKEY UINT64>
                   +-expr=
-                  | +-ColumnRef(type=STRUCT<LineItems STRUCT<L_ORDERKEY UINT64>>, column=$flatten.$injected$scanrow#19)
+                  | +-ColumnRef(type=STRUCT<LineItems STRUCT<L_ORDERKEY UINT64>>, column=$flatten.$injected$scanrow#18)
                   +-field_idx=0
 ==
 
@@ -1760,7 +1760,7 @@ QueryStmt
     +-column_list=[$aggregate.$agg1#12]
     +-input_scan=
     | +-JoinScan
-    |   +-column_list=[Customer.$Nation$join_row#13, $array.$Nation$scanrow#16]
+    |   +-column_list=[Customer.$Nation$join_row#13, $array.$Nation$scanrow#15]
     |   +-join_type=LEFT
     |   +-left_scan=
     |   | +-ProjectScan
@@ -1775,21 +1775,21 @@ QueryStmt
     |   |     +-TableScan(column_list=[Customer.C_NATIONKEY#14], table=Customer, alias="c", table_column_list=[Customer.C_NATIONKEY])
     |   +-right_scan=
     |   | +-ProjectScan
-    |   |   +-column_list=[Nation.N_NATIONKEY#15, $array.$Nation$scanrow#16]
+    |   |   +-column_list=[Nation.N_NATIONKEY#16, $array.$Nation$scanrow#15]
     |   |   +-expr_list=
-    |   |   | +-$Nation$scanrow#16 :=
+    |   |   | +-$Nation$scanrow#15 :=
     |   |   |   +-MakeStruct
     |   |   |     +-type=STRUCT<N_COMMENT STRING>
     |   |   |     +-field_list=
     |   |   |       +-ColumnRef(type=STRING, column=Nation.N_COMMENT#17)
     |   |   +-input_scan=
-    |   |     +-TableScan(column_list=Nation.[N_NATIONKEY#15, N_COMMENT#17], table=Nation, table_column_list=[Nation.N_NATIONKEY,Nation.N_COMMENT])
+    |   |     +-TableScan(column_list=Nation.[N_NATIONKEY#16, N_COMMENT#17], table=Nation, table_column_list=[Nation.N_NATIONKEY,Nation.N_COMMENT])
     |   +-join_expr=
     |     +-FunctionCall(GoogleSQL:$equal(STRUCT<N_NATIONKEY UINT64>, STRUCT<N_NATIONKEY UINT64>) -> BOOL)
     |       +-MakeStruct
     |       | +-type=STRUCT<N_NATIONKEY UINT64>
     |       | +-field_list=
-    |       |   +-ColumnRef(type=UINT64, column=Nation.N_NATIONKEY#15)
+    |       |   +-ColumnRef(type=UINT64, column=Nation.N_NATIONKEY#16)
     |       +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=Customer.$Nation$join_row#13)
     +-aggregate_list=
       +-$agg1#12 :=
@@ -1797,7 +1797,7 @@ QueryStmt
           +-GetStructField
             +-type=STRING
             +-expr=
-            | +-ColumnRef(type=STRUCT<N_COMMENT STRING>, column=$array.$Nation$scanrow#16)
+            | +-ColumnRef(type=STRUCT<N_COMMENT STRING>, column=$array.$Nation$scanrow#15)
             +-field_idx=0
 ==
 
@@ -1847,17 +1847,17 @@ QueryStmt
     |   |     +-TableScan(column_list=[Customer.C_CUSTKEY#14], table=Customer, alias="c", table_column_list=[Customer.C_CUSTKEY])
     |   +-right_scan=
     |   | +-ProjectScan
-    |   |   +-column_list=[Orders.O_CUSTKEY#15, $array.$Orders$scanrow#16]
+    |   |   +-column_list=[Orders.O_CUSTKEY#16, $array.$Orders$scanrow#15]
     |   |   +-expr_list=
-    |   |   | +-$Orders$scanrow#16 := MakeStruct(type=STRUCT<>)
+    |   |   | +-$Orders$scanrow#15 := MakeStruct(type=STRUCT<>)
     |   |   +-input_scan=
-    |   |     +-TableScan(column_list=[Orders.O_CUSTKEY#15], table=Orders, table_column_list=[Orders.O_CUSTKEY])
+    |   |     +-TableScan(column_list=[Orders.O_CUSTKEY#16], table=Orders, table_column_list=[Orders.O_CUSTKEY])
     |   +-join_expr=
     |     +-FunctionCall(GoogleSQL:$equal(STRUCT<O_CUSTKEY UINT64>, STRUCT<O_CUSTKEY UINT64>) -> BOOL)
     |       +-MakeStruct
     |       | +-type=STRUCT<O_CUSTKEY UINT64>
     |       | +-field_list=
-    |       |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#15)
+    |       |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#16)
     |       +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#13)
     +-aggregate_list=
       +-$agg1#12 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
@@ -1901,7 +1901,7 @@ QueryStmt
     +-column_list=[$aggregate.$agg1#12]
     +-input_scan=
     | +-JoinScan
-    |   +-column_list=[Customer.$Orders$join_multirow#13, $array.$Orders$scanrow#16]
+    |   +-column_list=[Customer.$Orders$join_multirow#13, $array.$Orders$scanrow#15]
     |   +-join_type=LEFT
     |   +-left_scan=
     |   | +-ProjectScan
@@ -1916,21 +1916,21 @@ QueryStmt
     |   |     +-TableScan(column_list=[Customer.C_CUSTKEY#14], table=Customer, alias="c", table_column_list=[Customer.C_CUSTKEY])
     |   +-right_scan=
     |   | +-ProjectScan
-    |   |   +-column_list=[Orders.O_CUSTKEY#15, $array.$Orders$scanrow#16]
+    |   |   +-column_list=[Orders.O_CUSTKEY#16, $array.$Orders$scanrow#15]
     |   |   +-expr_list=
-    |   |   | +-$Orders$scanrow#16 :=
+    |   |   | +-$Orders$scanrow#15 :=
     |   |   |   +-MakeStruct
     |   |   |     +-type=STRUCT<O_COMMENT STRING>
     |   |   |     +-field_list=
     |   |   |       +-ColumnRef(type=STRING, column=Orders.O_COMMENT#17)
     |   |   +-input_scan=
-    |   |     +-TableScan(column_list=Orders.[O_CUSTKEY#15, O_COMMENT#17], table=Orders, table_column_list=[Orders.O_CUSTKEY,Orders.O_COMMENT])
+    |   |     +-TableScan(column_list=Orders.[O_CUSTKEY#16, O_COMMENT#17], table=Orders, table_column_list=[Orders.O_CUSTKEY,Orders.O_COMMENT])
     |   +-join_expr=
     |     +-FunctionCall(GoogleSQL:$equal(STRUCT<O_CUSTKEY UINT64>, STRUCT<O_CUSTKEY UINT64>) -> BOOL)
     |       +-MakeStruct
     |       | +-type=STRUCT<O_CUSTKEY UINT64>
     |       | +-field_list=
-    |       |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#15)
+    |       |   +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#16)
     |       +-ColumnRef(type=STRUCT<O_CUSTKEY UINT64>, column=Customer.$Orders$join_multirow#13)
     +-aggregate_list=
       +-$agg1#12 :=
@@ -1938,7 +1938,7 @@ QueryStmt
           +-GetStructField
             +-type=STRING
             +-expr=
-            | +-ColumnRef(type=STRUCT<O_COMMENT STRING>, column=$array.$Orders$scanrow#16)
+            | +-ColumnRef(type=STRUCT<O_COMMENT STRING>, column=$array.$Orders$scanrow#15)
             +-field_idx=0
 ==
 
@@ -2561,26 +2561,26 @@ QueryStmt
     | |   +-type=STRING
     | |   +-subquery_type=SCALAR
     | |   +-parameter_list=
-    | |   | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#42)
+    | |   | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#25)
     | |   +-subquery=
     | |     +-FilterScan
-    | |       +-column_list=[PartSupp.PS_COMMENT#27]
+    | |       +-column_list=[PartSupp.PS_COMMENT#28]
     | |       +-input_scan=
-    | |       | +-TableScan(column_list=PartSupp.[PS_PARTKEY#25, PS_SUPPKEY#26, PS_COMMENT#27], table=PartSupp, table_column_list=[PartSupp.PS_PARTKEY,PartSupp.PS_SUPPKEY,PartSupp.PS_COMMENT])
+    | |       | +-TableScan(column_list=PartSupp.[PS_PARTKEY#26, PS_SUPPKEY#27, PS_COMMENT#28], table=PartSupp, table_column_list=[PartSupp.PS_PARTKEY,PartSupp.PS_SUPPKEY,PartSupp.PS_COMMENT])
     | |       +-filter_expr=
     | |         +-FunctionCall(GoogleSQL:$equal(STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>) -> BOOL)
     | |           +-MakeStruct
     | |           | +-type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>
     | |           | +-field_list=
-    | |           |   +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#25)
-    | |           |   +-ColumnRef(type=UINT64, column=PartSupp.PS_SUPPKEY#26)
-    | |           +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#42, is_correlated=TRUE)
+    | |           |   +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#26)
+    | |           |   +-ColumnRef(type=UINT64, column=PartSupp.PS_SUPPKEY#27)
+    | |           +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#25, is_correlated=TRUE)
     | +-p_name#23 :=
     | | +-SubqueryExpr
     | |   +-type=STRING
     | |   +-subquery_type=SCALAR
     | |   +-parameter_list=
-    | |   | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#42)
+    | |   | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#25)
     | |   +-subquery=
     | |     +-ProjectScan
     | |       +-column_list=[$with_expr.injected#45]
@@ -2590,51 +2590,51 @@ QueryStmt
     | |       |     +-type=STRING
     | |       |     +-subquery_type=SCALAR
     | |       |     +-parameter_list=
-    | |       |     | +-ColumnRef(type=STRUCT<P_PARTKEY UINT64>, column=$with_expr.$with_col#32)
+    | |       |     | +-ColumnRef(type=STRUCT<P_PARTKEY UINT64>, column=$with_expr.$with_col#33)
     | |       |     +-subquery=
     | |       |       +-FilterScan
-    | |       |         +-column_list=[Part.P_NAME#34]
+    | |       |         +-column_list=[Part.P_NAME#35]
     | |       |         +-input_scan=
-    | |       |         | +-TableScan(column_list=Part.[P_PARTKEY#33, P_NAME#34], table=Part, table_column_list=[Part.P_PARTKEY,Part.P_NAME])
+    | |       |         | +-TableScan(column_list=Part.[P_PARTKEY#34, P_NAME#35], table=Part, table_column_list=[Part.P_PARTKEY,Part.P_NAME])
     | |       |         +-filter_expr=
     | |       |           +-FunctionCall(GoogleSQL:$equal(STRUCT<P_PARTKEY UINT64>, STRUCT<P_PARTKEY UINT64>) -> BOOL)
     | |       |             +-MakeStruct
     | |       |             | +-type=STRUCT<P_PARTKEY UINT64>
     | |       |             | +-field_list=
-    | |       |             |   +-ColumnRef(type=UINT64, column=Part.P_PARTKEY#33)
-    | |       |             +-ColumnRef(type=STRUCT<P_PARTKEY UINT64>, column=$with_expr.$with_col#32, is_correlated=TRUE)
+    | |       |             |   +-ColumnRef(type=UINT64, column=Part.P_PARTKEY#34)
+    | |       |             +-ColumnRef(type=STRUCT<P_PARTKEY UINT64>, column=$with_expr.$with_col#33, is_correlated=TRUE)
     | |       +-input_scan=
     | |         +-ProjectScan
-    | |           +-column_list=[$with_expr.$with_col#32]
+    | |           +-column_list=[$with_expr.$with_col#33]
     | |           +-expr_list=
-    | |           | +-$with_col#32 :=
+    | |           | +-$with_col#33 :=
     | |           |   +-SubqueryExpr
     | |           |     +-type=STRUCT<P_PARTKEY UINT64>
     | |           |     +-subquery_type=SCALAR
     | |           |     +-parameter_list=
-    | |           |     | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#42, is_correlated=TRUE)
+    | |           |     | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#25, is_correlated=TRUE)
     | |           |     +-subquery=
     | |           |       +-FilterScan
-    | |           |         +-column_list=[PartSupp.$Part$join_row#31]
+    | |           |         +-column_list=[PartSupp.$Part$join_row#32]
     | |           |         +-input_scan=
     | |           |         | +-ProjectScan
-    | |           |         |   +-column_list=PartSupp.[PS_PARTKEY#28, PS_SUPPKEY#29, $Part$join_row#31]
+    | |           |         |   +-column_list=PartSupp.[PS_PARTKEY#29, PS_SUPPKEY#30, $Part$join_row#32]
     | |           |         |   +-expr_list=
-    | |           |         |   | +-$Part$join_row#31 :=
+    | |           |         |   | +-$Part$join_row#32 :=
     | |           |         |   |   +-MakeStruct
     | |           |         |   |     +-type=STRUCT<P_PARTKEY UINT64>
     | |           |         |   |     +-field_list=
-    | |           |         |   |       +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#28)
+    | |           |         |   |       +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#29)
     | |           |         |   +-input_scan=
-    | |           |         |     +-TableScan(column_list=PartSupp.[PS_PARTKEY#28, PS_SUPPKEY#29], table=PartSupp, table_column_list=[PartSupp.PS_PARTKEY,PartSupp.PS_SUPPKEY])
+    | |           |         |     +-TableScan(column_list=PartSupp.[PS_PARTKEY#29, PS_SUPPKEY#30], table=PartSupp, table_column_list=[PartSupp.PS_PARTKEY,PartSupp.PS_SUPPKEY])
     | |           |         +-filter_expr=
     | |           |           +-FunctionCall(GoogleSQL:$equal(STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>) -> BOOL)
     | |           |             +-MakeStruct
     | |           |             | +-type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>
     | |           |             | +-field_list=
-    | |           |             |   +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#28)
-    | |           |             |   +-ColumnRef(type=UINT64, column=PartSupp.PS_SUPPKEY#29)
-    | |           |             +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#42, is_correlated=TRUE)
+    | |           |             |   +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#29)
+    | |           |             |   +-ColumnRef(type=UINT64, column=PartSupp.PS_SUPPKEY#30)
+    | |           |             +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#25, is_correlated=TRUE)
     | |           +-input_scan=
     | |             +-SingleRowScan
     | +-s_name#24 :=
@@ -2642,7 +2642,7 @@ QueryStmt
     |     +-type=STRING
     |     +-subquery_type=SCALAR
     |     +-parameter_list=
-    |     | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#42)
+    |     | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#25)
     |     +-subquery=
     |       +-ProjectScan
     |         +-column_list=[$with_expr.injected#46]
@@ -2652,58 +2652,58 @@ QueryStmt
     |         |     +-type=STRING
     |         |     +-subquery_type=SCALAR
     |         |     +-parameter_list=
-    |         |     | +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=$with_expr.$with_col#39)
+    |         |     | +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=$with_expr.$with_col#40)
     |         |     +-subquery=
     |         |       +-FilterScan
-    |         |         +-column_list=[Supplier.S_NAME#41]
+    |         |         +-column_list=[Supplier.S_NAME#42]
     |         |         +-input_scan=
-    |         |         | +-TableScan(column_list=Supplier.[S_SUPPKEY#40, S_NAME#41], table=Supplier, table_column_list=[Supplier.S_SUPPKEY,Supplier.S_NAME])
+    |         |         | +-TableScan(column_list=Supplier.[S_SUPPKEY#41, S_NAME#42], table=Supplier, table_column_list=[Supplier.S_SUPPKEY,Supplier.S_NAME])
     |         |         +-filter_expr=
     |         |           +-FunctionCall(GoogleSQL:$equal(STRUCT<S_SUPPKEY UINT64>, STRUCT<S_SUPPKEY UINT64>) -> BOOL)
     |         |             +-MakeStruct
     |         |             | +-type=STRUCT<S_SUPPKEY UINT64>
     |         |             | +-field_list=
-    |         |             |   +-ColumnRef(type=UINT64, column=Supplier.S_SUPPKEY#40)
-    |         |             +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=$with_expr.$with_col#39, is_correlated=TRUE)
+    |         |             |   +-ColumnRef(type=UINT64, column=Supplier.S_SUPPKEY#41)
+    |         |             +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=$with_expr.$with_col#40, is_correlated=TRUE)
     |         +-input_scan=
     |           +-ProjectScan
-    |             +-column_list=[$with_expr.$with_col#39]
+    |             +-column_list=[$with_expr.$with_col#40]
     |             +-expr_list=
-    |             | +-$with_col#39 :=
+    |             | +-$with_col#40 :=
     |             |   +-SubqueryExpr
     |             |     +-type=STRUCT<S_SUPPKEY UINT64>
     |             |     +-subquery_type=SCALAR
     |             |     +-parameter_list=
-    |             |     | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#42, is_correlated=TRUE)
+    |             |     | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#25, is_correlated=TRUE)
     |             |     +-subquery=
     |             |       +-FilterScan
-    |             |         +-column_list=[PartSupp.$Supplier$join_row#38]
+    |             |         +-column_list=[PartSupp.$Supplier$join_row#39]
     |             |         +-input_scan=
     |             |         | +-ProjectScan
-    |             |         |   +-column_list=PartSupp.[PS_PARTKEY#35, PS_SUPPKEY#36, $Supplier$join_row#38]
+    |             |         |   +-column_list=PartSupp.[PS_PARTKEY#36, PS_SUPPKEY#37, $Supplier$join_row#39]
     |             |         |   +-expr_list=
-    |             |         |   | +-$Supplier$join_row#38 :=
+    |             |         |   | +-$Supplier$join_row#39 :=
     |             |         |   |   +-MakeStruct
     |             |         |   |     +-type=STRUCT<S_SUPPKEY UINT64>
     |             |         |   |     +-field_list=
-    |             |         |   |       +-ColumnRef(type=UINT64, column=PartSupp.PS_SUPPKEY#36)
+    |             |         |   |       +-ColumnRef(type=UINT64, column=PartSupp.PS_SUPPKEY#37)
     |             |         |   +-input_scan=
-    |             |         |     +-TableScan(column_list=PartSupp.[PS_PARTKEY#35, PS_SUPPKEY#36], table=PartSupp, table_column_list=[PartSupp.PS_PARTKEY,PartSupp.PS_SUPPKEY])
+    |             |         |     +-TableScan(column_list=PartSupp.[PS_PARTKEY#36, PS_SUPPKEY#37], table=PartSupp, table_column_list=[PartSupp.PS_PARTKEY,PartSupp.PS_SUPPKEY])
     |             |         +-filter_expr=
     |             |           +-FunctionCall(GoogleSQL:$equal(STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>) -> BOOL)
     |             |             +-MakeStruct
     |             |             | +-type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>
     |             |             | +-field_list=
-    |             |             |   +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#35)
-    |             |             |   +-ColumnRef(type=UINT64, column=PartSupp.PS_SUPPKEY#36)
-    |             |             +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#42, is_correlated=TRUE)
+    |             |             |   +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#36)
+    |             |             |   +-ColumnRef(type=UINT64, column=PartSupp.PS_SUPPKEY#37)
+    |             |             +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>, column=LineItem.$PartSupp$join_row#25, is_correlated=TRUE)
     |             +-input_scan=
     |               +-SingleRowScan
     +-input_scan=
       +-ProjectScan
-        +-column_list=LineItem.[L_QUANTITY#5, $PartSupp$join_row#42]
+        +-column_list=LineItem.[L_QUANTITY#5, $PartSupp$join_row#25]
         +-expr_list=
-        | +-$PartSupp$join_row#42 :=
+        | +-$PartSupp$join_row#25 :=
         |   +-MakeStruct
         |     +-type=STRUCT<PS_PARTKEY UINT64, PS_SUPPKEY UINT64>
         |     +-field_list=
@@ -2768,7 +2768,7 @@ QueryStmt
     |     +-type=ARRAY<STRING>
     |     +-subquery_type=SCALAR
     |     +-parameter_list=
-    |     | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=Part.$PartSupps$join_multirow#23)
+    |     | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=Part.$PartSupps$join_multirow#18)
     |     +-subquery=
     |       +-ProjectScan
     |         +-column_list=[$with_expr.injected#26]
@@ -2776,13 +2776,13 @@ QueryStmt
     |         | +-injected#26 :=
     |         |   +-FunctionCall(GoogleSQL:if(BOOL, ARRAY<STRING>, ARRAY<STRING>) -> ARRAY<STRING>)
     |         |     +-FunctionCall(GoogleSQL:$is_null(STRUCT<PS_PARTKEY UINT64>) -> BOOL)
-    |         |     | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=$flatten_input.$injected$join_multirow#25)
+    |         |     | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=$flatten_input.$injected$join_multirow#17)
     |         |     +-Literal(type=ARRAY<STRING>, value=NULL)
     |         |     +-SubqueryExpr
     |         |       +-type=ARRAY<STRING>
     |         |       +-subquery_type=ARRAY
     |         |       +-parameter_list=
-    |         |       | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=$flatten_input.$injected$join_multirow#25)
+    |         |       | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=$flatten_input.$injected$join_multirow#17)
     |         |       +-subquery=
     |         |         +-ProjectScan
     |         |           +-column_list=[$flatten.injected#16]
@@ -2791,77 +2791,77 @@ QueryStmt
     |         |           |   +-GetStructField
     |         |           |     +-type=STRING
     |         |           |     +-expr=
-    |         |           |     | +-ColumnRef(type=STRUCT<S_NAME STRING>, column=$flatten.$injected$scanrow#17)
+    |         |           |     | +-ColumnRef(type=STRUCT<S_NAME STRING>, column=$flatten.$injected$scanrow#19)
     |         |           |     +-field_idx=0
     |         |           +-input_scan=
     |         |             +-JoinScan
-    |         |               +-column_list=$flatten.[$injected$scanrow#19, $injected$scanrow#17]
+    |         |               +-column_list=$flatten.[$injected$scanrow#20, $injected$scanrow#19]
     |         |               +-left_scan=
     |         |               | +-JoinScan
-    |         |               |   +-column_list=[$flatten.$injected$scanrow#19]
+    |         |               |   +-column_list=[$flatten.$injected$scanrow#20]
     |         |               |   +-left_scan=
     |         |               |   | +-SingleRowScan
     |         |               |   +-right_scan=
     |         |               |   | +-ProjectScan
-    |         |               |   |   +-column_list=[PartSupp.PS_PARTKEY#18, $flatten.$injected$scanrow#19]
+    |         |               |   |   +-column_list=[PartSupp.PS_PARTKEY#21, $flatten.$injected$scanrow#20]
     |         |               |   |   +-expr_list=
-    |         |               |   |   | +-$injected$scanrow#19 :=
+    |         |               |   |   | +-$injected$scanrow#20 :=
     |         |               |   |   |   +-MakeStruct
     |         |               |   |   |     +-type=STRUCT<Supplier STRUCT<S_SUPPKEY UINT64>>
     |         |               |   |   |     +-field_list=
     |         |               |   |   |       +-MakeStruct
     |         |               |   |   |         +-type=STRUCT<S_SUPPKEY UINT64>
     |         |               |   |   |         +-field_list=
-    |         |               |   |   |           +-ColumnRef(type=UINT64, column=PartSupp.PS_SUPPKEY#20)
+    |         |               |   |   |           +-ColumnRef(type=UINT64, column=PartSupp.PS_SUPPKEY#22)
     |         |               |   |   +-input_scan=
-    |         |               |   |     +-TableScan(column_list=PartSupp.[PS_PARTKEY#18, PS_SUPPKEY#20], table=PartSupp, table_column_list=[PartSupp.PS_PARTKEY,PartSupp.PS_SUPPKEY])
+    |         |               |   |     +-TableScan(column_list=PartSupp.[PS_PARTKEY#21, PS_SUPPKEY#22], table=PartSupp, table_column_list=[PartSupp.PS_PARTKEY,PartSupp.PS_SUPPKEY])
     |         |               |   +-join_expr=
     |         |               |     +-FunctionCall(GoogleSQL:$equal(STRUCT<PS_PARTKEY UINT64>, STRUCT<PS_PARTKEY UINT64>) -> BOOL)
     |         |               |       +-MakeStruct
     |         |               |       | +-type=STRUCT<PS_PARTKEY UINT64>
     |         |               |       | +-field_list=
-    |         |               |       |   +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#18)
-    |         |               |       +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=$flatten_input.$injected$join_multirow#25, is_correlated=TRUE)
+    |         |               |       |   +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#21)
+    |         |               |       +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=$flatten_input.$injected$join_multirow#17, is_correlated=TRUE)
     |         |               +-right_scan=
     |         |               | +-ProjectScan
-    |         |               |   +-column_list=[Supplier.S_SUPPKEY#21, $flatten.$injected$scanrow#17]
+    |         |               |   +-column_list=[Supplier.S_SUPPKEY#23, $flatten.$injected$scanrow#19]
     |         |               |   +-expr_list=
-    |         |               |   | +-$injected$scanrow#17 :=
+    |         |               |   | +-$injected$scanrow#19 :=
     |         |               |   |   +-MakeStruct
     |         |               |   |     +-type=STRUCT<S_NAME STRING>
     |         |               |   |     +-field_list=
-    |         |               |   |       +-ColumnRef(type=STRING, column=Supplier.S_NAME#22)
+    |         |               |   |       +-ColumnRef(type=STRING, column=Supplier.S_NAME#24)
     |         |               |   +-input_scan=
-    |         |               |     +-TableScan(column_list=Supplier.[S_SUPPKEY#21, S_NAME#22], table=Supplier, table_column_list=[Supplier.S_SUPPKEY,Supplier.S_NAME])
+    |         |               |     +-TableScan(column_list=Supplier.[S_SUPPKEY#23, S_NAME#24], table=Supplier, table_column_list=[Supplier.S_SUPPKEY,Supplier.S_NAME])
     |         |               +-join_expr=
     |         |                 +-FunctionCall(GoogleSQL:$equal(STRUCT<S_SUPPKEY UINT64>, STRUCT<S_SUPPKEY UINT64>) -> BOOL)
     |         |                   +-MakeStruct
     |         |                   | +-type=STRUCT<S_SUPPKEY UINT64>
     |         |                   | +-field_list=
-    |         |                   |   +-ColumnRef(type=UINT64, column=Supplier.S_SUPPKEY#21)
+    |         |                   |   +-ColumnRef(type=UINT64, column=Supplier.S_SUPPKEY#23)
     |         |                   +-GetStructField
     |         |                     +-type=STRUCT<S_SUPPKEY UINT64>
     |         |                     +-expr=
-    |         |                     | +-ColumnRef(type=STRUCT<Supplier STRUCT<S_SUPPKEY UINT64>>, column=$flatten.$injected$scanrow#19)
+    |         |                     | +-ColumnRef(type=STRUCT<Supplier STRUCT<S_SUPPKEY UINT64>>, column=$flatten.$injected$scanrow#20)
     |         |                     +-field_idx=0
     |         +-input_scan=
     |           +-ProjectScan
-    |             +-column_list=[$flatten_input.$injected$join_multirow#25]
+    |             +-column_list=[$flatten_input.$injected$join_multirow#17]
     |             +-expr_list=
-    |             | +-$injected$join_multirow#25 := ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=Part.$PartSupps$join_multirow#23, is_correlated=TRUE)
+    |             | +-$injected$join_multirow#17 := ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=Part.$PartSupps$join_multirow#18, is_correlated=TRUE)
     |             +-input_scan=
     |               +-SingleRowScan
     +-input_scan=
       +-ProjectScan
-        +-column_list=Part.[P_BRAND#4, $PartSupps$join_multirow#23]
+        +-column_list=Part.[P_BRAND#4, $PartSupps$join_multirow#18]
         +-expr_list=
-        | +-$PartSupps$join_multirow#23 :=
+        | +-$PartSupps$join_multirow#18 :=
         |   +-MakeStruct
         |     +-type=STRUCT<PS_PARTKEY UINT64>
         |     +-field_list=
-        |       +-ColumnRef(type=UINT64, column=Part.P_PARTKEY#24)
+        |       +-ColumnRef(type=UINT64, column=Part.P_PARTKEY#25)
         +-input_scan=
-          +-TableScan(column_list=Part.[P_BRAND#4, P_PARTKEY#24], table=Part, alias="p", table_column_list=[Part.P_BRAND,Part.P_PARTKEY])
+          +-TableScan(column_list=Part.[P_BRAND#4, P_PARTKEY#25], table=Part, alias="p", table_column_list=[Part.P_BRAND,Part.P_PARTKEY])
 ==
 
 FROM Part p
@@ -2979,7 +2979,7 @@ QueryStmt
     |     +-type=ARRAY<STRING>
     |     +-subquery_type=SCALAR
     |     +-parameter_list=
-    |     | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=Part.$PartSupps$join_multirow#19)
+    |     | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=Part.$PartSupps$join_multirow#17)
     |     +-subquery=
     |       +-ProjectScan
     |         +-column_list=[$with_expr.injected#22]
@@ -2987,13 +2987,13 @@ QueryStmt
     |         | +-injected#22 :=
     |         |   +-FunctionCall(GoogleSQL:if(BOOL, ARRAY<STRING>, ARRAY<STRING>) -> ARRAY<STRING>)
     |         |     +-FunctionCall(GoogleSQL:$is_null(STRUCT<PS_PARTKEY UINT64>) -> BOOL)
-    |         |     | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=$flatten_input.$injected$join_multirow#21)
+    |         |     | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=$flatten_input.$injected$join_multirow#16)
     |         |     +-Literal(type=ARRAY<STRING>, value=NULL)
     |         |     +-SubqueryExpr
     |         |       +-type=ARRAY<STRING>
     |         |       +-subquery_type=ARRAY
     |         |       +-parameter_list=
-    |         |       | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=$flatten_input.$injected$join_multirow#21)
+    |         |       | +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=$flatten_input.$injected$join_multirow#16)
     |         |       +-subquery=
     |         |         +-ProjectScan
     |         |           +-column_list=[$flatten.injected#15]
@@ -3002,49 +3002,49 @@ QueryStmt
     |         |           |   +-GetStructField
     |         |           |     +-type=STRING
     |         |           |     +-expr=
-    |         |           |     | +-ColumnRef(type=STRUCT<PS_COMMENT STRING>, column=$flatten.$injected$scanrow#16)
+    |         |           |     | +-ColumnRef(type=STRUCT<PS_COMMENT STRING>, column=$flatten.$injected$scanrow#18)
     |         |           |     +-field_idx=0
     |         |           +-input_scan=
     |         |             +-JoinScan
-    |         |               +-column_list=[$flatten.$injected$scanrow#16]
+    |         |               +-column_list=[$flatten.$injected$scanrow#18]
     |         |               +-left_scan=
     |         |               | +-SingleRowScan
     |         |               +-right_scan=
     |         |               | +-ProjectScan
-    |         |               |   +-column_list=[PartSupp.PS_PARTKEY#17, $flatten.$injected$scanrow#16]
+    |         |               |   +-column_list=[PartSupp.PS_PARTKEY#19, $flatten.$injected$scanrow#18]
     |         |               |   +-expr_list=
-    |         |               |   | +-$injected$scanrow#16 :=
+    |         |               |   | +-$injected$scanrow#18 :=
     |         |               |   |   +-MakeStruct
     |         |               |   |     +-type=STRUCT<PS_COMMENT STRING>
     |         |               |   |     +-field_list=
-    |         |               |   |       +-ColumnRef(type=STRING, column=PartSupp.PS_COMMENT#18)
+    |         |               |   |       +-ColumnRef(type=STRING, column=PartSupp.PS_COMMENT#20)
     |         |               |   +-input_scan=
-    |         |               |     +-TableScan(column_list=PartSupp.[PS_PARTKEY#17, PS_COMMENT#18], table=PartSupp, table_column_list=[PartSupp.PS_PARTKEY,PartSupp.PS_COMMENT])
+    |         |               |     +-TableScan(column_list=PartSupp.[PS_PARTKEY#19, PS_COMMENT#20], table=PartSupp, table_column_list=[PartSupp.PS_PARTKEY,PartSupp.PS_COMMENT])
     |         |               +-join_expr=
     |         |                 +-FunctionCall(GoogleSQL:$equal(STRUCT<PS_PARTKEY UINT64>, STRUCT<PS_PARTKEY UINT64>) -> BOOL)
     |         |                   +-MakeStruct
     |         |                   | +-type=STRUCT<PS_PARTKEY UINT64>
     |         |                   | +-field_list=
-    |         |                   |   +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#17)
-    |         |                   +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=$flatten_input.$injected$join_multirow#21, is_correlated=TRUE)
+    |         |                   |   +-ColumnRef(type=UINT64, column=PartSupp.PS_PARTKEY#19)
+    |         |                   +-ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=$flatten_input.$injected$join_multirow#16, is_correlated=TRUE)
     |         +-input_scan=
     |           +-ProjectScan
-    |             +-column_list=[$flatten_input.$injected$join_multirow#21]
+    |             +-column_list=[$flatten_input.$injected$join_multirow#16]
     |             +-expr_list=
-    |             | +-$injected$join_multirow#21 := ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=Part.$PartSupps$join_multirow#19, is_correlated=TRUE)
+    |             | +-$injected$join_multirow#16 := ColumnRef(type=STRUCT<PS_PARTKEY UINT64>, column=Part.$PartSupps$join_multirow#17, is_correlated=TRUE)
     |             +-input_scan=
     |               +-SingleRowScan
     +-input_scan=
       +-ProjectScan
-        +-column_list=Part.[P_NAME#2, $PartSupps$join_multirow#19]
+        +-column_list=Part.[P_NAME#2, $PartSupps$join_multirow#17]
         +-expr_list=
-        | +-$PartSupps$join_multirow#19 :=
+        | +-$PartSupps$join_multirow#17 :=
         |   +-MakeStruct
         |     +-type=STRUCT<PS_PARTKEY UINT64>
         |     +-field_list=
-        |       +-ColumnRef(type=UINT64, column=Part.P_PARTKEY#20)
+        |       +-ColumnRef(type=UINT64, column=Part.P_PARTKEY#21)
         +-input_scan=
-          +-TableScan(column_list=Part.[P_NAME#2, P_PARTKEY#20], table=Part, alias="p", table_column_list=[Part.P_NAME,Part.P_PARTKEY])
+          +-TableScan(column_list=Part.[P_NAME#2, P_PARTKEY#21], table=Part, alias="p", table_column_list=[Part.P_NAME,Part.P_PARTKEY])
 ==
 
 # Test returning ROW and MULTIROW from a CTE.
@@ -3167,23 +3167,23 @@ QueryStmt
     |   +-with_query_name="cte"
     |   +-with_subquery=
     |     +-ProjectScan
-    |       +-column_list=Orders.[O_ORDERKEY#1, O_ORDERDATE#5, O_CLERK#7, $Customer$join_row#25, $LineItems$join_multirow#27]
+    |       +-column_list=Orders.[O_ORDERKEY#1, O_ORDERDATE#5, O_CLERK#7, $Customer$join_row#25, $LineItems$join_multirow#26]
     |       +-input_scan=
     |         +-ProjectScan
-    |           +-column_list=Orders.[O_ORDERKEY#1, O_ORDERDATE#5, O_CLERK#7, $Customer$join_row#25, $LineItems$join_multirow#27]
+    |           +-column_list=Orders.[O_ORDERKEY#1, O_ORDERDATE#5, O_CLERK#7, $Customer$join_row#25, $LineItems$join_multirow#26]
     |           +-expr_list=
     |           | +-$Customer$join_row#25 :=
     |           | | +-MakeStruct
     |           | |   +-type=STRUCT<C_CUSTKEY UINT64>
     |           | |   +-field_list=
-    |           | |     +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#26)
-    |           | +-$LineItems$join_multirow#27 :=
+    |           | |     +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#27)
+    |           | +-$LineItems$join_multirow#26 :=
     |           |   +-MakeStruct
     |           |     +-type=STRUCT<L_ORDERKEY UINT64>
     |           |     +-field_list=
     |           |       +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#1)
     |           +-input_scan=
-    |             +-TableScan(column_list=Orders.[O_ORDERKEY#1, O_ORDERDATE#5, O_CLERK#7, O_CUSTKEY#26], table=Orders, alias="o", table_column_list=[Orders.O_ORDERKEY,Orders.O_ORDERDATE,Orders.O_CLERK,Orders.O_CUSTKEY])
+    |             +-TableScan(column_list=Orders.[O_ORDERKEY#1, O_ORDERDATE#5, O_CLERK#7, O_CUSTKEY#27], table=Orders, alias="o", table_column_list=[Orders.O_ORDERKEY,Orders.O_ORDERDATE,Orders.O_CLERK,Orders.O_CUSTKEY])
     +-query=
       +-ProjectScan
         +-column_list=[cte.o_orderdate#13, $pipe_select.c_name#18, $pipe_select.n_name#19, $pipe_select.$col4#20, $pipe_select.l_quantity#21]
@@ -3193,25 +3193,25 @@ QueryStmt
         | |   +-type=STRING
         | |   +-subquery_type=SCALAR
         | |   +-parameter_list=
-        | |   | +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=cte.$Customer$join_row#45)
+        | |   | +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=cte.$Customer$join_row#28)
         | |   +-subquery=
         | |     +-FilterScan
-        | |       +-column_list=[Customer.C_NAME#29]
+        | |       +-column_list=[Customer.C_NAME#30]
         | |       +-input_scan=
-        | |       | +-TableScan(column_list=Customer.[C_CUSTKEY#28, C_NAME#29], table=Customer, table_column_list=[Customer.C_CUSTKEY,Customer.C_NAME])
+        | |       | +-TableScan(column_list=Customer.[C_CUSTKEY#29, C_NAME#30], table=Customer, table_column_list=[Customer.C_CUSTKEY,Customer.C_NAME])
         | |       +-filter_expr=
         | |         +-FunctionCall(GoogleSQL:$equal(STRUCT<C_CUSTKEY UINT64>, STRUCT<C_CUSTKEY UINT64>) -> BOOL)
         | |           +-MakeStruct
         | |           | +-type=STRUCT<C_CUSTKEY UINT64>
         | |           | +-field_list=
-        | |           |   +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#28)
-        | |           +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=cte.$Customer$join_row#45, is_correlated=TRUE)
+        | |           |   +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#29)
+        | |           +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=cte.$Customer$join_row#28, is_correlated=TRUE)
         | +-n_name#19 :=
         | | +-SubqueryExpr
         | |   +-type=STRING
         | |   +-subquery_type=SCALAR
         | |   +-parameter_list=
-        | |   | +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=cte.$Customer$join_row#45)
+        | |   | +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=cte.$Customer$join_row#28)
         | |   +-subquery=
         | |     +-ProjectScan
         | |       +-column_list=[$with_expr.injected#48]
@@ -3221,50 +3221,50 @@ QueryStmt
         | |       |     +-type=STRING
         | |       |     +-subquery_type=SCALAR
         | |       |     +-parameter_list=
-        | |       |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#34)
+        | |       |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#35)
         | |       |     +-subquery=
         | |       |       +-FilterScan
-        | |       |         +-column_list=[Nation.N_NAME#36]
+        | |       |         +-column_list=[Nation.N_NAME#37]
         | |       |         +-input_scan=
-        | |       |         | +-TableScan(column_list=Nation.[N_NATIONKEY#35, N_NAME#36], table=Nation, table_column_list=[Nation.N_NATIONKEY,Nation.N_NAME])
+        | |       |         | +-TableScan(column_list=Nation.[N_NATIONKEY#36, N_NAME#37], table=Nation, table_column_list=[Nation.N_NATIONKEY,Nation.N_NAME])
         | |       |         +-filter_expr=
         | |       |           +-FunctionCall(GoogleSQL:$equal(STRUCT<N_NATIONKEY UINT64>, STRUCT<N_NATIONKEY UINT64>) -> BOOL)
         | |       |             +-MakeStruct
         | |       |             | +-type=STRUCT<N_NATIONKEY UINT64>
         | |       |             | +-field_list=
-        | |       |             |   +-ColumnRef(type=UINT64, column=Nation.N_NATIONKEY#35)
-        | |       |             +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#34, is_correlated=TRUE)
+        | |       |             |   +-ColumnRef(type=UINT64, column=Nation.N_NATIONKEY#36)
+        | |       |             +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#35, is_correlated=TRUE)
         | |       +-input_scan=
         | |         +-ProjectScan
-        | |           +-column_list=[$with_expr.$with_col#34]
+        | |           +-column_list=[$with_expr.$with_col#35]
         | |           +-expr_list=
-        | |           | +-$with_col#34 :=
+        | |           | +-$with_col#35 :=
         | |           |   +-SubqueryExpr
         | |           |     +-type=STRUCT<N_NATIONKEY UINT64>
         | |           |     +-subquery_type=SCALAR
         | |           |     +-parameter_list=
-        | |           |     | +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=cte.$Customer$join_row#45, is_correlated=TRUE)
+        | |           |     | +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=cte.$Customer$join_row#28, is_correlated=TRUE)
         | |           |     +-subquery=
         | |           |       +-FilterScan
-        | |           |         +-column_list=[Customer.$Nation$join_row#32]
+        | |           |         +-column_list=[Customer.$Nation$join_row#33]
         | |           |         +-input_scan=
         | |           |         | +-ProjectScan
-        | |           |         |   +-column_list=Customer.[C_CUSTKEY#30, $Nation$join_row#32]
+        | |           |         |   +-column_list=Customer.[C_CUSTKEY#31, $Nation$join_row#33]
         | |           |         |   +-expr_list=
-        | |           |         |   | +-$Nation$join_row#32 :=
+        | |           |         |   | +-$Nation$join_row#33 :=
         | |           |         |   |   +-MakeStruct
         | |           |         |   |     +-type=STRUCT<N_NATIONKEY UINT64>
         | |           |         |   |     +-field_list=
-        | |           |         |   |       +-ColumnRef(type=UINT64, column=Customer.C_NATIONKEY#33)
+        | |           |         |   |       +-ColumnRef(type=UINT64, column=Customer.C_NATIONKEY#34)
         | |           |         |   +-input_scan=
-        | |           |         |     +-TableScan(column_list=Customer.[C_CUSTKEY#30, C_NATIONKEY#33], table=Customer, table_column_list=[Customer.C_CUSTKEY,Customer.C_NATIONKEY])
+        | |           |         |     +-TableScan(column_list=Customer.[C_CUSTKEY#31, C_NATIONKEY#34], table=Customer, table_column_list=[Customer.C_CUSTKEY,Customer.C_NATIONKEY])
         | |           |         +-filter_expr=
         | |           |           +-FunctionCall(GoogleSQL:$equal(STRUCT<C_CUSTKEY UINT64>, STRUCT<C_CUSTKEY UINT64>) -> BOOL)
         | |           |             +-MakeStruct
         | |           |             | +-type=STRUCT<C_CUSTKEY UINT64>
         | |           |             | +-field_list=
-        | |           |             |   +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#30)
-        | |           |             +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=cte.$Customer$join_row#45, is_correlated=TRUE)
+        | |           |             |   +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#31)
+        | |           |             +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=cte.$Customer$join_row#28, is_correlated=TRUE)
         | |           +-input_scan=
         | |             +-SingleRowScan
         | +-$col4#20 :=
@@ -3272,7 +3272,7 @@ QueryStmt
         | |   +-type=ARRAY<STRING>
         | |   +-subquery_type=SCALAR
         | |   +-parameter_list=
-        | |   | +-ColumnRef(type=STRUCT<L_ORDERKEY UINT64>, column=cte.$Lineitems$join_multirow#47)
+        | |   | +-ColumnRef(type=STRUCT<L_ORDERKEY UINT64>, column=cte.$Lineitems$join_multirow#39)
         | |   +-subquery=
         | |     +-ProjectScan
         | |       +-column_list=[$with_expr.injected#49]
@@ -3280,13 +3280,13 @@ QueryStmt
         | |       | +-injected#49 :=
         | |       |   +-FunctionCall(GoogleSQL:if(BOOL, ARRAY<STRING>, ARRAY<STRING>) -> ARRAY<STRING>)
         | |       |     +-FunctionCall(GoogleSQL:$is_null(STRUCT<L_ORDERKEY UINT64>) -> BOOL)
-        | |       |     | +-ColumnRef(type=STRUCT<L_ORDERKEY UINT64>, column=$flatten_input.$injected$join_multirow#46)
+        | |       |     | +-ColumnRef(type=STRUCT<L_ORDERKEY UINT64>, column=$flatten_input.$injected$join_multirow#38)
         | |       |     +-Literal(type=ARRAY<STRING>, value=NULL)
         | |       |     +-SubqueryExpr
         | |       |       +-type=ARRAY<STRING>
         | |       |       +-subquery_type=ARRAY
         | |       |       +-parameter_list=
-        | |       |       | +-ColumnRef(type=STRUCT<L_ORDERKEY UINT64>, column=$flatten_input.$injected$join_multirow#46)
+        | |       |       | +-ColumnRef(type=STRUCT<L_ORDERKEY UINT64>, column=$flatten_input.$injected$join_multirow#38)
         | |       |       +-subquery=
         | |       |         +-ProjectScan
         | |       |           +-column_list=[$flatten.injected#24]
@@ -3295,51 +3295,51 @@ QueryStmt
         | |       |           |   +-GetStructField
         | |       |           |     +-type=STRING
         | |       |           |     +-expr=
-        | |       |           |     | +-ColumnRef(type=STRUCT<L_COMMENT STRING, L_QUANTITY DOUBLE>, column=$flatten.$injected$scanrow#37)
+        | |       |           |     | +-ColumnRef(type=STRUCT<L_COMMENT STRING, L_QUANTITY DOUBLE>, column=$flatten.$injected$scanrow#40)
         | |       |           |     +-field_idx=0
         | |       |           +-input_scan=
         | |       |             +-JoinScan
-        | |       |               +-column_list=[$flatten.$injected$scanrow#37]
+        | |       |               +-column_list=[$flatten.$injected$scanrow#40]
         | |       |               +-left_scan=
         | |       |               | +-SingleRowScan
         | |       |               +-right_scan=
         | |       |               | +-ProjectScan
-        | |       |               |   +-column_list=[LineItem.L_ORDERKEY#38, $flatten.$injected$scanrow#37]
+        | |       |               |   +-column_list=[LineItem.L_ORDERKEY#41, $flatten.$injected$scanrow#40]
         | |       |               |   +-expr_list=
-        | |       |               |   | +-$injected$scanrow#37 :=
+        | |       |               |   | +-$injected$scanrow#40 :=
         | |       |               |   |   +-MakeStruct
         | |       |               |   |     +-type=STRUCT<L_COMMENT STRING, L_QUANTITY DOUBLE>
         | |       |               |   |     +-field_list=
-        | |       |               |   |       +-ColumnRef(type=STRING, column=LineItem.L_COMMENT#39)
-        | |       |               |   |       +-ColumnRef(type=DOUBLE, column=LineItem.L_QUANTITY#40)
+        | |       |               |   |       +-ColumnRef(type=STRING, column=LineItem.L_COMMENT#42)
+        | |       |               |   |       +-ColumnRef(type=DOUBLE, column=LineItem.L_QUANTITY#43)
         | |       |               |   +-input_scan=
-        | |       |               |     +-TableScan(column_list=LineItem.[L_ORDERKEY#38, L_COMMENT#39, L_QUANTITY#40], table=LineItem, table_column_list=[LineItem.L_ORDERKEY,LineItem.L_COMMENT,LineItem.L_QUANTITY])
+        | |       |               |     +-TableScan(column_list=LineItem.[L_ORDERKEY#41, L_COMMENT#42, L_QUANTITY#43], table=LineItem, table_column_list=[LineItem.L_ORDERKEY,LineItem.L_COMMENT,LineItem.L_QUANTITY])
         | |       |               +-join_expr=
         | |       |                 +-FunctionCall(GoogleSQL:$equal(STRUCT<L_ORDERKEY UINT64>, STRUCT<L_ORDERKEY UINT64>) -> BOOL)
         | |       |                   +-MakeStruct
         | |       |                   | +-type=STRUCT<L_ORDERKEY UINT64>
         | |       |                   | +-field_list=
-        | |       |                   |   +-ColumnRef(type=UINT64, column=LineItem.L_ORDERKEY#38)
-        | |       |                   +-ColumnRef(type=STRUCT<L_ORDERKEY UINT64>, column=$flatten_input.$injected$join_multirow#46, is_correlated=TRUE)
+        | |       |                   |   +-ColumnRef(type=UINT64, column=LineItem.L_ORDERKEY#41)
+        | |       |                   +-ColumnRef(type=STRUCT<L_ORDERKEY UINT64>, column=$flatten_input.$injected$join_multirow#38, is_correlated=TRUE)
         | |       +-input_scan=
         | |         +-ProjectScan
-        | |           +-column_list=[$flatten_input.$injected$join_multirow#46]
+        | |           +-column_list=[$flatten_input.$injected$join_multirow#38]
         | |           +-expr_list=
-        | |           | +-$injected$join_multirow#46 := ColumnRef(type=STRUCT<L_ORDERKEY UINT64>, column=cte.$Lineitems$join_multirow#47, is_correlated=TRUE)
+        | |           | +-$injected$join_multirow#38 := ColumnRef(type=STRUCT<L_ORDERKEY UINT64>, column=cte.$Lineitems$join_multirow#39, is_correlated=TRUE)
         | |           +-input_scan=
         | |             +-SingleRowScan
         | +-l_quantity#21 :=
         |   +-GetStructField
         |     +-type=DOUBLE
         |     +-expr=
-        |     | +-ColumnRef(type=STRUCT<L_COMMENT STRING, L_QUANTITY DOUBLE>, column=$array.$li$scanrow#41)
+        |     | +-ColumnRef(type=STRUCT<L_COMMENT STRING, L_QUANTITY DOUBLE>, column=$array.$li$scanrow#44)
         |     +-field_idx=1
         +-input_scan=
           +-JoinScan
-            +-column_list=[cte.o_orderkey#12, cte.o_orderdate#13, cte.o_clerk#14, cte.$Customer$join_row#45, cte.$Lineitems$join_multirow#47, $array.$li$scanrow#41]
+            +-column_list=[cte.o_orderkey#12, cte.o_orderdate#13, cte.o_clerk#14, cte.$Customer$join_row#28, cte.$Lineitems$join_multirow#39, $array.$li$scanrow#44]
             +-left_scan=
             | +-StaticDescribeScan
-            |   +-column_list=cte.[o_orderkey#12, o_orderdate#13, o_clerk#14, $Customer$join_row#45, $Lineitems$join_multirow#47]
+            |   +-column_list=cte.[o_orderkey#12, o_orderdate#13, o_clerk#14, $Customer$join_row#28, $Lineitems$join_multirow#39]
             |   +-describe_text=
             |   |   """
             |   |   NameList:
@@ -3364,26 +3364,26 @@ QueryStmt
             |   |   cte   o_orderkey, o_orderdate, o_clerk, Customer, Lineitems
             |   |   """
             |   +-input_scan=
-            |     +-WithRefScan(column_list=cte.[o_orderkey#12, o_orderdate#13, o_clerk#14, $Customer$join_row#45, $Lineitems$join_multirow#47], with_query_name="cte")
+            |     +-WithRefScan(column_list=cte.[o_orderkey#12, o_orderdate#13, o_clerk#14, $Customer$join_row#28, $Lineitems$join_multirow#39], with_query_name="cte")
             +-right_scan=
             | +-ProjectScan
-            |   +-column_list=[LineItem.L_ORDERKEY#42, $array.$li$scanrow#41]
+            |   +-column_list=[LineItem.L_ORDERKEY#45, $array.$li$scanrow#44]
             |   +-expr_list=
-            |   | +-$li$scanrow#41 :=
+            |   | +-$li$scanrow#44 :=
             |   |   +-MakeStruct
             |   |     +-type=STRUCT<L_COMMENT STRING, L_QUANTITY DOUBLE>
             |   |     +-field_list=
-            |   |       +-ColumnRef(type=STRING, column=LineItem.L_COMMENT#43)
-            |   |       +-ColumnRef(type=DOUBLE, column=LineItem.L_QUANTITY#44)
+            |   |       +-ColumnRef(type=STRING, column=LineItem.L_COMMENT#46)
+            |   |       +-ColumnRef(type=DOUBLE, column=LineItem.L_QUANTITY#47)
             |   +-input_scan=
-            |     +-TableScan(column_list=LineItem.[L_ORDERKEY#42, L_COMMENT#43, L_QUANTITY#44], table=LineItem, table_column_list=[LineItem.L_ORDERKEY,LineItem.L_COMMENT,LineItem.L_QUANTITY])
+            |     +-TableScan(column_list=LineItem.[L_ORDERKEY#45, L_COMMENT#46, L_QUANTITY#47], table=LineItem, table_column_list=[LineItem.L_ORDERKEY,LineItem.L_COMMENT,LineItem.L_QUANTITY])
             +-join_expr=
               +-FunctionCall(GoogleSQL:$equal(STRUCT<L_ORDERKEY UINT64>, STRUCT<L_ORDERKEY UINT64>) -> BOOL)
                 +-MakeStruct
                 | +-type=STRUCT<L_ORDERKEY UINT64>
                 | +-field_list=
-                |   +-ColumnRef(type=UINT64, column=LineItem.L_ORDERKEY#42)
-                +-ColumnRef(type=STRUCT<L_ORDERKEY UINT64>, column=cte.$Lineitems$join_multirow#47)
+                |   +-ColumnRef(type=UINT64, column=LineItem.L_ORDERKEY#45)
+                +-ColumnRef(type=STRUCT<L_ORDERKEY UINT64>, column=cte.$Lineitems$join_multirow#39)
 ==
 
 # This triggered a bug when reading through the same path twice.
@@ -3449,7 +3449,7 @@ QueryStmt
     | |   +-type=UINT64
     | |   +-subquery_type=SCALAR
     | |   +-parameter_list=
-    | |   | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#47)
+    | |   | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#24)
     | |   +-subquery=
     | |     +-ProjectScan
     | |       +-column_list=[$with_expr.injected#48]
@@ -3459,50 +3459,50 @@ QueryStmt
     | |       |     +-type=UINT64
     | |       |     +-subquery_type=SCALAR
     | |       |     +-parameter_list=
-    | |       |     | +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=$with_expr.$with_col#28)
+    | |       |     | +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=$with_expr.$with_col#29)
     | |       |     +-subquery=
     | |       |       +-FilterScan
-    | |       |         +-column_list=[Customer.C_CUSTKEY#29]
+    | |       |         +-column_list=[Customer.C_CUSTKEY#30]
     | |       |         +-input_scan=
-    | |       |         | +-TableScan(column_list=[Customer.C_CUSTKEY#29], table=Customer, table_column_list=[Customer.C_CUSTKEY])
+    | |       |         | +-TableScan(column_list=[Customer.C_CUSTKEY#30], table=Customer, table_column_list=[Customer.C_CUSTKEY])
     | |       |         +-filter_expr=
     | |       |           +-FunctionCall(GoogleSQL:$equal(STRUCT<C_CUSTKEY UINT64>, STRUCT<C_CUSTKEY UINT64>) -> BOOL)
     | |       |             +-MakeStruct
     | |       |             | +-type=STRUCT<C_CUSTKEY UINT64>
     | |       |             | +-field_list=
-    | |       |             |   +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#29)
-    | |       |             +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=$with_expr.$with_col#28, is_correlated=TRUE)
+    | |       |             |   +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#30)
+    | |       |             +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=$with_expr.$with_col#29, is_correlated=TRUE)
     | |       +-input_scan=
     | |         +-ProjectScan
-    | |           +-column_list=[$with_expr.$with_col#28]
+    | |           +-column_list=[$with_expr.$with_col#29]
     | |           +-expr_list=
-    | |           | +-$with_col#28 :=
+    | |           | +-$with_col#29 :=
     | |           |   +-SubqueryExpr
     | |           |     +-type=STRUCT<C_CUSTKEY UINT64>
     | |           |     +-subquery_type=SCALAR
     | |           |     +-parameter_list=
-    | |           |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#47, is_correlated=TRUE)
+    | |           |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#24, is_correlated=TRUE)
     | |           |     +-subquery=
     | |           |       +-FilterScan
-    | |           |         +-column_list=[Orders.$Customer$join_row#26]
+    | |           |         +-column_list=[Orders.$Customer$join_row#27]
     | |           |         +-input_scan=
     | |           |         | +-ProjectScan
-    | |           |         |   +-column_list=Orders.[O_ORDERKEY#24, $Customer$join_row#26]
+    | |           |         |   +-column_list=Orders.[O_ORDERKEY#25, $Customer$join_row#27]
     | |           |         |   +-expr_list=
-    | |           |         |   | +-$Customer$join_row#26 :=
+    | |           |         |   | +-$Customer$join_row#27 :=
     | |           |         |   |   +-MakeStruct
     | |           |         |   |     +-type=STRUCT<C_CUSTKEY UINT64>
     | |           |         |   |     +-field_list=
-    | |           |         |   |       +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#27)
+    | |           |         |   |       +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#28)
     | |           |         |   +-input_scan=
-    | |           |         |     +-TableScan(column_list=Orders.[O_ORDERKEY#24, O_CUSTKEY#27], table=Orders, table_column_list=[Orders.O_ORDERKEY,Orders.O_CUSTKEY])
+    | |           |         |     +-TableScan(column_list=Orders.[O_ORDERKEY#25, O_CUSTKEY#28], table=Orders, table_column_list=[Orders.O_ORDERKEY,Orders.O_CUSTKEY])
     | |           |         +-filter_expr=
     | |           |           +-FunctionCall(GoogleSQL:$equal(STRUCT<O_ORDERKEY UINT64>, STRUCT<O_ORDERKEY UINT64>) -> BOOL)
     | |           |             +-MakeStruct
     | |           |             | +-type=STRUCT<O_ORDERKEY UINT64>
     | |           |             | +-field_list=
-    | |           |             |   +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#24)
-    | |           |             +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#47, is_correlated=TRUE)
+    | |           |             |   +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#25)
+    | |           |             +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#24, is_correlated=TRUE)
     | |           +-input_scan=
     | |             +-SingleRowScan
     | +-r_name#23 :=
@@ -3510,7 +3510,7 @@ QueryStmt
     |     +-type=STRING
     |     +-subquery_type=SCALAR
     |     +-parameter_list=
-    |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#47)
+    |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#24)
     |     +-subquery=
     |       +-ProjectScan
     |         +-column_list=[$with_expr.injected#51]
@@ -3520,29 +3520,29 @@ QueryStmt
     |         |     +-type=STRING
     |         |     +-subquery_type=SCALAR
     |         |     +-parameter_list=
-    |         |     | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=$with_expr.$with_col#44)
+    |         |     | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=$with_expr.$with_col#45)
     |         |     +-subquery=
     |         |       +-FilterScan
-    |         |         +-column_list=[Region.R_NAME#46]
+    |         |         +-column_list=[Region.R_NAME#47]
     |         |         +-input_scan=
-    |         |         | +-TableScan(column_list=Region.[R_REGIONKEY#45, R_NAME#46], table=Region, table_column_list=[Region.R_REGIONKEY,Region.R_NAME])
+    |         |         | +-TableScan(column_list=Region.[R_REGIONKEY#46, R_NAME#47], table=Region, table_column_list=[Region.R_REGIONKEY,Region.R_NAME])
     |         |         +-filter_expr=
     |         |           +-FunctionCall(GoogleSQL:$equal(STRUCT<R_REGIONKEY UINT64>, STRUCT<R_REGIONKEY UINT64>) -> BOOL)
     |         |             +-MakeStruct
     |         |             | +-type=STRUCT<R_REGIONKEY UINT64>
     |         |             | +-field_list=
-    |         |             |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#45)
-    |         |             +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=$with_expr.$with_col#44, is_correlated=TRUE)
+    |         |             |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#46)
+    |         |             +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=$with_expr.$with_col#45, is_correlated=TRUE)
     |         +-input_scan=
     |           +-ProjectScan
-    |             +-column_list=[$with_expr.$with_col#44]
+    |             +-column_list=[$with_expr.$with_col#45]
     |             +-expr_list=
-    |             | +-$with_col#44 :=
+    |             | +-$with_col#45 :=
     |             |   +-SubqueryExpr
     |             |     +-type=STRUCT<R_REGIONKEY UINT64>
     |             |     +-subquery_type=SCALAR
     |             |     +-parameter_list=
-    |             |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#47, is_correlated=TRUE)
+    |             |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#24, is_correlated=TRUE)
     |             |     +-subquery=
     |             |       +-ProjectScan
     |             |         +-column_list=[$with_expr.injected#50]
@@ -3552,38 +3552,38 @@ QueryStmt
     |             |         |     +-type=STRUCT<R_REGIONKEY UINT64>
     |             |         |     +-subquery_type=SCALAR
     |             |         |     +-parameter_list=
-    |             |         |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#39)
+    |             |         |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#40)
     |             |         |     +-subquery=
     |             |         |       +-FilterScan
-    |             |         |         +-column_list=[Nation.$Region$join_row#42]
+    |             |         |         +-column_list=[Nation.$Region$join_row#43]
     |             |         |         +-input_scan=
     |             |         |         | +-ProjectScan
-    |             |         |         |   +-column_list=Nation.[N_NATIONKEY#40, $Region$join_row#42]
+    |             |         |         |   +-column_list=Nation.[N_NATIONKEY#41, $Region$join_row#43]
     |             |         |         |   +-expr_list=
-    |             |         |         |   | +-$Region$join_row#42 :=
+    |             |         |         |   | +-$Region$join_row#43 :=
     |             |         |         |   |   +-MakeStruct
     |             |         |         |   |     +-type=STRUCT<R_REGIONKEY UINT64>
     |             |         |         |   |     +-field_list=
-    |             |         |         |   |       +-ColumnRef(type=UINT64, column=Nation.N_REGIONKEY#43)
+    |             |         |         |   |       +-ColumnRef(type=UINT64, column=Nation.N_REGIONKEY#44)
     |             |         |         |   +-input_scan=
-    |             |         |         |     +-TableScan(column_list=Nation.[N_NATIONKEY#40, N_REGIONKEY#43], table=Nation, table_column_list=[Nation.N_NATIONKEY,Nation.N_REGIONKEY])
+    |             |         |         |     +-TableScan(column_list=Nation.[N_NATIONKEY#41, N_REGIONKEY#44], table=Nation, table_column_list=[Nation.N_NATIONKEY,Nation.N_REGIONKEY])
     |             |         |         +-filter_expr=
     |             |         |           +-FunctionCall(GoogleSQL:$equal(STRUCT<N_NATIONKEY UINT64>, STRUCT<N_NATIONKEY UINT64>) -> BOOL)
     |             |         |             +-MakeStruct
     |             |         |             | +-type=STRUCT<N_NATIONKEY UINT64>
     |             |         |             | +-field_list=
-    |             |         |             |   +-ColumnRef(type=UINT64, column=Nation.N_NATIONKEY#40)
-    |             |         |             +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#39, is_correlated=TRUE)
+    |             |         |             |   +-ColumnRef(type=UINT64, column=Nation.N_NATIONKEY#41)
+    |             |         |             +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#40, is_correlated=TRUE)
     |             |         +-input_scan=
     |             |           +-ProjectScan
-    |             |             +-column_list=[$with_expr.$with_col#39]
+    |             |             +-column_list=[$with_expr.$with_col#40]
     |             |             +-expr_list=
-    |             |             | +-$with_col#39 :=
+    |             |             | +-$with_col#40 :=
     |             |             |   +-SubqueryExpr
     |             |             |     +-type=STRUCT<N_NATIONKEY UINT64>
     |             |             |     +-subquery_type=SCALAR
     |             |             |     +-parameter_list=
-    |             |             |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#47, is_correlated=TRUE)
+    |             |             |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#24, is_correlated=TRUE)
     |             |             |     +-subquery=
     |             |             |       +-ProjectScan
     |             |             |         +-column_list=[$with_expr.injected#49]
@@ -3593,59 +3593,59 @@ QueryStmt
     |             |             |         |     +-type=STRUCT<N_NATIONKEY UINT64>
     |             |             |         |     +-subquery_type=SCALAR
     |             |             |         |     +-parameter_list=
-    |             |             |         |     | +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=$with_expr.$with_col#34)
+    |             |             |         |     | +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=$with_expr.$with_col#35)
     |             |             |         |     +-subquery=
     |             |             |         |       +-FilterScan
-    |             |             |         |         +-column_list=[Customer.$Nation$join_row#37]
+    |             |             |         |         +-column_list=[Customer.$Nation$join_row#38]
     |             |             |         |         +-input_scan=
     |             |             |         |         | +-ProjectScan
-    |             |             |         |         |   +-column_list=Customer.[C_CUSTKEY#35, $Nation$join_row#37]
+    |             |             |         |         |   +-column_list=Customer.[C_CUSTKEY#36, $Nation$join_row#38]
     |             |             |         |         |   +-expr_list=
-    |             |             |         |         |   | +-$Nation$join_row#37 :=
+    |             |             |         |         |   | +-$Nation$join_row#38 :=
     |             |             |         |         |   |   +-MakeStruct
     |             |             |         |         |   |     +-type=STRUCT<N_NATIONKEY UINT64>
     |             |             |         |         |   |     +-field_list=
-    |             |             |         |         |   |       +-ColumnRef(type=UINT64, column=Customer.C_NATIONKEY#38)
+    |             |             |         |         |   |       +-ColumnRef(type=UINT64, column=Customer.C_NATIONKEY#39)
     |             |             |         |         |   +-input_scan=
-    |             |             |         |         |     +-TableScan(column_list=Customer.[C_CUSTKEY#35, C_NATIONKEY#38], table=Customer, table_column_list=[Customer.C_CUSTKEY,Customer.C_NATIONKEY])
+    |             |             |         |         |     +-TableScan(column_list=Customer.[C_CUSTKEY#36, C_NATIONKEY#39], table=Customer, table_column_list=[Customer.C_CUSTKEY,Customer.C_NATIONKEY])
     |             |             |         |         +-filter_expr=
     |             |             |         |           +-FunctionCall(GoogleSQL:$equal(STRUCT<C_CUSTKEY UINT64>, STRUCT<C_CUSTKEY UINT64>) -> BOOL)
     |             |             |         |             +-MakeStruct
     |             |             |         |             | +-type=STRUCT<C_CUSTKEY UINT64>
     |             |             |         |             | +-field_list=
-    |             |             |         |             |   +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#35)
-    |             |             |         |             +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=$with_expr.$with_col#34, is_correlated=TRUE)
+    |             |             |         |             |   +-ColumnRef(type=UINT64, column=Customer.C_CUSTKEY#36)
+    |             |             |         |             +-ColumnRef(type=STRUCT<C_CUSTKEY UINT64>, column=$with_expr.$with_col#35, is_correlated=TRUE)
     |             |             |         +-input_scan=
     |             |             |           +-ProjectScan
-    |             |             |             +-column_list=[$with_expr.$with_col#34]
+    |             |             |             +-column_list=[$with_expr.$with_col#35]
     |             |             |             +-expr_list=
-    |             |             |             | +-$with_col#34 :=
+    |             |             |             | +-$with_col#35 :=
     |             |             |             |   +-SubqueryExpr
     |             |             |             |     +-type=STRUCT<C_CUSTKEY UINT64>
     |             |             |             |     +-subquery_type=SCALAR
     |             |             |             |     +-parameter_list=
-    |             |             |             |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#47, is_correlated=TRUE)
+    |             |             |             |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#24, is_correlated=TRUE)
     |             |             |             |     +-subquery=
     |             |             |             |       +-FilterScan
-    |             |             |             |         +-column_list=[Orders.$Customer$join_row#32]
+    |             |             |             |         +-column_list=[Orders.$Customer$join_row#33]
     |             |             |             |         +-input_scan=
     |             |             |             |         | +-ProjectScan
-    |             |             |             |         |   +-column_list=Orders.[O_ORDERKEY#30, $Customer$join_row#32]
+    |             |             |             |         |   +-column_list=Orders.[O_ORDERKEY#31, $Customer$join_row#33]
     |             |             |             |         |   +-expr_list=
-    |             |             |             |         |   | +-$Customer$join_row#32 :=
+    |             |             |             |         |   | +-$Customer$join_row#33 :=
     |             |             |             |         |   |   +-MakeStruct
     |             |             |             |         |   |     +-type=STRUCT<C_CUSTKEY UINT64>
     |             |             |             |         |   |     +-field_list=
-    |             |             |             |         |   |       +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#33)
+    |             |             |             |         |   |       +-ColumnRef(type=UINT64, column=Orders.O_CUSTKEY#34)
     |             |             |             |         |   +-input_scan=
-    |             |             |             |         |     +-TableScan(column_list=Orders.[O_ORDERKEY#30, O_CUSTKEY#33], table=Orders, table_column_list=[Orders.O_ORDERKEY,Orders.O_CUSTKEY])
+    |             |             |             |         |     +-TableScan(column_list=Orders.[O_ORDERKEY#31, O_CUSTKEY#34], table=Orders, table_column_list=[Orders.O_ORDERKEY,Orders.O_CUSTKEY])
     |             |             |             |         +-filter_expr=
     |             |             |             |           +-FunctionCall(GoogleSQL:$equal(STRUCT<O_ORDERKEY UINT64>, STRUCT<O_ORDERKEY UINT64>) -> BOOL)
     |             |             |             |             +-MakeStruct
     |             |             |             |             | +-type=STRUCT<O_ORDERKEY UINT64>
     |             |             |             |             | +-field_list=
-    |             |             |             |             |   +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#30)
-    |             |             |             |             +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#47, is_correlated=TRUE)
+    |             |             |             |             |   +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#31)
+    |             |             |             |             +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#24, is_correlated=TRUE)
     |             |             |             +-input_scan=
     |             |             |               +-SingleRowScan
     |             |             +-input_scan=
@@ -3654,9 +3654,9 @@ QueryStmt
     |               +-SingleRowScan
     +-input_scan=
       +-ProjectScan
-        +-column_list=LineItem.[L_ORDERKEY#1, L_LINENUMBER#4, $Order_$join_row#47]
+        +-column_list=LineItem.[L_ORDERKEY#1, L_LINENUMBER#4, $Order_$join_row#24]
         +-expr_list=
-        | +-$Order_$join_row#47 :=
+        | +-$Order_$join_row#24 :=
         |   +-MakeStruct
         |     +-type=STRUCT<O_ORDERKEY UINT64>
         |     +-field_list=
@@ -3786,14 +3786,14 @@ QueryStmt
     |   +-column_list=[$groupby.n_name#24, $aggregate.revenue#22]
     |   +-input_scan=
     |   | +-ProjectScan
-    |   |   +-column_list=[LineItem.L_EXTENDEDPRICE#6, LineItem.L_DISCOUNT#7, LineItem.$Order_$join_row#32, LineItem.$Supplier$join_row#34, $pre_groupby.n_name#23]
+    |   |   +-column_list=[LineItem.L_EXTENDEDPRICE#6, LineItem.L_DISCOUNT#7, LineItem.$Order_$join_row#33, LineItem.$Supplier$join_row#25, $pre_groupby.n_name#23]
     |   |   +-expr_list=
     |   |   | +-n_name#23 :=
     |   |   |   +-SubqueryExpr
     |   |   |     +-type=STRING
     |   |   |     +-subquery_type=SCALAR
     |   |   |     +-parameter_list=
-    |   |   |     | +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#34)
+    |   |   |     | +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#25)
     |   |   |     +-subquery=
     |   |   |       +-ProjectScan
     |   |   |         +-column_list=[$with_expr.injected#61]
@@ -3803,71 +3803,71 @@ QueryStmt
     |   |   |         |     +-type=STRING
     |   |   |         |     +-subquery_type=SCALAR
     |   |   |         |     +-parameter_list=
-    |   |   |         |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#29)
+    |   |   |         |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#30)
     |   |   |         |     +-subquery=
     |   |   |         |       +-FilterScan
-    |   |   |         |         +-column_list=[Nation.N_NAME#31]
+    |   |   |         |         +-column_list=[Nation.N_NAME#32]
     |   |   |         |         +-input_scan=
-    |   |   |         |         | +-TableScan(column_list=Nation.[N_NATIONKEY#30, N_NAME#31], table=Nation, table_column_list=[Nation.N_NATIONKEY,Nation.N_NAME])
+    |   |   |         |         | +-TableScan(column_list=Nation.[N_NATIONKEY#31, N_NAME#32], table=Nation, table_column_list=[Nation.N_NATIONKEY,Nation.N_NAME])
     |   |   |         |         +-filter_expr=
     |   |   |         |           +-FunctionCall(GoogleSQL:$equal(STRUCT<N_NATIONKEY UINT64>, STRUCT<N_NATIONKEY UINT64>) -> BOOL)
     |   |   |         |             +-MakeStruct
     |   |   |         |             | +-type=STRUCT<N_NATIONKEY UINT64>
     |   |   |         |             | +-field_list=
-    |   |   |         |             |   +-ColumnRef(type=UINT64, column=Nation.N_NATIONKEY#30)
-    |   |   |         |             +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#29, is_correlated=TRUE)
+    |   |   |         |             |   +-ColumnRef(type=UINT64, column=Nation.N_NATIONKEY#31)
+    |   |   |         |             +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=$with_expr.$with_col#30, is_correlated=TRUE)
     |   |   |         +-input_scan=
     |   |   |           +-ProjectScan
-    |   |   |             +-column_list=[$with_expr.$with_col#29]
+    |   |   |             +-column_list=[$with_expr.$with_col#30]
     |   |   |             +-expr_list=
-    |   |   |             | +-$with_col#29 :=
+    |   |   |             | +-$with_col#30 :=
     |   |   |             |   +-SubqueryExpr
     |   |   |             |     +-type=STRUCT<N_NATIONKEY UINT64>
     |   |   |             |     +-subquery_type=SCALAR
     |   |   |             |     +-parameter_list=
-    |   |   |             |     | +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#34, is_correlated=TRUE)
+    |   |   |             |     | +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#25, is_correlated=TRUE)
     |   |   |             |     +-subquery=
     |   |   |             |       +-FilterScan
-    |   |   |             |         +-column_list=[Supplier.$Nation$join_row#27]
+    |   |   |             |         +-column_list=[Supplier.$Nation$join_row#28]
     |   |   |             |         +-input_scan=
     |   |   |             |         | +-ProjectScan
-    |   |   |             |         |   +-column_list=Supplier.[S_SUPPKEY#25, $Nation$join_row#27]
+    |   |   |             |         |   +-column_list=Supplier.[S_SUPPKEY#26, $Nation$join_row#28]
     |   |   |             |         |   +-expr_list=
-    |   |   |             |         |   | +-$Nation$join_row#27 :=
+    |   |   |             |         |   | +-$Nation$join_row#28 :=
     |   |   |             |         |   |   +-MakeStruct
     |   |   |             |         |   |     +-type=STRUCT<N_NATIONKEY UINT64>
     |   |   |             |         |   |     +-field_list=
-    |   |   |             |         |   |       +-ColumnRef(type=UINT64, column=Supplier.S_NATIONKEY#28)
+    |   |   |             |         |   |       +-ColumnRef(type=UINT64, column=Supplier.S_NATIONKEY#29)
     |   |   |             |         |   +-input_scan=
-    |   |   |             |         |     +-TableScan(column_list=Supplier.[S_SUPPKEY#25, S_NATIONKEY#28], table=Supplier, table_column_list=[Supplier.S_SUPPKEY,Supplier.S_NATIONKEY])
+    |   |   |             |         |     +-TableScan(column_list=Supplier.[S_SUPPKEY#26, S_NATIONKEY#29], table=Supplier, table_column_list=[Supplier.S_SUPPKEY,Supplier.S_NATIONKEY])
     |   |   |             |         +-filter_expr=
     |   |   |             |           +-FunctionCall(GoogleSQL:$equal(STRUCT<S_SUPPKEY UINT64>, STRUCT<S_SUPPKEY UINT64>) -> BOOL)
     |   |   |             |             +-MakeStruct
     |   |   |             |             | +-type=STRUCT<S_SUPPKEY UINT64>
     |   |   |             |             | +-field_list=
-    |   |   |             |             |   +-ColumnRef(type=UINT64, column=Supplier.S_SUPPKEY#25)
-    |   |   |             |             +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#34, is_correlated=TRUE)
+    |   |   |             |             |   +-ColumnRef(type=UINT64, column=Supplier.S_SUPPKEY#26)
+    |   |   |             |             +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#25, is_correlated=TRUE)
     |   |   |             +-input_scan=
     |   |   |               +-SingleRowScan
     |   |   +-input_scan=
     |   |     +-FilterScan
-    |   |       +-column_list=LineItem.[L_EXTENDEDPRICE#6, L_DISCOUNT#7, $Order_$join_row#32, $Supplier$join_row#34]
+    |   |       +-column_list=LineItem.[L_EXTENDEDPRICE#6, L_DISCOUNT#7, $Order_$join_row#33, $Supplier$join_row#25]
     |   |       +-input_scan=
     |   |       | +-ProjectScan
-    |   |       |   +-column_list=LineItem.[L_EXTENDEDPRICE#6, L_DISCOUNT#7, $Order_$join_row#32, $Supplier$join_row#34]
+    |   |       |   +-column_list=LineItem.[L_EXTENDEDPRICE#6, L_DISCOUNT#7, $Order_$join_row#33, $Supplier$join_row#25]
     |   |       |   +-expr_list=
-    |   |       |   | +-$Order_$join_row#32 :=
+    |   |       |   | +-$Order_$join_row#33 :=
     |   |       |   | | +-MakeStruct
     |   |       |   | |   +-type=STRUCT<O_ORDERKEY UINT64>
     |   |       |   | |   +-field_list=
-    |   |       |   | |     +-ColumnRef(type=UINT64, column=LineItem.L_ORDERKEY#33)
-    |   |       |   | +-$Supplier$join_row#34 :=
+    |   |       |   | |     +-ColumnRef(type=UINT64, column=LineItem.L_ORDERKEY#34)
+    |   |       |   | +-$Supplier$join_row#25 :=
     |   |       |   |   +-MakeStruct
     |   |       |   |     +-type=STRUCT<S_SUPPKEY UINT64>
     |   |       |   |     +-field_list=
     |   |       |   |       +-ColumnRef(type=UINT64, column=LineItem.L_SUPPKEY#35)
     |   |       |   +-input_scan=
-    |   |       |     +-TableScan(column_list=LineItem.[L_EXTENDEDPRICE#6, L_DISCOUNT#7, L_ORDERKEY#33, L_SUPPKEY#35], table=LineItem, table_column_list=[LineItem.L_EXTENDEDPRICE,LineItem.L_DISCOUNT,LineItem.L_ORDERKEY,LineItem.L_SUPPKEY])
+    |   |       |     +-TableScan(column_list=LineItem.[L_EXTENDEDPRICE#6, L_DISCOUNT#7, L_ORDERKEY#34, L_SUPPKEY#35], table=LineItem, table_column_list=[LineItem.L_EXTENDEDPRICE,LineItem.L_DISCOUNT,LineItem.L_ORDERKEY,LineItem.L_SUPPKEY])
     |   |       +-filter_expr=
     |   |         +-FunctionCall(GoogleSQL:$and(BOOL, repeated(3) BOOL) -> BOOL)
     |   |           +-FunctionCall(GoogleSQL:$equal(UINT64, UINT64) -> BOOL)
@@ -3875,7 +3875,7 @@ QueryStmt
     |   |           | | +-type=UINT64
     |   |           | | +-subquery_type=SCALAR
     |   |           | | +-parameter_list=
-    |   |           | | | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#32)
+    |   |           | | | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#33)
     |   |           | | +-subquery=
     |   |           | |   +-ProjectScan
     |   |           | |     +-column_list=[$with_expr.injected#62]
@@ -3907,7 +3907,7 @@ QueryStmt
     |   |           | |         |     +-type=STRUCT<C_CUSTKEY UINT64>
     |   |           | |         |     +-subquery_type=SCALAR
     |   |           | |         |     +-parameter_list=
-    |   |           | |         |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#32, is_correlated=TRUE)
+    |   |           | |         |     | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#33, is_correlated=TRUE)
     |   |           | |         |     +-subquery=
     |   |           | |         |       +-FilterScan
     |   |           | |         |         +-column_list=[Orders.$Customer$join_row#38]
@@ -3928,14 +3928,14 @@ QueryStmt
     |   |           | |         |             | +-type=STRUCT<O_ORDERKEY UINT64>
     |   |           | |         |             | +-field_list=
     |   |           | |         |             |   +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#36)
-    |   |           | |         |             +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#32, is_correlated=TRUE)
+    |   |           | |         |             +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#33, is_correlated=TRUE)
     |   |           | |         +-input_scan=
     |   |           | |           +-SingleRowScan
     |   |           | +-SubqueryExpr
     |   |           |   +-type=UINT64
     |   |           |   +-subquery_type=SCALAR
     |   |           |   +-parameter_list=
-    |   |           |   | +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#34)
+    |   |           |   | +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#25)
     |   |           |   +-subquery=
     |   |           |     +-FilterScan
     |   |           |       +-column_list=[Supplier.S_NATIONKEY#44]
@@ -3947,13 +3947,13 @@ QueryStmt
     |   |           |           | +-type=STRUCT<S_SUPPKEY UINT64>
     |   |           |           | +-field_list=
     |   |           |           |   +-ColumnRef(type=UINT64, column=Supplier.S_SUPPKEY#43)
-    |   |           |           +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#34, is_correlated=TRUE)
+    |   |           |           +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#25, is_correlated=TRUE)
     |   |           +-FunctionCall(GoogleSQL:$equal(STRING, STRING) -> BOOL)
     |   |           | +-SubqueryExpr
     |   |           | | +-type=STRING
     |   |           | | +-subquery_type=SCALAR
     |   |           | | +-parameter_list=
-    |   |           | | | +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#34)
+    |   |           | | | +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#25)
     |   |           | | +-subquery=
     |   |           | |   +-ProjectScan
     |   |           | |     +-column_list=[$with_expr.injected#64]
@@ -3985,7 +3985,7 @@ QueryStmt
     |   |           | |         |     +-type=STRUCT<R_REGIONKEY UINT64>
     |   |           | |         |     +-subquery_type=SCALAR
     |   |           | |         |     +-parameter_list=
-    |   |           | |         |     | +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#34, is_correlated=TRUE)
+    |   |           | |         |     | +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#25, is_correlated=TRUE)
     |   |           | |         |     +-subquery=
     |   |           | |         |       +-ProjectScan
     |   |           | |         |         +-column_list=[$with_expr.injected#63]
@@ -4026,7 +4026,7 @@ QueryStmt
     |   |           | |         |             |     +-type=STRUCT<N_NATIONKEY UINT64>
     |   |           | |         |             |     +-subquery_type=SCALAR
     |   |           | |         |             |     +-parameter_list=
-    |   |           | |         |             |     | +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#34, is_correlated=TRUE)
+    |   |           | |         |             |     | +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#25, is_correlated=TRUE)
     |   |           | |         |             |     +-subquery=
     |   |           | |         |             |       +-FilterScan
     |   |           | |         |             |         +-column_list=[Supplier.$Nation$join_row#47]
@@ -4047,7 +4047,7 @@ QueryStmt
     |   |           | |         |             |             | +-type=STRUCT<S_SUPPKEY UINT64>
     |   |           | |         |             |             | +-field_list=
     |   |           | |         |             |             |   +-ColumnRef(type=UINT64, column=Supplier.S_SUPPKEY#45)
-    |   |           | |         |             |             +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#34, is_correlated=TRUE)
+    |   |           | |         |             |             +-ColumnRef(type=STRUCT<S_SUPPKEY UINT64>, column=LineItem.$Supplier$join_row#25, is_correlated=TRUE)
     |   |           | |         |             +-input_scan=
     |   |           | |         |               +-SingleRowScan
     |   |           | |         +-input_scan=
@@ -4058,7 +4058,7 @@ QueryStmt
     |   |           | | +-type=DATE
     |   |           | | +-subquery_type=SCALAR
     |   |           | | +-parameter_list=
-    |   |           | | | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#32)
+    |   |           | | | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#33)
     |   |           | | +-subquery=
     |   |           | |   +-FilterScan
     |   |           | |     +-column_list=[Orders.O_ORDERDATE#58]
@@ -4070,14 +4070,14 @@ QueryStmt
     |   |           | |         | +-type=STRUCT<O_ORDERKEY UINT64>
     |   |           | |         | +-field_list=
     |   |           | |         |   +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#57)
-    |   |           | |         +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#32, is_correlated=TRUE)
+    |   |           | |         +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#33, is_correlated=TRUE)
     |   |           | +-Literal(type=DATE, value=1994-01-01, has_explicit_type=TRUE)
     |   |           +-FunctionCall(GoogleSQL:$less(DATE, DATE) -> BOOL)
     |   |             +-SubqueryExpr
     |   |             | +-type=DATE
     |   |             | +-subquery_type=SCALAR
     |   |             | +-parameter_list=
-    |   |             | | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#32)
+    |   |             | | +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#33)
     |   |             | +-subquery=
     |   |             |   +-FilterScan
     |   |             |     +-column_list=[Orders.O_ORDERDATE#60]
@@ -4089,7 +4089,7 @@ QueryStmt
     |   |             |         | +-type=STRUCT<O_ORDERKEY UINT64>
     |   |             |         | +-field_list=
     |   |             |         |   +-ColumnRef(type=UINT64, column=Orders.O_ORDERKEY#59)
-    |   |             |         +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#32, is_correlated=TRUE)
+    |   |             |         +-ColumnRef(type=STRUCT<O_ORDERKEY UINT64>, column=LineItem.$Order_$join_row#33, is_correlated=TRUE)
     |   |             +-FunctionCall(GoogleSQL:date_add(DATE, INT64, ENUM<googlesql.functions.DateTimestampPart>) -> DATE)
     |   |               +-Literal(type=DATE, value=1994-01-01, has_explicit_type=TRUE)
     |   |               +-Literal(type=INT64, value=1)
@@ -4109,3 +4109,217 @@ QueryStmt
         +-column_ref=
         | +-ColumnRef(type=DOUBLE, column=$aggregate.revenue#22)
         +-is_descending=TRUE
+==
+
+# Correlated TableRefType ColumnRef accessed via GetRowField inside a subquery.
+FROM Nation n
+|> SELECT (SELECT n.Region.r_name)
+--
+QueryStmt
++-output_column_list=
+| +-$pipe_select.$col1#9 AS `$col1` [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$pipe_select.$col1#9]
+    +-expr_list=
+    | +-$col1#9 :=
+    |   +-SubqueryExpr
+    |     +-type=STRING
+    |     +-subquery_type=SCALAR
+    |     +-parameter_list=
+    |     | +-ColumnRef(type=TABLE UNIQUE<ROW<Region>>, column=Nation.Region#5)
+    |     +-subquery=
+    |       +-ProjectScan
+    |         +-column_list=[$expr_subquery.r_name#8]
+    |         +-expr_list=
+    |         | +-r_name#8 :=
+    |         |   +-GetRowField
+    |         |     +-type=STRING
+    |         |     +-expr=
+    |         |     | +-ColumnRef(type=TABLE UNIQUE<ROW<Region>>, column=Nation.Region#5, is_correlated=TRUE)
+    |         |     +-column=Region.R_NAME
+    |         +-input_scan=
+    |           +-SingleRowScan
+    +-input_scan=
+      +-TableScan(column_list=[Nation.Region#5], table=Nation, column_index_list=[4], alias="n")
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$pipe_select.$col1#9 AS `$col1` [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$pipe_select.$col1#9]
+    +-expr_list=
+    | +-$col1#9 :=
+    |   +-SubqueryExpr
+    |     +-type=STRING
+    |     +-subquery_type=SCALAR
+    |     +-parameter_list=
+    |     | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#10)
+    |     +-subquery=
+    |       +-ProjectScan
+    |         +-column_list=[$expr_subquery.r_name#8]
+    |         +-expr_list=
+    |         | +-r_name#8 :=
+    |         |   +-SubqueryExpr
+    |         |     +-type=STRING
+    |         |     +-subquery_type=SCALAR
+    |         |     +-parameter_list=
+    |         |     | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#10, is_correlated=TRUE)
+    |         |     +-subquery=
+    |         |       +-FilterScan
+    |         |         +-column_list=[Region.R_NAME#12]
+    |         |         +-input_scan=
+    |         |         | +-TableScan(column_list=Region.[R_REGIONKEY#11, R_NAME#12], table=Region, table_column_list=[Region.R_REGIONKEY,Region.R_NAME])
+    |         |         +-filter_expr=
+    |         |           +-FunctionCall(GoogleSQL:$equal(STRUCT<R_REGIONKEY UINT64>, STRUCT<R_REGIONKEY UINT64>) -> BOOL)
+    |         |             +-MakeStruct
+    |         |             | +-type=STRUCT<R_REGIONKEY UINT64>
+    |         |             | +-field_list=
+    |         |             |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#11)
+    |         |             +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=Nation.$Region$join_row#10, is_correlated=TRUE)
+    |         +-input_scan=
+    |           +-SingleRowScan
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[Nation.$Region$join_row#10]
+        +-expr_list=
+        | +-$Region$join_row#10 :=
+        |   +-MakeStruct
+        |     +-type=STRUCT<R_REGIONKEY UINT64>
+        |     +-field_list=
+        |       +-ColumnRef(type=UINT64, column=Nation.N_REGIONKEY#13)
+        +-input_scan=
+          +-TableScan(column_list=[Nation.N_REGIONKEY#13], table=Nation, alias="n", table_column_list=[Nation.N_REGIONKEY])
+==
+
+# Correlated non-ColumnRef TableRefType expression accessed via GetRowField
+# inside a subquery.
+FROM Customer c
+|> SELECT (SELECT c.Nation.Region.r_name)
+--
+QueryStmt
++-output_column_list=
+| +-$pipe_select.$col1#12 AS `$col1` [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$pipe_select.$col1#12]
+    +-expr_list=
+    | +-$col1#12 :=
+    |   +-SubqueryExpr
+    |     +-type=STRING
+    |     +-subquery_type=SCALAR
+    |     +-parameter_list=
+    |     | +-ColumnRef(type=TABLE UNIQUE<ROW<Nation>>, column=Customer.Nation#10)
+    |     +-subquery=
+    |       +-ProjectScan
+    |         +-column_list=[$expr_subquery.r_name#11]
+    |         +-expr_list=
+    |         | +-r_name#11 :=
+    |         |   +-GetRowField
+    |         |     +-type=STRING
+    |         |     +-expr=
+    |         |     | +-GetRowField
+    |         |     |   +-type=TABLE UNIQUE<ROW<Region>>
+    |         |     |   +-expr=
+    |         |     |   | +-ColumnRef(type=TABLE UNIQUE<ROW<Nation>>, column=Customer.Nation#10, is_correlated=TRUE)
+    |         |     |   +-column=Nation.Region
+    |         |     +-column=Region.R_NAME
+    |         +-input_scan=
+    |           +-SingleRowScan
+    +-input_scan=
+      +-TableScan(column_list=[Customer.Nation#10], table=Customer, column_index_list=[9], alias="c")
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$pipe_select.$col1#12 AS `$col1` [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$pipe_select.$col1#12]
+    +-expr_list=
+    | +-$col1#12 :=
+    |   +-SubqueryExpr
+    |     +-type=STRING
+    |     +-subquery_type=SCALAR
+    |     +-parameter_list=
+    |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=Customer.$Nation$join_row#13)
+    |     +-subquery=
+    |       +-ProjectScan
+    |         +-column_list=[$expr_subquery.r_name#11]
+    |         +-expr_list=
+    |         | +-r_name#11 :=
+    |         |   +-SubqueryExpr
+    |         |     +-type=STRING
+    |         |     +-subquery_type=SCALAR
+    |         |     +-parameter_list=
+    |         |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=Customer.$Nation$join_row#13, is_correlated=TRUE)
+    |         |     +-subquery=
+    |         |       +-ProjectScan
+    |         |         +-column_list=[$with_expr.injected#22]
+    |         |         +-expr_list=
+    |         |         | +-injected#22 :=
+    |         |         |   +-SubqueryExpr
+    |         |         |     +-type=STRING
+    |         |         |     +-subquery_type=SCALAR
+    |         |         |     +-parameter_list=
+    |         |         |     | +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=$with_expr.$with_col#18)
+    |         |         |     +-subquery=
+    |         |         |       +-FilterScan
+    |         |         |         +-column_list=[Region.R_NAME#20]
+    |         |         |         +-input_scan=
+    |         |         |         | +-TableScan(column_list=Region.[R_REGIONKEY#19, R_NAME#20], table=Region, table_column_list=[Region.R_REGIONKEY,Region.R_NAME])
+    |         |         |         +-filter_expr=
+    |         |         |           +-FunctionCall(GoogleSQL:$equal(STRUCT<R_REGIONKEY UINT64>, STRUCT<R_REGIONKEY UINT64>) -> BOOL)
+    |         |         |             +-MakeStruct
+    |         |         |             | +-type=STRUCT<R_REGIONKEY UINT64>
+    |         |         |             | +-field_list=
+    |         |         |             |   +-ColumnRef(type=UINT64, column=Region.R_REGIONKEY#19)
+    |         |         |             +-ColumnRef(type=STRUCT<R_REGIONKEY UINT64>, column=$with_expr.$with_col#18, is_correlated=TRUE)
+    |         |         +-input_scan=
+    |         |           +-ProjectScan
+    |         |             +-column_list=[$with_expr.$with_col#18]
+    |         |             +-expr_list=
+    |         |             | +-$with_col#18 :=
+    |         |             |   +-SubqueryExpr
+    |         |             |     +-type=STRUCT<R_REGIONKEY UINT64>
+    |         |             |     +-subquery_type=SCALAR
+    |         |             |     +-parameter_list=
+    |         |             |     | +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=Customer.$Nation$join_row#13, is_correlated=TRUE)
+    |         |             |     +-subquery=
+    |         |             |       +-FilterScan
+    |         |             |         +-column_list=[Nation.$Region$join_row#16]
+    |         |             |         +-input_scan=
+    |         |             |         | +-ProjectScan
+    |         |             |         |   +-column_list=Nation.[N_NATIONKEY#14, $Region$join_row#16]
+    |         |             |         |   +-expr_list=
+    |         |             |         |   | +-$Region$join_row#16 :=
+    |         |             |         |   |   +-MakeStruct
+    |         |             |         |   |     +-type=STRUCT<R_REGIONKEY UINT64>
+    |         |             |         |   |     +-field_list=
+    |         |             |         |   |       +-ColumnRef(type=UINT64, column=Nation.N_REGIONKEY#17)
+    |         |             |         |   +-input_scan=
+    |         |             |         |     +-TableScan(column_list=Nation.[N_NATIONKEY#14, N_REGIONKEY#17], table=Nation, table_column_list=[Nation.N_NATIONKEY,Nation.N_REGIONKEY])
+    |         |             |         +-filter_expr=
+    |         |             |           +-FunctionCall(GoogleSQL:$equal(STRUCT<N_NATIONKEY UINT64>, STRUCT<N_NATIONKEY UINT64>) -> BOOL)
+    |         |             |             +-MakeStruct
+    |         |             |             | +-type=STRUCT<N_NATIONKEY UINT64>
+    |         |             |             | +-field_list=
+    |         |             |             |   +-ColumnRef(type=UINT64, column=Nation.N_NATIONKEY#14)
+    |         |             |             +-ColumnRef(type=STRUCT<N_NATIONKEY UINT64>, column=Customer.$Nation$join_row#13, is_correlated=TRUE)
+    |         |             +-input_scan=
+    |         |               +-SingleRowScan
+    |         +-input_scan=
+    |           +-SingleRowScan
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[Customer.$Nation$join_row#13]
+        +-expr_list=
+        | +-$Nation$join_row#13 :=
+        |   +-MakeStruct
+        |     +-type=STRUCT<N_NATIONKEY UINT64>
+        |     +-field_list=
+        |       +-ColumnRef(type=UINT64, column=Customer.C_NATIONKEY#21)
+        +-input_scan=
+          +-TableScan(column_list=[Customer.C_NATIONKEY#21], table=Customer, alias="c", table_column_list=[Customer.C_NATIONKEY])

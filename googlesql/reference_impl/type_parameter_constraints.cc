@@ -139,6 +139,9 @@ static absl::StatusOr<TimestampPicosValue> ApplyPrecision(
   }
 
   absl::int128 remainder = unix_picos % picos_per_target_unit;
+  if (remainder < 0) {
+    remainder += picos_per_target_unit;
+  }
   return TimestampPicosValue::FromUnixPicos(unix_picos - remainder);
 }
 

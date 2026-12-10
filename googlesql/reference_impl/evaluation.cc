@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "googlesql/common/errors.h"
 #include "googlesql/common/internal_value.h"
 #include "googlesql/common/thread_stack.h"
 #include "googlesql/public/collator.h"
@@ -252,38 +253,6 @@ absl::TimeZone EvaluationContext::GetDefaultTimeZone() {
 }
 
 // Indicate which errors should be converted to NULL in SAFE mode.
-// For built-in functions, we expect to see only OUT_OF_RANGE.
-// We try to handle others here in a reasonable way in case users are
-// adding UDFs.
-static bool IsSafeModeConvertibleError(const absl::Status& status) {
-  switch (status.code()) {
-    // These are probably not input-based semantic errors.
-    case absl::StatusCode::kOk:
-    case absl::StatusCode::kCancelled:
-    case absl::StatusCode::kUnknown:
-    case absl::StatusCode::kDeadlineExceeded:
-    case absl::StatusCode::kPermissionDenied:
-    case absl::StatusCode::kUnauthenticated:
-    case absl::StatusCode::kResourceExhausted:
-    case absl::StatusCode::kAborted:
-    case absl::StatusCode::kUnimplemented:
-    case absl::StatusCode::kInternal:
-    case absl::StatusCode::kUnavailable:
-    case absl::StatusCode::kDataLoss:
-    case absl::StatusCode::kFailedPrecondition:
-    case absl::StatusCode::kNotFound:
-    case absl::StatusCode::kAlreadyExists:
-    default:
-      return false;
-
-    // These are probably errors caused by bad input values, and errors
-    // should be replaced with NULL in SAFE mode.
-    case absl::StatusCode::kInvalidArgument:
-    case absl::StatusCode::kOutOfRange:
-      return true;
-  }
-}
-
 bool ShouldSuppressError(const absl::Status& error,
                          ResolvedFunctionCallBase::ErrorMode error_mode) {
   ABSL_DCHECK(!error.ok());

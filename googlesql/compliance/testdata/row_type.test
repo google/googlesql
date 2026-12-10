@@ -1,0 +1,531 @@
+[default required_features=ROW_TYPE]
+
+[prepare_database]
+[prepare_database_lazy_resolution_table]
+CREATE TABLE LazyTable AS
+SELECT 1 AS a, 'foo' AS b, 10 AS c
+UNION ALL SELECT 2, 'bar', 20
+UNION ALL SELECT 3, 'qwe', 30
+UNION ALL SELECT 4, NULL, NULL;
+--
+ARRAY<STRUCT<a INT64, b STRING, c INT64>>[
+  {1, "foo", 10},
+  {2, "bar", 20},
+  {3, "qwe", 30},
+  {4, NULL, NULL}
+]
+==
+
+[prepare_database]
+[prepare_database_lazy_resolution_table]
+CREATE TABLE LazyTableEmpty AS
+SELECT * FROM (SELECT 1 AS a, 'foo' AS b, 10 AS c) WHERE FALSE;
+--
+ARRAY<STRUCT<a INT64, b STRING, c INT64>>[]
+==
+
+[prepare_database]
+[prepare_database_lazy_resolution_table]
+CREATE TABLE LazyTableComplex AS
+SELECT
+  1 AS a,
+  'foo' AS b,
+  [
+    STRUCT(1 AS s1, 'test' AS s2, [1,2,3] AS s3),
+    STRUCT(2 AS s1, 'test2' AS s2, [4,5,6] AS s3)
+  ] AS array_of_struct
+UNION ALL SELECT 3, 'bar', [STRUCT(3 AS s1, 'test3' AS s2, [7,8,9] AS s3)];
+--
+ARRAY<STRUCT<
+        a INT64,
+        b STRING,
+        array_of_struct ARRAY<>
+      >>
+[{1,
+  "foo",
+  ARRAY<STRUCT<s1 INT64, s2 STRING, s3 ARRAY<>>>[
+    {
+      1,
+      "test",
+      ARRAY<INT64>[1, 2, 3]
+    },
+    {
+      2,
+      "test2",
+      ARRAY<INT64>[4, 5, 6]
+    }
+  ]},
+ {3,
+  "bar",
+  ARRAY<STRUCT<s1 INT64, s2 STRING, s3 ARRAY<>>>[
+    {
+      3,
+      "test3",
+      ARRAY<INT64>[7, 8, 9]
+    }
+  ]}]
+==
+
+[prepare_database]
+CREATE TABLE NormalTable AS
+SELECT 1 AS x, 'foo_normal' AS y, 10 AS z
+UNION ALL SELECT 2, 'bar_normal', 20
+UNION ALL SELECT 5, 'ant_normal', 50;
+--
+ARRAY<STRUCT<x INT64, y STRING, z INT64>>[
+  {1, "foo_normal", 10},
+  {2, "bar_normal", 20},
+  {5, "ant_normal", 50}
+]
+==
+
+[name=basic]
+SELECT T.a, T.b
+FROM LazyTable AS T;
+--
+ARRAY<STRUCT<a INT64, b STRING>>[unknown order:
+  {4, NULL},
+  {3, "qwe"},
+  {2, "bar"},
+  {1, "foo"}
+]
+==
+
+[name=column_order_mixed_repeated]
+SELECT T.c, T.a, T.c, T.b, T.a
+FROM LazyTable AS T
+ORDER BY 1
+--
+ARRAY<STRUCT<c INT64, a INT64, c INT64, b STRING, a INT64>>[known order:
+  {NULL, 4, NULL, NULL, 4},
+  {10, 1, 10, "foo", 1},
+  {20, 2, 20, "bar", 2},
+  {30, 3, 30, "qwe", 3}
+]
+==
+
+[name=where]
+SELECT T.a, T.b
+FROM LazyTable AS T
+WHERE T.c = 20;
+--
+ARRAY<STRUCT<a INT64, b STRING>>[{2, "bar"}]
+==
+
+# Although star expansion (at runtime) is not different from just selecting all
+# columns, star expansion being disallowed or returning the wrong set of columns
+# could indicate a problem with the engine's Table implementation.
+#
+# Wrapped in an outer SELECT because `ListLazyColumns()` (used by * expansion)
+# can return the Columns in any order. Using EXCEPT to select column `c`, to
+# prove that no extra columns are listed by the engine's Table implementation.
+[name=star_expansion]
+[required_features=ROW_TYPE,SELECT_STAR_EXCEPT_REPLACE]
+SELECT T.a, T.b, T.* EXCEPT(a, b) FROM (
+  SELECT LazyTable.*
+  FROM LazyTable
+) AS T
+--
+ARRAY<STRUCT<a INT64, b STRING, c INT64>>[unknown order:
+  {4, NULL, NULL},
+  {3, "qwe", 30},
+  {2, "bar", 20},
+  {1, "foo", 10}
+]
+==
+
+[name=propagate_through_subquery]
+SELECT TestSubquery.T.a
+FROM (SELECT T FROM LazyTable AS T) AS TestSubquery;
+--
+ARRAY<STRUCT<a INT64>>[unknown order:{4}, {3}, {2}, {1}]
+==
+
+[name=propagate_through_subquery_value]
+SELECT TestSubquery.a
+FROM (SELECT AS VALUE T FROM LazyTable AS T) AS TestSubquery;
+--
+ARRAY<STRUCT<a INT64>>[unknown order:{4}, {3}, {2}, {1}]
+==
+
+[name=propagate_through_cte]
+WITH TestCte AS (SELECT T FROM LazyTable AS T)
+SELECT TestCte.T.a FROM TestCte;
+--
+ARRAY<STRUCT<a INT64>>[unknown order:{3}, {1}, {4}, {2}]
+==
+
+[name=propagate_through_cte_value]
+WITH TestCte AS (SELECT AS VALUE T FROM LazyTable AS T)
+SELECT TestCte.a FROM TestCte;
+--
+ARRAY<STRUCT<a INT64>>[unknown order:{3}, {1}, {4}, {2}]
+==
+
+[name=propagate_mixed_null_row_through_cte]
+WITH TestCte AS (
+  SELECT NT.x, LT
+  FROM NormalTable AS NT
+  LEFT JOIN LazyTable AS LT ON NT.x = LT.a
+)
+SELECT T.x, T.LT.b, T.LT IS NULL AS row_is_null
+FROM TestCte AS T
+ORDER BY 1;
+--
+ARRAY<STRUCT<x INT64, b STRING, row_is_null BOOL>>[known order:
+  {1, "foo", false},
+  {2, "bar", false},
+  {5, NULL, true}
+]
+==
+
+[name=propagate_through_scalar_subquery]
+SELECT (SELECT T FROM LazyTable AS T WHERE a=1).b
+FROM NormalTable;
+--
+ARRAY<STRUCT<b STRING>>[unknown order:{"foo"}, {"foo"}, {"foo"}]
+==
+
+[name=propagate_through_analytic]
+[required_features=ROW_TYPE,ANALYTIC_FUNCTIONS]
+SELECT SubQ.LT.a, SubQ.LT.b, SubQ.rownum
+FROM (
+  SELECT LT, ROW_NUMBER() OVER (ORDER BY LT.a DESC) AS rownum
+  FROM LazyTable AS LT
+) AS SubQ
+ORDER BY 1
+--
+ARRAY<STRUCT<a INT64, b STRING, rownum INT64>>[known order:
+  {1, "foo", 4},
+  {2, "bar", 3},
+  {3, "qwe", 2},
+  {4, NULL, 1}
+]
+==
+
+[name=propagate_through_order_by_limit_offset]
+SELECT SubQ.a
+FROM (
+  SELECT AS VALUE T
+  FROM LazyTable AS T
+  WHERE T.c IS NOT NULL
+  ORDER BY T.c DESC
+  LIMIT 1 OFFSET 1
+) AS SubQ
+--
+ARRAY<STRUCT<a INT64>>[{2}]
+==
+
+[name=propagate_through_arrayscan]
+SELECT T.a, T.b, elem
+FROM LazyTableComplex AS T, UNNEST(T.array_of_struct) AS elem
+ORDER BY 1, elem.s1
+--
+ARRAY<STRUCT<
+        a INT64,
+        b STRING,
+        elem STRUCT<s1 INT64, s2 STRING, s3 ARRAY<>>
+      >>
+[known order:{1,
+              "foo",
+              {
+                1,
+                "test",
+                ARRAY<INT64>[known order:1, 2, 3]
+              }},
+             {1,
+              "foo",
+              {
+                2,
+                "test2",
+                ARRAY<INT64>[known order:4, 5, 6]
+              }},
+             {3,
+              "bar",
+              {
+                3,
+                "test3",
+                ARRAY<INT64>[known order:7, 8, 9]
+              }}]
+==
+
+[name=correlated_scalar_subquery]
+SELECT
+  (SELECT LT FROM LazyTable AS LT WHERE LT.a = NT.x).b AS b_propagated_out,
+  (SELECT LT.b FROM LazyTable AS LT WHERE LT.a = NT.x) AS b_access_in
+FROM NormalTable AS NT;
+--
+ARRAY<STRUCT<
+        b_propagated_out STRING,
+        b_access_in STRING
+      >>
+[unknown order:{"bar", "bar"}, {"foo", "foo"}, {NULL, NULL}]
+==
+
+[name=correlated_scalar_subquery_from_outer]
+SELECT
+  (SELECT T).b AS b_propagated_out,
+  (SELECT T.b) AS b_access_in
+FROM LazyTable AS T;
+--
+ARRAY<STRUCT<
+        b_propagated_out STRING,
+        b_access_in STRING
+      >>
+[unknown order:{NULL, NULL}, {"qwe", "qwe"}, {"bar", "bar"}, {"foo", "foo"}]
+==
+
+[name=cte_run_once_semantics]
+WITH TestCte AS (
+  (SELECT AS VALUE T FROM LazyTable AS T ORDER BY RAND() LIMIT 1)
+)
+SELECT (T1.a = T2.a AND T2.a = T3.a AND T3.a = T4.a AND T4.a = T5.a) AS all_eq
+FROM TestCte AS T1
+CROSS JOIN TestCte AS T2
+CROSS JOIN TestCte AS T3
+CROSS JOIN TestCte AS T4
+CROSS JOIN TestCte AS T5;
+--
+ARRAY<STRUCT<all_eq BOOL>>[{true}]
+==
+
+[name=cte_disjoint_columns]
+WITH TestCte AS (SELECT AS VALUE T FROM LazyTable AS T)
+SELECT C1.a AS c1_a, C2.a AS c2_a, C1.b, C2.c
+FROM TestCte AS C1
+JOIN TestCte AS C2 ON C1.a + 1 = C2.a
+ORDER BY 1
+--
+ARRAY<STRUCT<c1_a INT64, c2_a INT64, b STRING, c INT64>>[known order:
+  {1, 2, "foo", 20},
+  {2, 3, "bar", 30},
+  {3, 4, "qwe", NULL}
+]
+==
+
+[name=basic_join_inline]
+SELECT InlineTable.b, LazyTable.b
+FROM (SELECT 'foo' AS b) AS InlineTable
+JOIN LazyTable ON InlineTable.b = LazyTable.b
+--
+ARRAY<STRUCT<b STRING, b STRING>>[{"foo", "foo"}]
+==
+
+[name=left_join_table]
+SELECT NormalTable.x, LazyTable.b
+FROM NormalTable
+LEFT JOIN LazyTable ON NormalTable.x = LazyTable.a
+ORDER BY 1, 2
+--
+ARRAY<STRUCT<x INT64, b STRING>>[known order:
+  {1, "foo"},
+  {2, "bar"},
+  {5, NULL}
+]
+==
+
+[name=right_join_table]
+SELECT NormalTable.x, LazyTable.b
+FROM NormalTable
+RIGHT JOIN LazyTable ON NormalTable.x = LazyTable.a
+ORDER BY 1, 2
+--
+ARRAY<STRUCT<x INT64, b STRING>>[known order:
+  {NULL, NULL},
+  {NULL, "qwe"},
+  {1, "foo"},
+  {2, "bar"}
+]
+==
+
+[name=cross_join_table]
+SELECT NormalTable.x, LazyTable.b
+FROM NormalTable
+CROSS JOIN LazyTable
+ORDER BY 1, 2
+--
+ARRAY<STRUCT<x INT64, b STRING>>[known order:
+  {1, NULL},
+  {1, "bar"},
+  {1, "foo"},
+  {1, "qwe"},
+  {2, NULL},
+  {2, "bar"},
+  {2, "foo"},
+  {2, "qwe"},
+  {5, NULL},
+  {5, "bar"},
+  {5, "foo"},
+  {5, "qwe"}
+]
+==
+
+[name=self_join_disjoint_columns]
+SELECT T1.a AS a1, T2.a AS a2, T1.b AS b1, T2.c AS c2
+FROM LazyTable AS T1
+JOIN LazyTable AS T2 ON T1.a+1 = T2.a
+ORDER BY 1
+--
+ARRAY<STRUCT<a1 INT64, a2 INT64, b1 STRING, c2 INT64>>[known order:
+  {1, 2, "foo", 20},
+  {2, 3, "bar", 30},
+  {3, 4, "qwe", NULL}
+]
+==
+
+[name=aggregate_basic]
+SELECT (T.a = 1 OR T.a = 3) AS a_is_1_or_3, SUM(c) AS sum_c
+FROM LazyTable AS T
+GROUP BY a_is_1_or_3
+--
+ARRAY<STRUCT<a_is_1_or_3 BOOL, sum_c INT64>>[unknown order:
+  {false, 20},
+  {true, 40}
+]
+==
+
+[name=aggregate_no_columns_referenced]
+SELECT COUNT(*) AS num_rows
+FROM LazyTable
+--
+ARRAY<STRUCT<num_rows INT64>>[{4}]
+==
+
+[name=is_null]
+SELECT T.a, T IS NULL AS row_is_null, T IS NOT NULL AS row_is_not_null
+FROM LazyTable AS T
+ORDER BY 1
+--
+ARRAY<STRUCT<a INT64, row_is_null BOOL, row_is_not_null BOOL>>[known order:
+  {1, false, true},
+  {2, false, true},
+  {3, false, true},
+  {4, false, true}
+]
+==
+
+[name=is_null_join]
+SELECT LT.a, NT.x, LT IS NULL AS row_is_null
+FROM LazyTable AS LT
+FULL JOIN NormalTable AS NT ON LT.a = NT.x
+ORDER BY 1
+--
+ARRAY<STRUCT<a INT64, x INT64, row_is_null BOOL>>[known order:
+  {NULL, 5, true},
+  {1, 1, false},
+  {2, 2, false},
+  {3, NULL, false},
+  {4, NULL, false}
+]
+==
+
+[name=is_null_join_no_columns_referenced]
+SELECT NT.x, LT IS NULL AS row_is_null, LT IS NOT NULL AS row_is_not_null
+FROM NormalTable AS NT
+FULL JOIN LazyTable AS LT ON FALSE
+ORDER BY 1
+--
+ARRAY<STRUCT<x INT64, row_is_null BOOL, row_is_not_null BOOL>>[known order:
+  {NULL, false, true},
+  {NULL, false, true},
+  {NULL, false, true},
+  {NULL, false, true},
+  {1, true, false},
+  {2, true, false},
+  {5, true, false}
+]
+==
+
+[name=is_null_no_columns_referenced]
+SELECT T IS NULL AS row_is_null, T IS NOT NULL AS row_is_not_null
+FROM LazyTable AS T
+--
+ARRAY<STRUCT<row_is_null BOOL, row_is_not_null BOOL>>[unknown order:
+  {false, true},
+  {false, true},
+  {false, true},
+  {false, true}
+]
+==
+
+[name=is_null_scalar_subquery]
+SELECT
+  (SELECT LT FROM LazyTable AS LT LIMIT 1) IS NULL AS non_empty_is_null,
+  (SELECT LT FROM LazyTableEmpty AS LT) IS NULL AS empty_is_null,
+  (
+    SELECT LT FROM LazyTable AS LT WHERE LT.c IS NULL
+  ) IS NULL AS all_null_field_is_null;
+--
+ARRAY<STRUCT<
+        non_empty_is_null BOOL,
+        empty_is_null BOOL,
+        all_null_field_is_null BOOL
+      >>[{false, true, false}]
+
+NOTE: Reference implementation reports non-determinism.
+==
+
+[name=is_null_referenced_columns_null]
+SELECT T.c, T IS NULL AS row_is_null, T IS NOT NULL AS row_is_not_null
+FROM LazyTable AS T
+WHERE T.c IS NULL
+--
+ARRAY<STRUCT<c INT64, row_is_null BOOL, row_is_not_null BOOL>>[
+  {NULL, false, true}
+]
+==
+
+[name=aggregate_empty]
+SELECT COUNT(*)
+FROM LazyTableEmpty
+--
+ARRAY<STRUCT<INT64>>[{0}]
+==
+
+[name=join_empty]
+SELECT LT.a, LTE.a, LTE IS NULL AS empty_is_null
+FROM LazyTable AS LT
+FULL JOIN LazyTableEmpty AS LTE ON LT.a = LTE.a
+ORDER BY 1
+--
+ARRAY<STRUCT<a INT64, a INT64, empty_is_null BOOL>>[known order:
+  {1, NULL, true},
+  {2, NULL, true},
+  {3, NULL, true},
+  {4, NULL, true}
+]
+==
+
+[name=complex_field_access]
+SELECT T.array_of_struct[OFFSET(0)].s3[OFFSET(2)]
+FROM LazyTableComplex AS T
+--
+ARRAY<STRUCT<INT64>>[unknown order:{3}, {9}]
+==
+
+[name=complex_flatten]
+[required_features=ROW_TYPE,UNNEST_AND_FLATTEN_ARRAYS]
+SELECT FLATTEN(T.array_of_struct.s3) AS flattened
+FROM LazyTableComplex AS T
+--
+ARRAY<STRUCT<flattened ARRAY<>>>[unknown order:
+  {ARRAY<INT64>[known order:1, 2, 3, 4, 5, 6]},
+  {ARRAY<INT64>[known order:7, 8, 9]}
+]
+==
+
+[name=tablesample]
+[required_features=ROW_TYPE,TABLESAMPLE]
+SELECT T.a, T.b
+FROM LazyTable AS T TABLESAMPLE BERNOULLI (100 PERCENT)
+ORDER BY 1
+--
+ARRAY<STRUCT<a INT64, b STRING>>[known order:
+  {1, "foo"},
+  {2, "bar"},
+  {3, "qwe"},
+  {4, NULL}
+]
+
+NOTE: Reference implementation reports non-determinism.
+

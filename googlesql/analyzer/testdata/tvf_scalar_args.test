@@ -3957,6 +3957,443 @@ QueryStmt
         +-function_call_signature=(STRING) -> TABLE<result BOOL>
 ==
 
+# Valid positional and named QUERY_CONST scalar arguments on TVFs.
+[language_features=MAXIMUM]
+SELECT * FROM tvf_with_query_constant_arg(TABLE KeyValue, 42)
+UNION ALL
+SELECT * FROM tvf_with_query_constant_arg(
+  TABLE KeyValue, query_const_arg => @test_param_int64)
+UNION ALL
+SELECT * FROM tvf_with_query_constant_arg(
+  TABLE KeyValue, @@int64_system_variable)
+UNION ALL
+SELECT * FROM tvf_with_query_constant_arg(
+  TABLE KeyValue, query_const_arg => TestConstantInt64)
+UNION ALL
+SELECT * FROM tvf_with_query_constant_arg(
+  TABLE KeyValue, STRUCT(@test_param_int64 AS extent))
+UNION ALL
+SELECT * FROM tvf_with_query_constant_arg(
+  TABLE KeyValue, (SELECT @test_param_int64 + 1));
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.column_bool#26 AS column_bool [BOOL]
+| +-$union_all.column_bytes#27 AS column_bytes [BYTES]
++-query=
+  +-SetOperationScan
+    +-column_list=$union_all.[column_bool#26, column_bytes#27]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=tvf_with_query_constant_arg.[column_bool#3, column_bytes#4]
+      | |   +-input_scan=
+      | |     +-TVFScan
+      | |       +-column_list=tvf_with_query_constant_arg.[column_bool#3, column_bytes#4]
+      | |       +-tvf=tvf_with_query_constant_arg
+      | |       +-signature=(TABLE<Key INT64, Value STRING>, literal INT64) -> TABLE<column_bool BOOL, column_bytes BYTES>
+      | |       +-argument_list=
+      | |       | +-FunctionArgument
+      | |       | | +-scan=
+      | |       | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+      | |       | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+      | |       | +-FunctionArgument
+      | |       |   +-expr=
+      | |       |     +-Literal(type=INT64, value=42)
+      | |       +-column_index_list=[0, 1]
+      | |       +-function_call_signature=(ANY TABLE, INT64 query_const_arg) -> TABLE<column_bool BOOL, column_bytes BYTES>
+      | +-output_column_list=tvf_with_query_constant_arg.[column_bool#3, column_bytes#4]
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=tvf_with_query_constant_arg.[column_bool#7, column_bytes#8]
+      | |   +-input_scan=
+      | |     +-TVFScan
+      | |       +-column_list=tvf_with_query_constant_arg.[column_bool#7, column_bytes#8]
+      | |       +-tvf=tvf_with_query_constant_arg
+      | |       +-signature=(TABLE<Key INT64, Value STRING>, INT64) -> TABLE<column_bool BOOL, column_bytes BYTES>
+      | |       +-argument_list=
+      | |       | +-FunctionArgument
+      | |       | | +-scan=
+      | |       | | | +-TableScan(column_list=KeyValue.[Key#5, Value#6], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+      | |       | | +-argument_column_list=KeyValue.[Key#5, Value#6]
+      | |       | +-FunctionArgument
+      | |       |   +-expr=
+      | |       |     +-Parameter(type=INT64, name="test_param_int64")
+      | |       +-column_index_list=[0, 1]
+      | |       +-function_call_signature=(ANY TABLE, INT64 query_const_arg) -> TABLE<column_bool BOOL, column_bytes BYTES>
+      | +-output_column_list=tvf_with_query_constant_arg.[column_bool#7, column_bytes#8]
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=tvf_with_query_constant_arg.[column_bool#11, column_bytes#12]
+      | |   +-input_scan=
+      | |     +-TVFScan
+      | |       +-column_list=tvf_with_query_constant_arg.[column_bool#11, column_bytes#12]
+      | |       +-tvf=tvf_with_query_constant_arg
+      | |       +-signature=(TABLE<Key INT64, Value STRING>, INT64) -> TABLE<column_bool BOOL, column_bytes BYTES>
+      | |       +-argument_list=
+      | |       | +-FunctionArgument
+      | |       | | +-scan=
+      | |       | | | +-TableScan(column_list=KeyValue.[Key#9, Value#10], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+      | |       | | +-argument_column_list=KeyValue.[Key#9, Value#10]
+      | |       | +-FunctionArgument
+      | |       |   +-expr=
+      | |       |     +-SystemVariable(int64_system_variable, type=INT64)
+      | |       +-column_index_list=[0, 1]
+      | |       +-function_call_signature=(ANY TABLE, INT64 query_const_arg) -> TABLE<column_bool BOOL, column_bytes BYTES>
+      | +-output_column_list=tvf_with_query_constant_arg.[column_bool#11, column_bytes#12]
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=tvf_with_query_constant_arg.[column_bool#15, column_bytes#16]
+      | |   +-input_scan=
+      | |     +-TVFScan
+      | |       +-column_list=tvf_with_query_constant_arg.[column_bool#15, column_bytes#16]
+      | |       +-tvf=tvf_with_query_constant_arg
+      | |       +-signature=(TABLE<Key INT64, Value STRING>, INT64) -> TABLE<column_bool BOOL, column_bytes BYTES>
+      | |       +-argument_list=
+      | |       | +-FunctionArgument
+      | |       | | +-scan=
+      | |       | | | +-TableScan(column_list=KeyValue.[Key#13, Value#14], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+      | |       | | +-argument_column_list=KeyValue.[Key#13, Value#14]
+      | |       | +-FunctionArgument
+      | |       |   +-expr=
+      | |       |     +-Constant(TestConstantInt64, type=INT64, value=1)
+      | |       +-column_index_list=[0, 1]
+      | |       +-function_call_signature=(ANY TABLE, INT64 query_const_arg) -> TABLE<column_bool BOOL, column_bytes BYTES>
+      | +-output_column_list=tvf_with_query_constant_arg.[column_bool#15, column_bytes#16]
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=tvf_with_query_constant_arg.[column_bool#19, column_bytes#20]
+      | |   +-input_scan=
+      | |     +-TVFScan
+      | |       +-column_list=tvf_with_query_constant_arg.[column_bool#19, column_bytes#20]
+      | |       +-tvf=tvf_with_query_constant_arg
+      | |       +-signature=(TABLE<Key INT64, Value STRING>, STRUCT<extent INT64>) -> TABLE<column_bool BOOL, column_bytes BYTES>
+      | |       +-argument_list=
+      | |       | +-FunctionArgument
+      | |       | | +-scan=
+      | |       | | | +-TableScan(column_list=KeyValue.[Key#17, Value#18], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+      | |       | | +-argument_column_list=KeyValue.[Key#17, Value#18]
+      | |       | +-FunctionArgument
+      | |       |   +-expr=
+      | |       |     +-MakeStruct
+      | |       |       +-type=STRUCT<extent INT64>
+      | |       |       +-field_list=
+      | |       |         +-Parameter(type=INT64, name="test_param_int64")
+      | |       +-column_index_list=[0, 1]
+      | |       +-function_call_signature=(ANY TABLE, STRUCT<extent INT64> query_const_arg) -> TABLE<column_bool BOOL, column_bytes BYTES>
+      | +-output_column_list=tvf_with_query_constant_arg.[column_bool#19, column_bytes#20]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=tvf_with_query_constant_arg.[column_bool#24, column_bytes#25]
+        |   +-input_scan=
+        |     +-TVFScan
+        |       +-column_list=tvf_with_query_constant_arg.[column_bool#24, column_bytes#25]
+        |       +-tvf=tvf_with_query_constant_arg
+        |       +-signature=(TABLE<Key INT64, Value STRING>, INT64) -> TABLE<column_bool BOOL, column_bytes BYTES>
+        |       +-argument_list=
+        |       | +-FunctionArgument
+        |       | | +-scan=
+        |       | | | +-TableScan(column_list=KeyValue.[Key#21, Value#22], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        |       | | +-argument_column_list=KeyValue.[Key#21, Value#22]
+        |       | +-FunctionArgument
+        |       |   +-expr=
+        |       |     +-SubqueryExpr
+        |       |       +-type=INT64
+        |       |       +-subquery_type=SCALAR
+        |       |       +-subquery=
+        |       |         +-ProjectScan
+        |       |           +-column_list=[$expr_subquery.$col1#23]
+        |       |           +-expr_list=
+        |       |           | +-$col1#23 :=
+        |       |           |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |       |           |     +-Parameter(type=INT64, name="test_param_int64")
+        |       |           |     +-Literal(type=INT64, value=1)
+        |       |           +-input_scan=
+        |       |             +-SingleRowScan
+        |       +-column_index_list=[0, 1]
+        |       +-function_call_signature=(ANY TABLE, INT64 query_const_arg) -> TABLE<column_bool BOOL, column_bytes BYTES>
+        +-output_column_list=tvf_with_query_constant_arg.[column_bool#24, column_bytes#25]
+==
+
+# Correlated outer column in a LATERAL TVF call satisfies QUERY_CONST.
+[language_features=MAXIMUM]
+SELECT t.Key, tvf_out.column_bool
+FROM
+  KeyValue AS t
+  CROSS JOIN LATERAL tvf_with_query_constant_arg(
+    TABLE KeyValue, query_const_arg => t.Key + 1) AS tvf_out;
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-tvf_with_query_constant_arg.column_bool#5 AS column_bool [BOOL]
++-query=
+  +-ProjectScan
+    +-column_list=[KeyValue.Key#1, tvf_with_query_constant_arg.column_bool#5]
+    +-input_scan=
+      +-JoinScan
+        +-column_list=[KeyValue.Key#1, tvf_with_query_constant_arg.column_bool#5]
+        +-left_scan=
+        | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0], alias="t")
+        +-right_scan=
+        | +-TVFScan
+        |   +-column_list=[tvf_with_query_constant_arg.column_bool#5]
+        |   +-tvf=tvf_with_query_constant_arg
+        |   +-signature=(TABLE<Key INT64, Value STRING>, INT64) -> TABLE<column_bool BOOL, column_bytes BYTES>
+        |   +-argument_list=
+        |   | +-FunctionArgument
+        |   | | +-scan=
+        |   | | | +-TableScan(column_list=KeyValue.[Key#3, Value#4], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        |   | | +-argument_column_list=KeyValue.[Key#3, Value#4]
+        |   | +-FunctionArgument
+        |   |   +-expr=
+        |   |     +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |   |       +-ColumnRef(type=INT64, column=KeyValue.Key#1, is_correlated=TRUE)
+        |   |       +-Literal(type=INT64, value=1)
+        |   +-column_index_list=[0]
+        |   +-alias="tvf_out"
+        |   +-function_call_signature=(ANY TABLE, INT64 query_const_arg) -> TABLE<column_bool BOOL, column_bytes BYTES>
+        +-is_lateral=TRUE
+        +-parameter_list=
+          +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+==
+
+# ArgumentRef in a typed CREATE TEMP TABLE FUNCTION satisfies QUERY_CONST.
+[language_features=MAXIMUM,+TEMPLATE_FUNCTIONS]
+CREATE TEMP TABLE FUNCTION sql_tvf_with_query_const(
+  rel TABLE<Key INT64, Value STRING>,
+  c INT64)
+AS
+SELECT * FROM tvf_with_query_constant_arg(TABLE rel, query_const_arg => c);
+--
+CreateTableFunctionStmt
++-name_path=sql_tvf_with_query_const
++-create_scope=CREATE_TEMP
++-argument_name_list=[rel, c]
++-signature=(TABLE<Key INT64, Value STRING> rel, INT64 c) -> TABLE<column_bool BOOL, column_bytes BYTES>
++-language="SQL"
++-code="SELECT * FROM tvf_with_query_constant_arg(TABLE rel, query_const_arg => c)"
++-query=
+| +-ProjectScan
+|   +-column_list=tvf_with_query_constant_arg.[column_bool#3, column_bytes#4]
+|   +-input_scan=
+|     +-TVFScan
+|       +-column_list=tvf_with_query_constant_arg.[column_bool#3, column_bytes#4]
+|       +-tvf=tvf_with_query_constant_arg
+|       +-signature=(TABLE<Key INT64, Value STRING>, INT64) -> TABLE<column_bool BOOL, column_bytes BYTES>
+|       +-argument_list=
+|       | +-FunctionArgument
+|       | | +-scan=
+|       | | | +-RelationArgumentScan(column_list=rel.[Key#1, Value#2], node_source="table_clause", name="rel")
+|       | | +-argument_column_list=rel.[Key#1, Value#2]
+|       | +-FunctionArgument
+|       |   +-expr=
+|       |     +-ArgumentRef(type=INT64, name="c")
+|       +-column_index_list=[0, 1]
+|       +-function_call_signature=(ANY TABLE, INT64 query_const_arg) -> TABLE<column_bool BOOL, column_bytes BYTES>
++-output_column_list=
+  +-tvf_with_query_constant_arg.column_bool#3 AS column_bool [BOOL]
+  +-tvf_with_query_constant_arg.column_bytes#4 AS column_bytes [BYTES]
+==
+
+# Register templated SQL TVFs to verify deferred body instantiation with
+# QUERY_CONST arguments at call time.
+[prepare_database=db_tvf_query_const]
+[language_features=MAXIMUM,+TEMPLATE_FUNCTIONS]
+CREATE TEMP TABLE FUNCTION templated_tvf_with_query_const(
+  rel ANY TABLE,
+  c ANY TYPE)
+AS
+SELECT * FROM tvf_with_query_constant_arg(TABLE rel, c);
+--
+CreateTableFunctionStmt(name_path=templated_tvf_with_query_const, create_scope=CREATE_TEMP, argument_name_list=[rel, c], signature=(ANY TABLE rel, ANY TYPE c) -> ANY TABLE, language="SQL", code="SELECT * FROM tvf_with_query_constant_arg(TABLE rel, c)")
+==
+
+[prepare_database=db_tvf_query_const]
+[language_features=MAXIMUM,+TEMPLATE_FUNCTIONS]
+CREATE TEMP TABLE FUNCTION templated_tvf_with_non_const_arg(
+  rel ANY TABLE,
+  c ANY TYPE)
+AS
+SELECT * FROM tvf_with_query_constant_arg(TABLE rel, volatile_function(c));
+--
+CreateTableFunctionStmt(name_path=templated_tvf_with_non_const_arg, create_scope=CREATE_TEMP, argument_name_list=[rel, c], signature=(ANY TABLE rel, ANY TYPE c) -> ANY TABLE, language="SQL", code="SELECT * FROM tvf_with_query_constant_arg(TABLE rel, volatile_function(c))")
+==
+
+# Calling a templated SQL TVF instantiates its body; ArgumentRef satisfies
+# QUERY_CONST on query-constant inputs.
+[use_database=db_tvf_query_const]
+[language_features=MAXIMUM,+TEMPLATE_FUNCTIONS]
+SELECT * FROM templated_tvf_with_query_const(TABLE KeyValue, @test_param_int64);
+--
+QueryStmt
++-output_column_list=
+| +-templated_tvf_with_query_const.column_bool#3 AS column_bool [BOOL]
+| +-templated_tvf_with_query_const.column_bytes#4 AS column_bytes [BYTES]
++-query=
+  +-ProjectScan
+    +-column_list=templated_tvf_with_query_const.[column_bool#3, column_bytes#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=templated_tvf_with_query_const.[column_bool#3, column_bytes#4]
+        +-tvf=templated_tvf_with_query_const
+        +-signature=(TABLE<Key INT64, Value STRING>, INT64) -> TABLE<column_bool BOOL, column_bytes BYTES>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-Parameter(type=INT64, name="test_param_int64")
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE rel, INT64 c) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  templated_tvf_with_query_const(TABLE<Key INT64, Value STRING>, INT64) -> TABLE<column_bool BOOL, column_bytes BYTES>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-tvf_with_query_constant_arg.column_bool#3 AS column_bool [BOOL]
+| +-tvf_with_query_constant_arg.column_bytes#4 AS column_bytes [BYTES]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_with_query_constant_arg.[column_bool#3, column_bytes#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_with_query_constant_arg.[column_bool#3, column_bytes#4]
+        +-tvf=tvf_with_query_constant_arg
+        +-signature=(TABLE<Key INT64, Value STRING>, INT64) -> TABLE<column_bool BOOL, column_bytes BYTES>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-RelationArgumentScan(column_list=rel.[Key#1, Value#2], node_source="table_clause", name="rel")
+        | | +-argument_column_list=rel.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-ArgumentRef(type=INT64, name="c")
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE, INT64 query_const_arg) -> TABLE<column_bool BOOL, column_bytes BYTES>
+==
+
+# Passing a non-constant scalar expression to a templated SQL TVF whose
+# parameter has no QUERY_CONST constraint still resolves the instantiated body
+# with ArgumentRef (evaluated once per TVF call).
+[use_database=db_tvf_query_const]
+[language_features=MAXIMUM,+TEMPLATE_FUNCTIONS]
+SELECT *
+FROM templated_tvf_with_query_const(TABLE KeyValue, volatile_function(1));
+--
+QueryStmt
++-output_column_list=
+| +-templated_tvf_with_query_const.column_bool#3 AS column_bool [BOOL]
+| +-templated_tvf_with_query_const.column_bytes#4 AS column_bytes [BYTES]
++-query=
+  +-ProjectScan
+    +-column_list=templated_tvf_with_query_const.[column_bool#3, column_bytes#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=templated_tvf_with_query_const.[column_bool#3, column_bytes#4]
+        +-tvf=templated_tvf_with_query_const
+        +-signature=(TABLE<Key INT64, Value STRING>, INT64) -> TABLE<column_bool BOOL, column_bytes BYTES>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-TableScan(column_list=KeyValue.[Key#1, Value#2], node_source="table_clause", table=KeyValue, column_index_list=[0, 1])
+        | | +-argument_column_list=KeyValue.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-FunctionCall(sample_functions:volatile_function(INT64) -> INT64)
+        |       +-Literal(type=INT64, value=1)
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE rel, INT64 c) -> ANY TABLE
+
+With Templated SQL TVF signature:
+  templated_tvf_with_query_const(TABLE<Key INT64, Value STRING>, INT64) -> TABLE<column_bool BOOL, column_bytes BYTES>
+containing resolved templated query:
+QueryStmt
++-output_column_list=
+| +-tvf_with_query_constant_arg.column_bool#3 AS column_bool [BOOL]
+| +-tvf_with_query_constant_arg.column_bytes#4 AS column_bytes [BYTES]
++-query=
+  +-ProjectScan
+    +-column_list=tvf_with_query_constant_arg.[column_bool#3, column_bytes#4]
+    +-input_scan=
+      +-TVFScan
+        +-column_list=tvf_with_query_constant_arg.[column_bool#3, column_bytes#4]
+        +-tvf=tvf_with_query_constant_arg
+        +-signature=(TABLE<Key INT64, Value STRING>, INT64) -> TABLE<column_bool BOOL, column_bytes BYTES>
+        +-argument_list=
+        | +-FunctionArgument
+        | | +-scan=
+        | | | +-RelationArgumentScan(column_list=rel.[Key#1, Value#2], node_source="table_clause", name="rel")
+        | | +-argument_column_list=rel.[Key#1, Value#2]
+        | +-FunctionArgument
+        |   +-expr=
+        |     +-ArgumentRef(type=INT64, name="c")
+        +-column_index_list=[0, 1]
+        +-function_call_signature=(ANY TABLE, INT64 query_const_arg) -> TABLE<column_bool BOOL, column_bytes BYTES>
+==
+
+# Non-constant expressions inside a templated SQL TVF body are rejected by
+# QUERY_CONST checking when instantiated at call time.
+[use_database=db_tvf_query_const]
+[language_features=MAXIMUM,+TEMPLATE_FUNCTIONS]
+SELECT * FROM templated_tvf_with_non_const_arg(TABLE KeyValue, 42);
+--
+ERROR: Invalid table-valued function templated_tvf_with_non_const_arg [at 1:15]
+SELECT * FROM templated_tvf_with_non_const_arg(TABLE KeyValue, 42);
+              ^
+Analysis of table-valued function templated_tvf_with_non_const_arg failed [at 1:54]
+SELECT * FROM tvf_with_query_constant_arg(TABLE rel, volatile_function(c))
+                                                     ^
+Argument 2 to table-valued function TVF_WITH_QUERY_CONSTANT_ARG must be a query-level constant [at 1:54]
+SELECT * FROM tvf_with_query_constant_arg(TABLE rel, volatile_function(c))
+                                                     ^
+==
+
+# Volatile expressions are rejected for positional and named TVF QUERY_CONST
+# scalar arguments.
+[language_features=MAXIMUM]
+SELECT *
+FROM
+  tvf_with_query_constant_arg(
+    TABLE KeyValue,
+    {{volatile_function(1)|query_const_arg => volatile_function(1)}});
+--
+ALTERNATION GROUP: volatile_function(1)
+--
+ERROR: Argument 2 to table-valued function TVF_WITH_QUERY_CONSTANT_ARG must be a query-level constant [at 5:5]
+    volatile_function(1));
+    ^
+--
+ALTERNATION GROUP: query_const_arg => volatile_function(1)
+--
+ERROR: Argument 'query_const_arg' to table-valued function TVF_WITH_QUERY_CONSTANT_ARG must be a query-level constant [at 5:5]
+    query_const_arg => volatile_function(1));
+    ^
+==
+
+# Table-scanning scalar subqueries are rejected for TVF QUERY_CONST scalar
+# arguments.
+[language_features=MAXIMUM]
+SELECT *
+FROM
+  tvf_with_query_constant_arg(
+    TABLE KeyValue, (SELECT MAX(Key) FROM KeyValue));
+--
+ERROR: Argument 2 to table-valued function TVF_WITH_QUERY_CONSTANT_ARG must be a query-level constant [at 4:21]
+    TABLE KeyValue, (SELECT MAX(Key) FROM KeyValue));
+                    ^
+==
+
 # Java error for the tests below:
 # Collation "und:ci" on argument of TVF call is not allowed [at 1:49]
 # Java tests lose the check_argument_annotations_callback during catalog

@@ -264,12 +264,13 @@ class SimpleCatalog : public EnumerableCatalog {
   void AddCatalog(absl::string_view name, Catalog* catalog)
       ABSL_LOCKS_EXCLUDED(mutex_);
   void AddCatalog(Catalog* catalog) ABSL_LOCKS_EXCLUDED(mutex_);
-  void AddOwnedCatalog(absl::string_view name,
-                       std::unique_ptr<Catalog> catalog);
+  void AddOwnedCatalog(absl::string_view name, std::unique_ptr<Catalog> catalog)
+      ABSL_LOCKS_EXCLUDED(mutex_);
   // TODO: Cleanup callers and delete
   void AddOwnedCatalog(std::unique_ptr<Catalog> catalog)
       ABSL_LOCKS_EXCLUDED(mutex_);
-  void AddOwnedCatalog(absl::string_view name, Catalog* catalog);
+  void AddOwnedCatalog(absl::string_view name, Catalog* catalog)
+      ABSL_LOCKS_EXCLUDED(mutex_);
   void AddOwnedCatalog(Catalog* catalog) ABSL_LOCKS_EXCLUDED(mutex_);
   bool AddOwnedCatalogIfNotPresent(absl::string_view name,
                                    std::unique_ptr<Catalog> catalog)

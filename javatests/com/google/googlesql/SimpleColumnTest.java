@@ -184,7 +184,8 @@ public class SimpleColumnTest {
   @Test
   public void testAnonymousColumn() throws ParseException {
     SimpleType type = TypeFactory.createSimpleType(TypeKind.TYPE_BOOL);
-    SimpleColumn unused = new SimpleColumn("t1", "", type);
+    SimpleColumn column = new SimpleColumn("t1", "", type);
+    assertThat(column.getName()).isEmpty();
 
     SimpleColumnProto.Builder builder = SimpleColumnProto.newBuilder();
     TextFormat.merge("type { type_kind: TYPE_INT32 }", builder);

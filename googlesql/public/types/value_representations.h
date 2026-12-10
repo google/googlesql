@@ -35,6 +35,7 @@
 #include "googlesql/base/case.h"
 #include "absl/container/btree_map.h"
 #include "absl/hash/hash.h"
+#include "absl/status/status.h"
 #include "absl/strings/cord.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -56,6 +57,7 @@ class ProtoType;
 class Type;
 class StructType;
 class Value;
+class ValueProto;
 
 struct ValueEqualityCheckOptions;
 
@@ -589,6 +591,11 @@ class VariantRef {
   // Returns the physical byte size of this VariantRef, including the size of
   // the inner value.
   virtual uint64_t physical_byte_size() const = 0;
+
+  // Serializes this VariantRef into `value_proto`'s `variant_value` field.
+  // Returns `kUnimplemented` for unsupported inner types and leaves
+  // `value_proto` unchanged on error.
+  virtual absl::Status Serialize(ValueProto* value_proto) const = 0;
 
   // Compares this VariantRef with another for equivalence.
   virtual bool Equals(const VariantRef* other,

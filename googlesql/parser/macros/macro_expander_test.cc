@@ -25,6 +25,7 @@
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -39,16 +40,20 @@
 #include "googlesql/parser/parser_mode.h"
 #include "googlesql/parser/tm_token.h"
 #include "googlesql/parser/token_with_location.h"
+#include "googlesql/public/catalog.h"
 #include "googlesql/public/error_location.pb.h"
 #include "googlesql/public/language_options.h"
+#include "googlesql/public/multi_catalog.h"
 #include "googlesql/public/options.pb.h"
 #include "googlesql/public/parse_location.h"
 #include "googlesql/public/parse_resume_location.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/base/nullability.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
@@ -84,6 +89,7 @@ using ::testing::Pointwise;
 using ::testing::SizeIs;
 using ::testing::TestParamInfo;
 using ::testing::TestWithParam;
+using ::testing::UnorderedElementsAre;
 using ::testing::Values;
 using ::testing::ValuesIn;
 using ::absl_testing::IsOkAndHolds;
@@ -288,6 +294,23 @@ static Location MakeLocation(int start_offset, int end_offset) {
 }
 
 static absl::StatusOr<ExpansionOutput> ExpandMacros(
+    const absl::string_view text, Catalog& catalog, bool is_strict,
+    DiagnosticOptions diagnostic_options = {
+        .error_message_options = {
+            .mode = ErrorMessageMode::ERROR_MESSAGE_ONE_LINE}}) {
+  return MacroExpander::ExpandMacros(
+      std::make_unique<TokenProvider>(kTopFileName, text,
+                                      /*start_offset=*/0,
+                                      /*end_offset=*/std::nullopt,
+                                      /*offset_in_original_input=*/0),
+      &catalog,
+      {
+          .is_strict = is_strict,
+          .diagnostic_options = diagnostic_options,
+      });
+}
+
+static absl::StatusOr<ExpansionOutput> ExpandMacros(
     const absl::string_view text, MacroCatalog& macro_catalog,
     MacroExpanderOptions macro_expander_options = {
         .diagnostic_options = {
@@ -318,8 +341,8 @@ static absl::StatusOr<ExpansionOutput> ExpandMacros(
 }
 
 // This function needs to return void due to the assertions.
-static void RegisterMacros(absl::string_view source,
-                           MacroCatalog& macro_catalog) {
+template <typename CatalogType>
+static void RegisterMacros(absl::string_view source, CatalogType& catalog) {
   ParseResumeLocation location =
       ParseResumeLocation::FromStringView(kDefsFileName, source);
   bool at_end_of_input = false;
@@ -337,11 +360,103 @@ static void RegisterMacros(absl::string_view source,
     auto def_macro_stmt =
         output->statement()->GetAsOrNull<ASTDefineMacroStatement>();
     ASSERT_TRUE(def_macro_stmt != nullptr);
-    GOOGLESQL_ASSERT_OK(macro_catalog.RegisterMacro(MacroInfo(
-        source, def_macro_stmt->location(), def_macro_stmt->name()->location(),
-        def_macro_stmt->body()->location(), start_offset)));
+    MacroInfo macro_info(source, def_macro_stmt->location(),
+                         def_macro_stmt->name()->location(),
+                         def_macro_stmt->body()->location(), start_offset,
+                         /*definition_start_line=*/1,
+                         /*definition_start_column=*/1);
+    if constexpr (std::is_same_v<std::decay_t<CatalogType>, MacroCatalog>) {
+      GOOGLESQL_ASSERT_OK(catalog.RegisterMacro(macro_info));
+    } else {
+      bool is_public = (def_macro_stmt->visibility() !=
+                        ASTDefineMacroStatementEnums::PRIVATE);
+      GOOGLESQL_ASSERT_OK(catalog.AddMacro(macro_info, is_public));
+    }
   }
 }
+
+template <typename CatalogType>
+static void RegisterModuleMacros(absl::string_view source,
+                                 CatalogType& catalog) {
+  RegisterMacros(source, catalog);
+}
+
+// Lightweight `ModuleCatalogInterface` fake for unit-testing `$module.macro()`.
+class FakeModuleCatalog : public internal::ModuleCatalogInterface {
+ public:
+  std::string FullName() const override { return "FakeModuleCatalog"; }
+
+  absl::Status AddMacro(const MacroInfo& macro, bool is_public = true) {
+    if (is_public) {
+      return public_macro_catalog_.RegisterMacro(macro);
+    } else {
+      return private_macro_catalog_.RegisterMacro(macro);
+    }
+  }
+
+  absl::Status AddModule(absl::string_view module_name,
+                         FakeModuleCatalog* module_catalog) {
+    const std::string lower_name = absl::AsciiStrToLower(module_name);
+    if (!imported_modules_.try_emplace(lower_name, module_catalog).second) {
+      return absl::AlreadyExistsError(
+          absl::StrCat("Module ", module_name, " already exists"));
+    }
+    return absl::OkStatus();
+  }
+
+  absl::Status GetMacro(const std::string& name, const Macro** macro,
+                        const FindOptions& options) override {
+    *macro = public_macro_catalog_.FindPtr(name);
+    return absl::OkStatus();
+  }
+
+ protected:
+  Catalog* GetInternalMacroResolutionCatalog() override {
+    return &internal_resolution_catalog_;
+  }
+
+  absl::Status GetCatalog(const std::string& name, Catalog** catalog,
+                          const FindOptions& options) override {
+    *catalog = nullptr;
+    auto it = imported_modules_.find(absl::AsciiStrToLower(name));
+    if (it != imported_modules_.end()) {
+      *catalog = it->second;
+    }
+    return absl::OkStatus();
+  }
+
+ private:
+  class InternalResolutionCatalog : public Catalog {
+   public:
+    explicit InternalResolutionCatalog(FakeModuleCatalog* parent)
+        : parent_(*parent) {}
+
+    std::string FullName() const override { return parent_.FullName(); }
+
+    absl::Status GetMacro(const std::string& name, const Macro** macro,
+                          const FindOptions& options) override {
+      const Macro* found = parent_.public_macro_catalog_.FindPtr(name);
+      if (found == nullptr) {
+        found = parent_.private_macro_catalog_.FindPtr(name);
+      }
+      *macro = found;
+      return absl::OkStatus();
+    }
+
+    absl::Status GetCatalog(const std::string& name, Catalog** catalog,
+                            const FindOptions& options) override {
+      return parent_.GetCatalog(name, catalog, options);
+    }
+
+   private:
+    FakeModuleCatalog& parent_;
+  };
+
+  MacroCatalog public_macro_catalog_;
+  MacroCatalog private_macro_catalog_;
+  InternalResolutionCatalog internal_resolution_catalog_{this};
+  absl::flat_hash_map<std::string, FakeModuleCatalog*> imported_modules_;
+};
 
 static void RegisterMacroAt(absl::string_view source,
                             MacroCatalog& macro_catalog, int start_offset,
@@ -539,8 +654,8 @@ TEST(MacroExpanderTest,
               IsOkAndHolds(TokenIs(
                   TokenWithLocation{Token::EOI, MakeLocation(2, 2), "", ""})));
 
-  // We count 2 unexpanded tokens: $m and EOI. Tokens in $m's definition do not
-  // count.
+  // We count 2 unexpanded tokens: $m and EOI. Tokens in $m's definition do
+  // not count.
   EXPECT_EQ(expander->num_consumed_tokens(), 2);
 }
 
@@ -1274,13 +1389,13 @@ TEST(MacroExpanderTest, UnknownArgsAreLeftUntouched) {
       macro_catalog);
 
   EXPECT_THAT(
-      ExpandMacros(
-          "  a$empty()$1$unknown_not_in_a_literal  '$unknown_not_in_a_literal' "
-          "$unknown_inside_literal\t$1\n'$2'",
-          macro_catalog, /*is_strict=*/false,
-          {.error_message_options =
-               {.mode = ErrorMessageMode::ERROR_MESSAGE_ONE_LINE},
-           .max_warning_count = 10}),
+      ExpandMacros("  a$empty()$1$unknown_not_in_a_literal  "
+                   "'$unknown_not_in_a_literal' "
+                   "$unknown_inside_literal\t$1\n'$2'",
+                   macro_catalog, /*is_strict=*/false,
+                   {.error_message_options = {
+                        .mode = ErrorMessageMode::ERROR_MESSAGE_ONE_LINE},
+                    .max_warning_count = 10}),
       IsOkAndHolds(AllOf(
           TokensEq(std::vector<TokenWithLocation>{
               {Token::IDENTIFIER, MakeLocation(2, 3), "a", "  "},
@@ -1927,8 +2042,8 @@ TEST(MacroExpanderTest,
   }
   EXPECT_EQ(result.expanded_tokens.back().kind, Token::EOI);
 
-  // The number of warnings is the cap (5) + 1 for the sentinel indicating that
-  // more warnings were truncated.
+  // The number of warnings is the cap (5) + 1 for the sentinel indicating
+  // that more warnings were truncated.
   EXPECT_EQ(result.warnings.size(), 6);
   absl::Status sentinel_status = std::move(result.warnings.back());
   result.warnings.pop_back();
@@ -2040,8 +2155,8 @@ TEST_P(MacroExpanderLenientTokensTest, LenientTokensAllowedOnlyWhenLenient) {
                            /*is_strict=*/false),
               IsOkAndHolds(HasTokens(SizeIs(expected_token_count))));
 
-  // When preceding with 'a', we need to update the expected token count as the
-  // 'a' will splice with the expanded text unless it's a symbol.
+  // When preceding with 'a', we need to update the expected token count as
+  // the 'a' will splice with the expanded text unless it's a symbol.
   if (!std::isalpha(text.front()) && !std::isdigit(text.front())) {
     expected_token_count++;
   }
@@ -2671,8 +2786,8 @@ TEST_P(MacroExpanderParameterizedTest,
       }));
 }
 
-// Repro for b/415799606, where macro expansion has a cycle but in a manner that
-// doesn't run out of stack space. Cycle detector should catch this case.
+// Repro for b/415799606, where macro expansion has a cycle but in a manner
+// that doesn't run out of stack space. Cycle detector should catch this case.
 TEST_P(MacroExpanderParameterizedTest, FailsOnCycle) {
   MacroCatalog macro_catalog;
   RegisterMacros(
@@ -2750,8 +2865,8 @@ TEST(MacroExpanderStackFramesTest, ExpandsIdentifiersSplicedWithIntLiterals) {
                        stack_frame_container)},
                   {Token::EOI, MakeLocation(14, 14), "", ""}})));
 
-  // While splicing two tokens with stack frames, always use the frame from the
-  // first token.
+  // While splicing two tokens with stack frames, always use the frame from
+  // the first token.
   EXPECT_THAT(ExpandMacros("\n$identifier$empty()$int", macro_catalog,
                            /*is_strict=*/false),
               IsOkAndHolds(TokensWithFrameEq(std::vector<TokenWithLocation>{
@@ -2774,8 +2889,8 @@ TEST(MacroExpanderStackFramesTest, ExpandsWithQuotedIdentifiers_SingleToken) {
       macro_catalog);
   std::vector<std::unique_ptr<StackFrame>> stack_frame_container;
 
-  // While expanding inside a quoted identifier, select the frame from the first
-  // token.
+  // While expanding inside a quoted identifier, select the frame from the
+  // first token.
   EXPECT_THAT(
       ExpandMacros("select `ab$identifier$numbers$empty$inner_quoted_id`",
                    macro_catalog, /*is_strict=*/false),
@@ -2822,7 +2937,8 @@ TEST(MacroExpanderStackFramesTest, SplicingStackFramesWithMultipleTokens) {
       macro_catalog);
   std::vector<std::unique_ptr<StackFrame>> stack_frame_container;
   // Expansion Output: a bc d
-  // Note: bc is spliced. we are reporting chain of left side stack frames($1).
+  // Note: bc is spliced. we are reporting chain of left side stack
+  // frames($1).
   EXPECT_THAT(
       ExpandMacros("$splice($m1,$m2)", macro_catalog, /*is_strict=*/false),
       IsOkAndHolds(TokensWithFrameEq(std::vector<TokenWithLocation>{
@@ -4221,6 +4337,928 @@ TEST(MacroExpanderTest, EmptyIdentifierBuiltinInvocationIsDisallowed) {
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr("At least one non-empty argument is "
                                  "required. [at top_file.sql:1:1]")));
+}
+
+TEST(MacroExpanderTest, ModuleMacroExpansion) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO m1 1;", module_catalog);
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$m.m1()", main_catalog, /*is_strict=*/true),
+      IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(kDefsFileName, 23, 24),
+           "1", "", MakeLocation(0, 7)},
+          {Token::EOI, MakeLocation(7, 7), "", ""},
+      })));
+}
+
+struct ModuleMacroStrictModeErrorTestCase {
+  std::string test_name;
+  absl::string_view input;
+  absl::string_view expected_error;
+};
+
+class ModuleMacroStrictModeErrorTest
+    : public testing::TestWithParam<ModuleMacroStrictModeErrorTestCase> {};
+
+TEST_P(ModuleMacroStrictModeErrorTest, ReturnsExpectedErrorInStrictMode) {
+  const auto& test_case = GetParam();
+  FakeModuleCatalog sub_module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO sub_pub 1;", sub_module_catalog);
+
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros(
+      "DEFINE PUBLIC MACRO pub 1;\n"
+      "DEFINE PRIVATE MACRO priv 1;\n"
+      "DEFINE PUBLIC MACRO foo 1;",
+      module_catalog);
+  GOOGLESQL_ASSERT_OK(module_catalog.AddModule("sub_m", &sub_module_catalog));
+
+  FakeModuleCatalog main_catalog;
+  RegisterMacros(
+      "DEFINE MACRO local_m 1;\n"
+      "DEFINE MACRO both 2;\n"
+      "DEFINE MACRO PRINT $1;",
+      main_catalog);
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("both", &module_catalog));
+
+  EXPECT_THAT(ExpandMacros(test_case.input, main_catalog, /*is_strict=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr(test_case.expected_error)));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ModuleMacroStrictModeErrorTests, ModuleMacroStrictModeErrorTest,
+    ValuesIn(std::vector<ModuleMacroStrictModeErrorTestCase>{
+        {"ModuleMacroNotFound", "$m.m2()",
+         "Macro 'm2' not found in module 'm'"},
+        {"ModuleNotFound", "$other.m1()", "Module 'other' is not imported"},
+        {"PrivateModuleMacroCannotBeAccessed", "$m.priv()",
+         "Macro 'priv' is marked PRIVATE in module 'm' and cannot be accessed "
+         "externally"},
+        {"ModuleMacroWithoutParensFailsInStrictMode", "$m.pub",
+         "Invocation of module macro $m.pub requires an argument list in "
+         "STRICT mode. Use $m.pub()."},
+        {"ModuleMacroInArgPrivateMacroError", "$PRINT($m.priv())",
+         "Macro 'priv' is marked PRIVATE in module 'm' and cannot be accessed "
+         "externally"},
+        {"ModuleMacroInArgMissingParensStrictMode", "$PRINT($m.pub)",
+         "Invocation of module macro $m.pub requires an argument list in "
+         "STRICT mode. Use $m.pub()."},
+        {"LocalMacroNotModuleNoParens", "$local_m.foo",
+         "Module 'local_m' is not imported. A local macro 'local_m' is "
+         "available. Use $local_m().foo to invoke the local macro."},
+        {"LocalMacroNotModuleWithParens", "$local_m.foo()",
+         "Module 'local_m' is not imported. A local macro 'local_m' is "
+         "available. Use $local_m().foo to invoke the local macro."},
+        {"NeitherLocalNorModuleNoParens", "$other.foo",
+         "Module or local macro 'other' not found."},
+        {"AmbiguousNoParens", "$both.foo",
+         "Ambiguous invocation without parentheses. 'both' is both an imported "
+         "module and a local macro. Use $both.foo() for the module macro, or "
+         "$both().foo for the local macro."},
+        {"TransitiveModuleNotImported", "$sub_m.sub_pub()",
+         "Module 'sub_m' is not imported"},
+        {"TransitiveModuleChainedDotsNoParens", "$m.sub_m.sub_pub()",
+         "Invocation of module macro $m.sub_m requires an argument list in "
+         "STRICT mode. Use $m.sub_m()."},
+        {"TransitiveModuleChainedDotsWithParens", "$m.sub_m().sub_pub()",
+         "Macro 'sub_m' not found in module 'm'"},
+    }),
+    [](const testing::TestParamInfo<ModuleMacroStrictModeErrorTest::ParamType>&
+           info) { return info.param.test_name; });
+
+TEST(MacroExpanderTest, ModuleNotFoundLenient) {
+  FakeModuleCatalog main_catalog;
+  EXPECT_THAT(
+      ExpandMacros("$other.m1()", main_catalog, /*is_strict=*/false),
+      IsOkAndHolds(AllOf(
+          TokensEq(std::vector<TokenWithLocation>{
+              {Token::MACRO_INVOCATION, MakeLocation(0, 9), "$other.m1", ""},
+              {Token::LPAREN, MakeLocation(9, 10), "(", ""},
+              {Token::RPAREN, MakeLocation(10, 11), ")", ""},
+              {Token::EOI, MakeLocation(11, 11), "", ""},
+          }),
+          HasWarnings(ElementsAre(
+              StatusIs(_, HasSubstr("Macro 'other.m1' not found")))))));
+}
+
+TEST(MacroExpanderTest,
+     ModuleAndLocalMacroNameConflictWithParensPrefersModuleMacro) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO foo 1;", module_catalog);
+
+  FakeModuleCatalog main_catalog;
+  RegisterMacros("DEFINE MACRO m 2;", main_catalog);
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(ExpandMacros("$m.foo()", main_catalog, /*is_strict=*/false),
+              IsOkAndHolds(AllOf(
+                  TokensEq(std::vector<TokenWithLocation>{
+                      {Token::DECIMAL_INTEGER_LITERAL,
+                       MakeLocation(kDefsFileName, 24, 25), "1", "",
+                       MakeLocation(0, 8)},
+                      {Token::EOI, MakeLocation(8, 8), "", ""},
+                  }),
+                  HasWarnings(UnorderedElementsAre(StatusIs(
+                      _, HasSubstr("Name conflict between imported module 'm' "
+                                   "and local macro")))))));
+}
+
+TEST(MacroExpanderTest,
+     ModuleAndLocalMacroNameConflictWithoutParensPrefersLocalMacro) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO foo 1;", module_catalog);
+
+  FakeModuleCatalog main_catalog;
+  RegisterMacros("DEFINE MACRO m 2;", main_catalog);
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(ExpandMacros("$m.foo", main_catalog, /*is_strict=*/false),
+              IsOkAndHolds(AllOf(
+                  TokensEq(std::vector<TokenWithLocation>{
+                      {Token::DECIMAL_INTEGER_LITERAL,
+                       MakeLocation(kDefsFileName, 15, 16), "2", "",
+                       MakeLocation(0, 2)},
+                      {Token::DOT, MakeLocation(2, 3), ".", ""},
+                      {Token::IDENTIFIER, MakeLocation(3, 6), "foo", ""},
+                      {Token::EOI, MakeLocation(6, 6), "", ""},
+                  }),
+                  HasWarnings(UnorderedElementsAre(
+                      StatusIs(_, HasSubstr("Invocation of macro 'm' missing "
+                                            "argument list.")),
+                      StatusIs(_, HasSubstr("Name conflict between imported "
+                                            "module 'm' and local macro")))))));
+}
+
+TEST(MacroExpanderTest, ModuleMacroWithArgs) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO add $1 + $2;", module_catalog);
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(ExpandMacros("$m.add(1, 2)", main_catalog, /*is_strict=*/true),
+              IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+                  {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(7, 8), "1", "",
+                   MakeLocation(0, 12)},
+                  {Token::PLUS, MakeLocation(kDefsFileName, 27, 28), "+", " ",
+                   MakeLocation(0, 12)},
+                  {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(10, 11), "2",
+                   " ", MakeLocation(0, 12)},
+                  {Token::EOI, MakeLocation(12, 12), "", ""},
+              })));
+}
+
+TEST(MacroExpanderTest, NestedModuleMacro) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros(
+      "DEFINE PUBLIC MACRO m1 1;\n"
+      "DEFINE PUBLIC MACRO m2 $m1();",
+      module_catalog);
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$m.m2()", main_catalog, /*is_strict=*/true),
+      IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(kDefsFileName, 23, 24),
+           "1", "", MakeLocation(0, 7)},
+          {Token::EOI, MakeLocation(7, 7), "", ""},
+      })));
+}
+
+TEST(MacroExpanderTest, ChainedModuleMacro) {
+  FakeModuleCatalog module1_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO m1 1;", module1_catalog);
+  FakeModuleCatalog module2_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO m2 $mod1.m1();", module2_catalog);
+  GOOGLESQL_ASSERT_OK(module2_catalog.AddModule("mod1", &module1_catalog));
+
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("mod2", &module2_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$mod2.m2()", main_catalog, /*is_strict=*/true),
+      IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(kDefsFileName, 23, 24),
+           "1", "", MakeLocation(0, 10)},
+          {Token::EOI, MakeLocation(10, 10), "", ""},
+      })));
+}
+
+TEST(MacroExpanderTest, ModuleMacroAsArgument) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO A 1;", module_catalog);
+  FakeModuleCatalog main_catalog;
+  RegisterMacros("DEFINE MACRO PRINT $1;", main_catalog);
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$PRINT($m.A())", main_catalog, /*is_strict=*/true),
+      IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(kDefsFileName, 22, 23),
+           "1", "", MakeLocation(0, 14)},
+          {Token::EOI, MakeLocation(14, 14), "", ""},
+      })));
+}
+
+TEST(MacroExpanderTest, ModuleMacroWithArgsAsArgument) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO add $1 + $2;", module_catalog);
+  FakeModuleCatalog main_catalog;
+  RegisterMacros("DEFINE MACRO PRINT $1;", main_catalog);
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$PRINT($m.add(1, 2))", main_catalog, /*is_strict=*/true),
+      IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(14, 15), "1", "",
+           MakeLocation(0, 20)},
+          {Token::PLUS, MakeLocation(kDefsFileName, 27, 28), "+", " ",
+           MakeLocation(0, 20)},
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(17, 18), "2", " ",
+           MakeLocation(0, 20)},
+          {Token::EOI, MakeLocation(20, 20), "", ""},
+      })));
+}
+
+TEST(MacroExpanderTest, ChainedModuleMacroAsArgument) {
+  FakeModuleCatalog module1_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO m1 100;", module1_catalog);
+  FakeModuleCatalog module2_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO m2 $mod1.m1();", module2_catalog);
+  GOOGLESQL_ASSERT_OK(module2_catalog.AddModule("mod1", &module1_catalog));
+
+  FakeModuleCatalog main_catalog;
+  RegisterMacros("DEFINE MACRO PRINT $1;", main_catalog);
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("mod2", &module2_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$PRINT($mod2.m2())", main_catalog, /*is_strict=*/true),
+      IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(kDefsFileName, 23, 26),
+           "100", "", MakeLocation(0, 18)},
+          {Token::EOI, MakeLocation(18, 18), "", ""},
+      })));
+}
+
+TEST(MacroExpanderTest, ChainedModuleMacroWithArgUsingModuleMacro) {
+  FakeModuleCatalog module1_catalog;
+  RegisterModuleMacros(
+      "DEFINE PUBLIC MACRO val 42;\n"
+      "DEFINE PUBLIC MACRO add $1 + $2;",
+      module1_catalog);
+  FakeModuleCatalog module2_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO calc $mod1.add($1, 10);",
+                       module2_catalog);
+  GOOGLESQL_ASSERT_OK(module2_catalog.AddModule("mod1", &module1_catalog));
+
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("mod1", &module1_catalog));
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("mod2", &module2_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$mod2.calc($mod1.val())", main_catalog,
+                   /*is_strict=*/true),
+      IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(kDefsFileName, 24, 26),
+           "42", "", MakeLocation(0, 23)},
+          {Token::PLUS, MakeLocation(kDefsFileName, 82, 83), "+", " ",
+           MakeLocation(0, 23)},
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(kDefsFileName, 39, 41),
+           "10", " ", MakeLocation(0, 23)},
+          {Token::EOI, MakeLocation(23, 23), "", ""},
+      })));
+}
+
+TEST(MacroExpanderTest, ChainedModuleMacroInternalArgUsingModuleMacro) {
+  FakeModuleCatalog module1_catalog;
+  RegisterModuleMacros(
+      "DEFINE PUBLIC MACRO val 42;\n"
+      "DEFINE PUBLIC MACRO add $1 + $2;",
+      module1_catalog);
+  FakeModuleCatalog module2_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO calc $mod1.add($mod1.val(), $1);",
+                       module2_catalog);
+  GOOGLESQL_ASSERT_OK(module2_catalog.AddModule("mod1", &module1_catalog));
+
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("mod2", &module2_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$mod2.calc(100)", main_catalog, /*is_strict=*/true),
+      IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(kDefsFileName, 24, 26),
+           "42", "", MakeLocation(0, 15)},
+          {Token::PLUS, MakeLocation(kDefsFileName, 82, 83), "+", " ",
+           MakeLocation(0, 15)},
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(11, 14), "100", " ",
+           MakeLocation(0, 15)},
+          {Token::EOI, MakeLocation(15, 15), "", ""},
+      })));
+}
+
+TEST(MacroExpanderTest, ModuleMacroInArgNameConflict) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO foo 1;", module_catalog);
+  FakeModuleCatalog main_catalog;
+  RegisterMacros(
+      "DEFINE MACRO m 2;\n"
+      "DEFINE MACRO PRINT $1;",
+      main_catalog);
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$PRINT($m.foo())", main_catalog, /*is_strict=*/false),
+      IsOkAndHolds(
+          AllOf(TokensEq(std::vector<TokenWithLocation>{
+                    {Token::DECIMAL_INTEGER_LITERAL,
+                     MakeLocation(kDefsFileName, 24, 25), "1", "",
+                     MakeLocation(0, 16)},
+                    {Token::EOI, MakeLocation(16, 16), "", ""},
+                }),
+                HasWarnings(UnorderedElementsAre(StatusIs(
+                    _, HasSubstr("Name conflict between imported module 'm' "
+                                 "and local macro")))))));
+}
+
+TEST(MacroExpanderTest, ModuleMacroSetsHasModuleMacroExpandedFlag) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO m1 1;", module_catalog);
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros("$m.m1()", main_catalog, /*is_strict=*/true));
+  EXPECT_TRUE(output.has_module_macro_expanded);
+}
+
+TEST(MacroExpanderTest, LocalMacroExpandsToModuleMacroSetsFlag) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO m1 1;", module_catalog);
+  FakeModuleCatalog main_catalog;
+  RegisterMacros("DEFINE MACRO local_m $m.m1();", main_catalog);
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros("$local_m()", main_catalog, /*is_strict=*/true));
+  EXPECT_TRUE(output.has_module_macro_expanded);
+  EXPECT_THAT(output, TokensEq(std::vector<TokenWithLocation>{
+                          {Token::DECIMAL_INTEGER_LITERAL,
+                           MakeLocation(kDefsFileName, 23, 24), "1", "",
+                           MakeLocation(0, 10)},
+                          {Token::EOI, MakeLocation(10, 10), "", ""},
+                      }));
+}
+
+TEST(MacroExpanderTest, LenientModePrivateModuleMacroFallbackToLocal) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PRIVATE MACRO foo 1;", module_catalog);
+  FakeModuleCatalog main_catalog;
+  RegisterMacros("DEFINE MACRO m 2;", main_catalog);
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(ExpandMacros("$m.foo()", main_catalog, /*is_strict=*/false),
+              IsOkAndHolds(AllOf(
+                  TokensEq(std::vector<TokenWithLocation>{
+                      {Token::DECIMAL_INTEGER_LITERAL,
+                       MakeLocation(kDefsFileName, 15, 16), "2", "",
+                       MakeLocation(0, 2)},
+                      {Token::DOT, MakeLocation(2, 3), ".", ""},
+                      {Token::IDENTIFIER, MakeLocation(3, 6), "foo", ""},
+                      {Token::LPAREN, MakeLocation(6, 7), "(", ""},
+                      {Token::RPAREN, MakeLocation(7, 8), ")", ""},
+                      {Token::EOI, MakeLocation(8, 8), "", ""},
+                  }),
+                  HasWarnings(UnorderedElementsAre(
+                      StatusIs(_, HasSubstr("Invocation of macro 'm' missing "
+                                            "argument list.")),
+                      StatusIs(_, HasSubstr("Name conflict between imported "
+                                            "module 'm' and local macro")))))));
+}
+
+TEST(MacroExpanderTest, SameMacroNameInMainAndModuleIsNotCycle) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros(
+      "DEFINE PRIVATE MACRO helper 42;\n"
+      "DEFINE PUBLIC MACRO pub $helper();",
+      module_catalog);
+  FakeModuleCatalog main_catalog;
+  RegisterMacros("DEFINE MACRO helper $m.pub();", main_catalog);
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$helper()", main_catalog, /*is_strict=*/true),
+      IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(kDefsFileName, 28, 30),
+           "42", "", MakeLocation(0, 9)},
+          {Token::EOI, MakeLocation(9, 9), "", ""},
+      })));
+}
+
+TEST(MacroExpanderTest, SameMacroNameAcrossTwoModulesIsNotCycle) {
+  FakeModuleCatalog module1_catalog;
+  RegisterModuleMacros(
+      "DEFINE PRIVATE MACRO impl 42;\n"
+      "DEFINE PUBLIC MACRO pub $impl();",
+      module1_catalog);
+  FakeModuleCatalog module2_catalog;
+  RegisterModuleMacros(
+      "DEFINE PRIVATE MACRO impl $m1.pub();\n"
+      "DEFINE PUBLIC MACRO entry $impl();",
+      module2_catalog);
+  GOOGLESQL_ASSERT_OK(module2_catalog.AddModule("m1", &module1_catalog));
+
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m2", &module2_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$m2.entry()", main_catalog, /*is_strict=*/true),
+      IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(kDefsFileName, 26, 28),
+           "42", "", MakeLocation(0, 11)},
+          {Token::EOI, MakeLocation(11, 11), "", ""},
+      })));
+}
+
+TEST(MacroExpanderTest, ModuleMacroActualCycleIsDetected) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO pub $pub();", module_catalog);
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(ExpandMacros("$m.pub()", main_catalog, /*is_strict=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Cycle detected in macro expansion")));
+}
+
+TEST(MacroExpanderTest, BuiltinStringWithModuleMacro) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO pub 42;", module_catalog);
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$$STRING($m.pub())", main_catalog, /*is_strict=*/true),
+      IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+          {Token::STRING_LITERAL, MakeLocation(0, 18), "'42'", ""},
+          {Token::EOI, MakeLocation(18, 18), "", ""},
+      })));
+}
+
+TEST(MacroExpanderTest, LenientModeUnresolvedOuterMacroExpandsModuleMacroArg) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO pub 42;", module_catalog);
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$unknown($m.pub())", main_catalog, /*is_strict=*/false),
+      IsOkAndHolds(AllOf(
+          TokensEq(std::vector<TokenWithLocation>{
+              {Token::MACRO_INVOCATION, MakeLocation(0, 8), "$unknown", ""},
+              {Token::LPAREN, MakeLocation(8, 9), "(", ""},
+              {Token::DECIMAL_INTEGER_LITERAL,
+               MakeLocation(kDefsFileName, 24, 26), "42", "",
+               MakeLocation(9, 17)},
+              {Token::RPAREN, MakeLocation(17, 18), ")", ""},
+              {Token::EOI, MakeLocation(18, 18), "", ""},
+          }),
+          HasWarnings(ElementsAre(
+              StatusIs(_, HasSubstr("Macro 'unknown' not found.")))))));
+}
+
+TEST(MacroExpanderTest, CatalogLookupErrorIsPropagated) {
+  class ErrorCatalog : public Catalog {
+   public:
+    std::string FullName() const override { return "error_catalog"; }
+    absl::Status GetMacro(const std::string& name, const Macro** macro,
+                          const FindOptions& options) override {
+      return absl::InternalError("Simulated catalog GetMacro failure");
+    }
+  };
+  ErrorCatalog error_catalog;
+  EXPECT_THAT(ExpandMacros("$foo()", error_catalog, /*is_strict=*/true),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Simulated catalog GetMacro failure")));
+}
+
+TEST(MacroExpanderTest,
+     TopLevelDefineMacroSkipsModuleMacroCombinationAndValidation) {
+  FakeModuleCatalog main_catalog;
+  EXPECT_THAT(
+      ExpandMacros("DEFINE MACRO wrapper $unimported.foo;", main_catalog,
+                   /*is_strict=*/true),
+      IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+          {Token::KW_DEFINE_FOR_MACROS, MakeLocation(0, 6), "DEFINE", ""},
+          {Token::KW_MACRO, MakeLocation(7, 12), "MACRO", " "},
+          {Token::IDENTIFIER, MakeLocation(13, 20), "wrapper", " "},
+          {Token::MACRO_INVOCATION, MakeLocation(21, 32), "$unimported", " "},
+          {Token::DOT, MakeLocation(32, 33), ".", ""},
+          {Token::IDENTIFIER, MakeLocation(33, 36), "foo", ""},
+          {Token::SEMICOLON, MakeLocation(36, 37), ";", ""},
+          {Token::EOI, MakeLocation(37, 37), "", ""},
+      })));
+}
+
+TEST(MacroExpanderStackFramesTest, ModuleMacroGeneratesChainedStackFrames) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros(
+      "DEFINE PRIVATE MACRO priv 1;\n"
+      "DEFINE PUBLIC MACRO pub $priv();\n",
+      module_catalog);
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+  std::vector<std::unique_ptr<StackFrame>> stack_frame_container;
+
+  EXPECT_THAT(
+      ExpandMacros("$m.pub()", main_catalog, /*is_strict=*/true),
+      IsOkAndHolds(TokensWithFrameEq(std::vector<TokenWithLocation>{
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(kDefsFileName, 26, 27),
+           "1", "", MakeLocation(0, 8),
+           CreateChainedStackFrames(
+               {{"macro:priv", FrameType::kMacroInvocation,
+                 MakeLocation(kDefsFileName, 81, 88)},
+                {"macro:m.pub", FrameType::kMacroInvocation,
+                 MakeLocation(0, 8)}},
+               stack_frame_container)},
+          {Token::EOI, MakeLocation(8, 8), "", ""},
+      })));
+}
+
+TEST(MacroExpanderStackFramesTest, ModuleMacroErrorStackTraceWithCaret) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros(
+      "DEFINE PRIVATE MACRO bad_priv $missing();\n"
+      "DEFINE PUBLIC MACRO pub $bad_priv();\n",
+      module_catalog);
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros(
+          "$m.pub()", main_catalog, /*is_strict=*/true,
+          {{.mode = ErrorMessageMode::ERROR_MESSAGE_MULTI_LINE_WITH_CARET}}),
+      StatusIs(_, Eq("Macro 'missing' not found. [at defs.sql:1:31]\n"
+                     "DEFINE PRIVATE MACRO bad_priv $missing();\n"
+                     "                              ^\n"
+                     "Expanded from macro:bad_priv [at defs.sql:2:25]\n"
+                     "DEFINE PUBLIC MACRO pub $bad_priv();\n"
+                     "                        ^\n"
+                     "Expanded from macro:m.pub [at top_file.sql:1:1]\n"
+                     "$m.pub()\n"
+                     "^")));
+}
+
+TEST(MacroExpanderTest, ModuleMacroUnbalancedParenthesesRejected) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO pub $1;", module_catalog);
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  for (const bool is_strict : {true, false}) {
+    EXPECT_THAT(
+        ExpandMacros("$m.pub(123", main_catalog, is_strict),
+        StatusIs(_,
+                 HasSubstr("Unbalanced parentheses in macro argument list")));
+  }
+}
+
+struct ModuleMacroImplicitZeroArgTestCase {
+  std::string test_name;
+  absl::string_view input;
+  absl::string_view expected_identifier;
+};
+
+class ModuleMacroImplicitZeroArgTest
+    : public testing::TestWithParam<ModuleMacroImplicitZeroArgTestCase> {};
+
+TEST_P(ModuleMacroImplicitZeroArgTest,
+       ImplicitZeroArgHoldsUnqualifiedMacroName) {
+  const auto& test_case = GetParam();
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros(
+      "DEFINE PUBLIC MACRO self_name $0;\n"
+      "DEFINE PUBLIC MACRO suffixed $$IDENTIFIER($0, _col);\n"
+      "DEFINE PRIVATE MACRO priv_helper $0;\n"
+      "DEFINE PUBLIC MACRO calls_priv $priv_helper();",
+      module_catalog);
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros(test_case.input, main_catalog, /*is_strict=*/true));
+  ASSERT_THAT(output.expanded_tokens, SizeIs(2));
+  EXPECT_EQ(output.expanded_tokens[0].kind, Token::IDENTIFIER);
+  EXPECT_EQ(output.expanded_tokens[0].text, test_case.expected_identifier);
+  EXPECT_EQ(output.expanded_tokens[1].kind, Token::EOI);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ModuleMacroImplicitZeroArgTests, ModuleMacroImplicitZeroArgTest,
+    ValuesIn(std::vector<ModuleMacroImplicitZeroArgTestCase>{
+        {"DirectZeroArg", "$m.self_name()", "self_name"},
+        {"ZeroArgInIdentifierBuiltin", "$m.suffixed()", "suffixed_col"},
+        {"ZeroArgInPrivateHelper", "$m.calls_priv()", "priv_helper"},
+    }),
+    [](const testing::TestParamInfo<ModuleMacroImplicitZeroArgTest::ParamType>&
+           info) { return info.param.test_name; });
+
+struct ModuleMacroStrictNameConflictWarningTestCase {
+  std::string test_name;
+  absl::string_view input;
+  absl::string_view expected_literal;
+};
+
+class ModuleMacroStrictNameConflictWarningTest
+    : public testing::TestWithParam<
+          ModuleMacroStrictNameConflictWarningTestCase> {};
+
+TEST_P(ModuleMacroStrictNameConflictWarningTest,
+       EmitsNameConflictWarningInStrictMode) {
+  const auto& test_case = GetParam();
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO foo 1;", module_catalog);
+
+  FakeModuleCatalog main_catalog;
+  RegisterMacros("DEFINE MACRO m 2;", main_catalog);
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros(test_case.input, main_catalog, /*is_strict=*/true));
+  ASSERT_THAT(output.expanded_tokens, SizeIs(2));
+  EXPECT_EQ(output.expanded_tokens[0].kind, Token::DECIMAL_INTEGER_LITERAL);
+  EXPECT_EQ(output.expanded_tokens[0].text, test_case.expected_literal);
+  EXPECT_EQ(output.expanded_tokens[1].kind, Token::EOI);
+  EXPECT_THAT(
+      output,
+      HasWarnings(ElementsAre(StatusIs(
+          _, HasSubstr(
+                 "Name conflict between imported module 'm' and local macro; "
+                 "consider renaming either the local macro or the imported "
+                 "module")))));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ModuleMacroStrictNameConflictWarningTests,
+    ModuleMacroStrictNameConflictWarningTest,
+    ValuesIn(std::vector<ModuleMacroStrictNameConflictWarningTestCase>{
+        {"QualifiedCallExpandsModuleMacroWithWarning", "$m.foo()", "1"},
+        {"UnqualifiedCallExpandsLocalMacroWithWarning", "$m()", "2"},
+    }),
+    [](const testing::TestParamInfo<
+        ModuleMacroStrictNameConflictWarningTest::ParamType>& info) {
+      return info.param.test_name;
+    });
+
+struct ModuleMacroLenientUnresolvedTestCase {
+  std::string test_name;
+  absl::string_view input;
+  absl::string_view expected_error;
+};
+
+class ModuleMacroLenientUnresolvedWithoutLocalFallbackTest
+    : public testing::TestWithParam<ModuleMacroLenientUnresolvedTestCase> {};
+
+TEST_P(ModuleMacroLenientUnresolvedWithoutLocalFallbackTest,
+       ReturnsErrorWhenNoLocalMacroExists) {
+  const auto& test_case = GetParam();
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PRIVATE MACRO priv 1;", module_catalog);
+
+  FakeModuleCatalog main_catalog;
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("m", &module_catalog));
+
+  EXPECT_THAT(ExpandMacros(test_case.input, main_catalog, /*is_strict=*/false),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr(test_case.expected_error)));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ModuleMacroLenientUnresolvedWithoutLocalFallbackTests,
+    ModuleMacroLenientUnresolvedWithoutLocalFallbackTest,
+    ValuesIn(std::vector<ModuleMacroLenientUnresolvedTestCase>{
+        {"PrivateModuleMacroReturnsError", "$m.priv()",
+         "Macro 'priv' is marked PRIVATE in module 'm' and cannot be accessed "
+         "externally"},
+        {"MissingModuleMacroReturnsError", "$m.missing()",
+         "Macro 'missing' not found in module 'm'"},
+    }),
+    [](const testing::TestParamInfo<
+        ModuleMacroLenientUnresolvedWithoutLocalFallbackTest::ParamType>&
+           info) { return info.param.test_name; });
+
+namespace {
+
+class EmptyCatalog : public Catalog {
+ public:
+  std::string FullName() const override { return "EmptyCatalog"; }
+};
+
+class SingleSubcatalogHolder : public Catalog {
+ public:
+  SingleSubcatalogHolder(absl::string_view name, Catalog* subcatalog)
+      : name_(name), subcatalog_(subcatalog) {}
+
+  std::string FullName() const override { return "SingleSubcatalogHolder"; }
+
+ protected:
+  absl::Status GetCatalog(const std::string& name, Catalog** catalog,
+                          const FindOptions& options) override {
+    *catalog = (name == name_) ? subcatalog_ : nullptr;
+    return absl::OkStatus();
+  }
+
+ private:
+  std::string name_;
+  Catalog* subcatalog_;
+};
+
+class FailingGetCatalog : public Catalog {
+ public:
+  std::string FullName() const override { return "FailingGetCatalog"; }
+
+ protected:
+  absl::Status GetCatalog(const std::string& name, Catalog** catalog,
+                          const FindOptions& options) override {
+    return absl::InternalError("GetCatalog failure");
+  }
+};
+
+class FreshMacroPerLookupCatalog : public Catalog {
+ public:
+  std::string FullName() const override { return "FreshMacroPerLookupCatalog"; }
+
+  absl::Status AddMacro(const MacroInfo& macro_info,
+                        bool /*is_public*/ = true) {
+    return backing_catalog_.RegisterMacro(macro_info);
+  }
+
+  absl::Status GetMacro(const std::string& name, const Macro** macro,
+                        const FindOptions& options) override {
+    std::optional<MacroInfo> found = backing_catalog_.Find(name);
+    if (!found.has_value()) {
+      *macro = nullptr;
+      return absl::OkStatus();
+    }
+    allocated_macros_.push_back(std::make_unique<MacroInfo>(*found));
+    *macro = allocated_macros_.back().get();
+    return absl::OkStatus();
+  }
+
+ private:
+  MacroCatalog backing_catalog_;
+  std::vector<std::unique_ptr<MacroInfo>> allocated_macros_;
+};
+
+class UninitializedModuleCatalog : public internal::ModuleCatalogInterface {
+ public:
+  std::string FullName() const override { return "UninitializedModuleCatalog"; }
+
+  absl::Status GetMacro(const std::string& name, const Macro** macro,
+                        const FindOptions& options) override {
+    *macro = nullptr;
+    return absl::OkStatus();
+  }
+
+ protected:
+  Catalog* GetInternalMacroResolutionCatalog() override { return nullptr; }
+};
+
+}  // namespace
+
+TEST(MacroExpanderTest, MultiCatalogSkipsNonModuleSubcatalogWithSameName) {
+  EmptyCatalog non_module;
+  SingleSubcatalogHolder schema_catalog("m", &non_module);
+
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO pub 42;", module_catalog);
+  FakeModuleCatalog imported_modules;
+  GOOGLESQL_ASSERT_OK(imported_modules.AddModule("m", &module_catalog));
+
+  std::unique_ptr<MultiCatalog> multi_catalog;
+  GOOGLESQL_ASSERT_OK(MultiCatalog::Create("root", {&schema_catalog, &imported_modules},
+                                 &multi_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$m.pub()", *multi_catalog, /*is_strict=*/true),
+      IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(kDefsFileName, 24, 26),
+           "42", "", MakeLocation(0, 8)},
+          {Token::EOI, MakeLocation(8, 8), "", ""},
+      })));
+}
+
+TEST(MacroExpanderTest, NestedMultiCatalogFindsImportedModule) {
+  EmptyCatalog non_module;
+  SingleSubcatalogHolder schema_catalog("m", &non_module);
+
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO pub 42;", module_catalog);
+  FakeModuleCatalog imported_modules;
+  GOOGLESQL_ASSERT_OK(imported_modules.AddModule("m", &module_catalog));
+
+  std::unique_ptr<MultiCatalog> inner_multi;
+  GOOGLESQL_ASSERT_OK(MultiCatalog::Create("inner", {&schema_catalog, &imported_modules},
+                                 &inner_multi));
+  std::unique_ptr<MultiCatalog> outer_multi;
+  GOOGLESQL_ASSERT_OK(MultiCatalog::Create("outer", {inner_multi.get()}, &outer_multi));
+
+  EXPECT_THAT(
+      ExpandMacros("$m.pub()", *outer_multi, /*is_strict=*/true),
+      IsOkAndHolds(TokensEq(std::vector<TokenWithLocation>{
+          {Token::DECIMAL_INTEGER_LITERAL, MakeLocation(kDefsFileName, 24, 26),
+           "42", "", MakeLocation(0, 8)},
+          {Token::EOI, MakeLocation(8, 8), "", ""},
+      })));
+}
+
+TEST(MacroExpanderTest, MultiCatalogPropagatesSubcatalogError) {
+  FailingGetCatalog failing;
+  FakeModuleCatalog imported_modules;
+
+  std::unique_ptr<MultiCatalog> multi_catalog;
+  GOOGLESQL_ASSERT_OK(MultiCatalog::Create("root", {&failing, &imported_modules},
+                                 &multi_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$m.pub()", *multi_catalog, /*is_strict=*/true),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("GetCatalog failure")));
+}
+
+TEST(MacroExpanderTest, CycleDetectedWhenCatalogReturnsFreshMacroPerLookup) {
+  FreshMacroPerLookupCatalog catalog;
+  RegisterMacros("DEFINE MACRO a $a();", catalog);
+
+  EXPECT_THAT(ExpandMacros("$a()", catalog, /*is_strict=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Cycle detected in macro expansion")));
+}
+
+TEST(MacroExpanderTest, UninitializedModuleCatalogReturnsMacroNotFound) {
+  UninitializedModuleCatalog uninitialized_module;
+  SingleSubcatalogHolder root("m", &uninitialized_module);
+
+  EXPECT_THAT(ExpandMacros("$m.foo()", root, /*is_strict=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Macro 'foo' not found in module 'm'")));
+}
+
+TEST(MacroExpanderTest,
+     LenientModeMixedCaseAliasExpandsModuleMacroWithClashingLocal) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO pub 42;", module_catalog);
+
+  FakeModuleCatalog main_catalog;
+  RegisterMacros("DEFINE MACRO m 99;", main_catalog);
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("M", &module_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$m.pub()", main_catalog, /*is_strict=*/false),
+      IsOkAndHolds(AllOf(
+          TokensEq(std::vector<TokenWithLocation>{
+              {Token::DECIMAL_INTEGER_LITERAL,
+               MakeLocation(kDefsFileName, 24, 26), "42", "",
+               MakeLocation(0, 8)},
+              {Token::EOI, MakeLocation(8, 8), "", ""},
+          }),
+          HasWarnings(ElementsAre(StatusIs(
+              _, HasSubstr("Name conflict between imported module 'm' and "
+                           "local macro")))))));
+}
+
+TEST(MacroExpanderTest,
+     LenientModeMixedCaseAliasFallsBackToLocalOnWrongMacroCase) {
+  FakeModuleCatalog module_catalog;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO pub 42;", module_catalog);
+
+  FakeModuleCatalog main_catalog;
+  RegisterMacros("DEFINE MACRO m 99;", main_catalog);
+  GOOGLESQL_ASSERT_OK(main_catalog.AddModule("M", &module_catalog));
+
+  EXPECT_THAT(
+      ExpandMacros("$m.PUB()", main_catalog, /*is_strict=*/false),
+      IsOkAndHolds(AllOf(
+          TokensEq(std::vector<TokenWithLocation>{
+              {Token::DECIMAL_INTEGER_LITERAL,
+               MakeLocation(kDefsFileName, 15, 17), "99", "",
+               MakeLocation(0, 2)},
+              {Token::DOT, MakeLocation(2, 3), ".", ""},
+              {Token::IDENTIFIER, MakeLocation(3, 6), "PUB", ""},
+              {Token::LPAREN, MakeLocation(6, 7), "(", ""},
+              {Token::RPAREN, MakeLocation(7, 8), ")", ""},
+              {Token::EOI, MakeLocation(8, 8), "", ""},
+          }),
+          HasWarnings(UnorderedElementsAre(
+              StatusIs(_, HasSubstr("Invocation of macro 'm' missing argument "
+                                    "list.")),
+              StatusIs(_, HasSubstr("Name conflict between imported module 'm' "
+                                    "and local macro")))))));
 }
 
 }  // namespace macros

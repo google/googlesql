@@ -22,6 +22,7 @@
 #include <sys/socket.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -32,6 +33,7 @@
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
 #include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "googlesql/base/net/idn.h"
@@ -550,6 +552,16 @@ static const char kHostCharMap[256] = {
   kNormalize,                        // FF
 };
 
+// Returns true if `s` ends with one of the non-ASCII UTS #46 IDNA label
+// separators that ToASCII maps to '.':
+//   U+3002 IDEOGRAPHIC FULL STOP ('。'): E3 80 82
+//   U+FF0E FULLWIDTH FULL STOP ('．'):   EF BC 8E
+//   U+FF61 HALFWIDTH IDEOGRAPHIC FULL STOP ('｡'): EF BD A1
+bool EndsWithUtf8IdnaDot(absl::string_view s) {
+  return absl::EndsWith(s, "\xE3\x80\x82") ||
+         absl::EndsWith(s, "\xEF\xBC\x8E") || absl::EndsWith(s, "\xEF\xBD\xA1");
+}
+
 // Implementation of RegDomain and PublicSuffix.
 // func can be webutil_url::GetTopPrivateDomain or webutil_url::GetPublicSuffix.
 absl::Status DomainSuffix(
@@ -574,16 +586,29 @@ absl::Status DomainSuffix(
   absl::string_view suffix = SuffixFunc(normalized_host);
   if (!suffix.empty()) {
     auto num_dots = std::count(suffix.begin(), suffix.end(), '.');
-    // Remove the prefix before the (num_dots + 1)-th dot from the right.
-    const char* host_begin = host.data();
-    const char* p = host_begin + host.size();
-    while (--p >= host_begin) {
-      if (*p == '.' && --num_dots < 0) {
-        break;
+    // Remove the prefix before the (num_dots + 1)-th label separator from the
+    // right. UTS #46 (used by ToASCII) maps U+3002 ('。'), U+FF0E ('．'), and
+    // U+FF61 ('｡') to ASCII '.', so count them as label separators alongside
+    // '.' when slicing the unnormalized host.
+    absl::string_view remaining = host;
+    while (!remaining.empty()) {
+      size_t sep_len = 0;
+      if (remaining.back() == '.') {
+        sep_len = 1;
+      } else if (static_cast<uint8_t>(remaining.back()) >= 0x80 &&
+                 EndsWithUtf8IdnaDot(remaining)) {
+        sep_len = 3;
+      }
+      if (sep_len > 0) {
+        if (--num_dots < 0) {
+          break;
+        }
+        remaining.remove_suffix(sep_len);
+      } else {
+        remaining.remove_suffix(1);
       }
     }
-    ++p;
-    *out = absl::string_view(p, host_begin - p + host.size());
+    *out = host.substr(remaining.size());
     *is_null = out->empty();
   }
   return absl::OkStatus();
