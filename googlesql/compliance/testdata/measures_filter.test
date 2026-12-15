@@ -1,0 +1,710 @@
+[default required_features=ENABLE_MEASURES,AGGREGATE_FILTERING,MULTILEVEL_AGGREGATION_ON_UDAS,MEASURE_FILTER,DERIVED_MEASURE]
+[prepare_database]
+# TODO: Remove PlaceHolderTable once we support creating Measures
+# in compliance tests.
+# The use of PlaceholderTable is a workaround for creating tables with Measures
+# in compliance tests. There is currently no way to create measures via SQL or
+# DDL. As a result, compliance testing for measures requires pre-loading the
+# catalog with tables containing measures. This is done in the
+# `SQLTestBase::StepCreateDatabase()` method, which is only run when there is a
+# non-empty test database. So we create PlaceHolderTable to ensure the test
+# database is non-empty.
+CREATE TABLE PlaceholderTable AS SELECT 1 AS key;
+--
+ARRAY<STRUCT<key INT64>>[{1}]
+==
+
+[name=measure_filter]
+SELECT
+  AGG(measure_sum_price WHERE country = "USA"),
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<INT64>>[{60}]
+==
+
+[name=measure_filter_false]
+SELECT
+  AGG(measure_sum_price WHERE FALSE),
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+[name=measure_filter_null]
+SELECT
+  AGG(measure_sum_price WHERE NULL),
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+[name=measure_uda_filter]
+SELECT
+  AGG(measure_sum_price_uda WHERE country = "USA"),
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<INT64>>[{60}]
+==
+
+[name=measure_aggregation_filter_with_group_by_and_cross_join]
+# Since this is a cross join and the grouping key is from `T2`, each group of
+# rows has all the rows from `T1`. As a result, any measure from T1 will produce
+# the same result for each grouping key.
+SELECT
+  T2.country AS country,
+  AGG(T1.measure_sum_price WHERE T2.country = "USA") AS usa_sum_price1,
+  AGG(T2.measure_sum_price WHERE T2.country = "USA") AS usa_sum_price2,
+FROM MeasureTable_SingleKey AS T1, MeasureTable_SingleKey AS T2
+GROUP BY T2.country;
+--
+ARRAY<STRUCT<country STRING, usa_sum_price1 INT64, usa_sum_price2 INT64>>[unknown order:
+  {"Canada", NULL, NULL},
+  {"Mexico", NULL, NULL},
+  {"USA", 550, 60}
+]
+==
+
+[name=measure_multiple_functions_filter]
+SELECT
+  AGG(measure_ratio_price_to_quantity WHERE country = "USA")
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<DOUBLE>>[{1.2}]
+==
+
+[name=measure_function_contains_group_by_filter]
+SELECT
+  AGG(measure_country_count WHERE country != "Mexico")
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<INT64>>[{2}]
+==
+
+[name=measure_nested_function_filter]
+SELECT
+  AGG(measure_avg_monthly_price WHERE date_str = "Jan 2024")
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<DOUBLE>>[{290}]
+==
+
+[name=measure_subquery_filter]
+SELECT
+  AGG(measure_sum_price_via_subquery WHERE country = "USA")
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<INT64>>[{60}]
+==
+
+[name=measure_aggregate_subquery_filter]
+SELECT
+  AGG(measure_sum_price_via_aggregate_subquery WHERE country = "USA")
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<INT64>>[{60}]
+==
+
+[name=measure_array_agg_function_filter]
+SELECT
+  AGG(measure_array_agg_distinct_country WHERE country != "Mexico")
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<ARRAY<>>>[{ARRAY<STRING>[unknown order:"Canada", "USA"]}]
+==
+
+[name=measure_ignore_nulls_filter]
+SELECT
+  AGG(measure_array_agg_nullable_str_ignore_nulls WHERE country = "USA")
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<ARRAY<>>>[{ARRAY<STRING>[unknown order:"not_null", "not_null"]}]
+==
+
+[name=measure_respect_nulls_filter]
+SELECT
+  AGG(measure_array_agg_nullable_str_respect_nulls WHERE country = "USA")
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<ARRAY<>>>[
+  {ARRAY<STRING>[unknown order:NULL, "not_null", "not_null"]}
+]
+==
+
+# Use `ARRAY_LENGTH` here for easier manual verification of results.
+[name=measure_respect_nulls_filter_remove_null]
+SELECT ARRAY_LENGTH(strs) FROM
+  (SELECT
+    AGG(measure_array_agg_nullable_str_respect_nulls WHERE nullable_str IS NOT NULL) AS strs
+  FROM MeasureTable_SingleKey);
+--
+ARRAY<STRUCT<INT64>>[{6}]
+==
+
+[name=measure_respect_nulls_filter_remove_non_null]
+SELECT
+  AGG(measure_array_agg_nullable_str_respect_nulls WHERE nullable_str IS NULL)
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<ARRAY<>>>[{ARRAY<STRING>[unknown order:NULL, NULL, NULL, NULL]}]
+==
+
+[name=measure_literal_filter_true]
+SELECT
+  AGG(measure_literal_one WHERE TRUE)
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<INT64>>[{1}]
+
+==
+
+# Since measure_literal_one is a literal, it isn't affected by the WHERE.
+[name=measure_literal_filter_false]
+SELECT
+  AGG(measure_literal_one WHERE FALSE)
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<INT64>>[{1}]
+==
+
+[name=measure_filter_contains_subquery]
+SELECT
+  AGG(measure_sum_price WHERE country in (SELECT "USA"))
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<INT64>>[{60}]
+
+==
+
+[name=measure_filter_is_subquery]
+SELECT
+  AGG(measure_sum_price WHERE (SELECT country = "USA"))
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<INT64>>[{60}]
+==
+
+[name=measure_filter_multiple_agg_calls]
+SELECT
+  AGG(measure_sum_price) AS total_price,
+  AGG(measure_sum_price WHERE country = "USA") AS usa_price,
+  AGG(measure_sum_price WHERE country = "Canada") AS canada_price,
+  AGG(measure_sum_price WHERE country = "Mexico") AS mexico_price,
+  AGG(measure_sum_price WHERE price >= 50) AS high_price
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<total_price INT64,
+             usa_price INT64,
+             canada_price INT64,
+             mexico_price INT64,
+             high_price INT64>>[{550, 60, 220, 270, 450}]
+==
+
+[name=measure_filter_multiple_different_measures]
+SELECT
+  AGG(measure_sum_price WHERE date_str = "Jan 2024") AS jan_price,
+  AGG(measure_ratio_price_to_quantity WHERE country = "Canada") AS canada_ratio,
+  AGG(measure_country_count WHERE price > 20) AS country_count_gt_20,
+  AGG(measure_avg_monthly_price WHERE country != "USA") AS avg_monthly_non_usa
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<
+        jan_price INT64,
+        canada_ratio DOUBLE,
+        country_count_gt_20 INT64,
+        avg_monthly_non_usa DOUBLE
+      >>[{290, 2.2, 3, 245}]
+==
+
+[name=measure_filter_with_query_where]
+SELECT
+  AGG(measure_sum_price) AS jan_total,
+  AGG(measure_sum_price WHERE country = "USA") AS jan_usa,
+  AGG(measure_sum_price WHERE country = "Canada") AS jan_canada,
+  AGG(measure_sum_price WHERE country = "Mexico") AS jan_mexico
+FROM MeasureTable_SingleKey
+WHERE date_str = "Jan 2024";
+--
+ARRAY<STRUCT<jan_total INT64, jan_usa INT64, jan_canada INT64, jan_mexico INT64>>[
+  {290, 30, 90, 170}
+]
+==
+
+[name=measure_filter_with_group_by]
+SELECT
+  country,
+  AGG(measure_sum_price) AS total_price,
+  AGG(measure_sum_price WHERE date_str = "Jan 2024") AS jan_price,
+  AGG(measure_sum_price WHERE date_str = "Feb 2024") AS feb_price
+FROM MeasureTable_SingleKey
+GROUP BY country
+ORDER BY country;
+--
+ARRAY<STRUCT<country STRING, total_price INT64, jan_price INT64, feb_price INT64>>[known order:
+  {"Canada", 220, 90, 130},
+  {"Mexico", 270, 170, 100},
+  {"USA", 60, 30, 30}
+]
+==
+
+[name=measure_filter_in_having]
+SELECT
+  country,
+  AGG(measure_sum_price WHERE date_str = "Jan 2024") AS jan_price
+FROM MeasureTable_SingleKey
+GROUP BY country
+HAVING AGG(measure_sum_price WHERE date_str = "Feb 2024") >= 60
+ORDER BY country;
+--
+ARRAY<STRUCT<country STRING, jan_price INT64>>[known order:
+  {"Canada", 90},
+  {"Mexico", 170}
+]
+==
+
+[name=measure_filter_in_order_by]
+SELECT
+  country,
+  AGG(measure_sum_price) AS total_price
+FROM MeasureTable_SingleKey
+GROUP BY country
+ORDER BY AGG(measure_sum_price WHERE date_str = "Jan 2024") DESC;
+--
+ARRAY<STRUCT<country STRING, total_price INT64>>[known order:
+  {"Mexico", 270},
+  {"Canada", 220},
+  {"USA", 60}
+]
+==
+
+[name=measure_filter_in_scalar_expressions]
+SELECT
+  country,
+  AGG(measure_sum_price WHERE date_str = "Jan 2024") +
+    AGG(measure_sum_price WHERE date_str = "Feb 2024") AS sum_of_filtered,
+  IF(AGG(measure_sum_price WHERE price >= 50) IS NULL, 0,
+     AGG(measure_sum_price WHERE price >= 50)) AS high_price_or_zero
+FROM MeasureTable_SingleKey
+GROUP BY country
+ORDER BY country;
+--
+ARRAY<STRUCT<
+        country STRING,
+        sum_of_filtered INT64,
+        high_price_or_zero INT64
+      >>
+[known order:{"Canada", 220, 180}, {"Mexico", 270, 270}, {"USA", 60, 0}]
+==
+
+[name=measure_filter_with_fanout_grain_locking]
+SELECT
+  AGG(measure_sum_price WHERE country = "USA") AS usa_sum_price,
+  AGG(measure_sum_price WHERE country = "USA" AND x = 1) AS usa_sum_price_x1,
+  AGG(measure_country_count WHERE x <= 2) AS country_count_x_le_2,
+  AGG(measure_sum_price WHERE x = 99) AS empty_filter_sum_price
+FROM MeasureTable_SingleKey, UNNEST([1, 2, 3]) AS x;
+--
+ARRAY<STRUCT<
+        usa_sum_price INT64,
+        usa_sum_price_x1 INT64,
+        country_count_x_le_2 INT64,
+        empty_filter_sum_price INT64
+      >>[{60, 60, 3, NULL}]
+==
+
+[name=measure_filter_column_level_row_identity]
+SELECT
+  AGG(measure_total_revenue WHERE store_region = "North") AS north_revenue,
+  AGG(measure_categories WHERE store_region = "North") AS north_categories,
+  AGG(measure_regions WHERE product_category = "Electronics") AS electronics_regions,
+  AGG(measure_category_and_region_combination WHERE units_sold >= 15) AS high_volume_combos,
+  AGG(measure_total_units_sold WHERE promo_code IS NOT NULL) AS promo_units_sold
+FROM MeasureTable_Sales_Denormalized, UNNEST([1, 2]) AS fanout;
+--
+ARRAY<STRUCT<
+        north_revenue INT64,
+        north_categories ARRAY<>,
+        electronics_regions ARRAY<>,
+        high_volume_combos ARRAY<>,
+        promo_units_sold INT64
+      >>
+[{
+   2700,
+   ARRAY<STRING>[unknown order:"Electronics", "Groceries"],
+   ARRAY<STRING>[unknown order:"North", "South"],
+   ARRAY<STRING>[unknown order:"Electronics, South", "Groceries, North"],
+   32
+ }]
+==
+
+[name=measure_filter_no_table_row_identity_columns]
+SELECT
+  AGG(measure_all_product_names WHERE revenue > 120) AS high_rev_products,
+  AGG(measure_all_product_names WHERE revenue < 120) AS low_rev_products
+FROM MeasureTable_NoTableRowIdentityColumns;
+--
+ARRAY<STRUCT<
+        high_rev_products ARRAY<>,
+        low_rev_products ARRAY<>
+      >>
+[{
+   ARRAY<STRING>[unknown order:"apple", "banana"],
+   ARRAY<STRING>["apple"]
+ }]
+==
+
+[name=measure_filter_composite_key_table]
+SELECT
+  AGG(measure_sum_price WHERE key2 = 10) AS key2_10_price,
+  AGG(measure_sum_price WHERE KEY1 > 1) AS key1_gt_1_price
+FROM MeasureTable_TwoKeys;
+--
+ARRAY<STRUCT<
+        key2_10_price INT64,
+        key1_gt_1_price INT64
+      >>[{25, 30}]
+==
+
+[name=measure_filter_with_inner_join]
+SELECT
+  AGG(T1.measure_sum_price WHERE T2.price >= 50) AS t1_price_when_t2_high,
+  AGG(T2.measure_sum_price WHERE T1.country = "USA") AS t2_price_when_t1_usa
+FROM MeasureTable_SingleKey AS T1
+INNER JOIN MeasureTable_SingleKey AS T2 USING (key);
+--
+ARRAY<STRUCT<
+        t1_price_when_t2_high INT64,
+        t2_price_when_t1_usa INT64
+      >>[{450, 60}]
+==
+
+[name=measure_filter_with_left_outer_join]
+SELECT
+  AGG(T1.measure_sum_price WHERE T2.key IS NULL) AS t1_unmatched_price,
+  AGG(T1.measure_sum_price WHERE T2.key IS NOT NULL) AS t1_matched_price,
+  AGG(T2.measure_sum_price WHERE T1.country = "Canada") AS t2_canada_price,
+  AGG(T2.measure_country_count WHERE T1.key > 0) AS t2_country_count
+FROM MeasureTable_SingleKey AS T1
+LEFT OUTER JOIN (
+  SELECT * FROM MeasureTable_SingleKey WHERE key <= 5
+) AS T2
+ON T1.key = T2.key;
+--
+ARRAY<STRUCT<
+        t1_unmatched_price INT64,
+        t1_matched_price INT64,
+        t2_canada_price INT64,
+        t2_country_count INT64
+      >>[{400, 150, 90, 2}]
+==
+
+[name=measure_filter_propagated_past_cte_and_subquery]
+WITH cte AS (
+  SELECT key, country, date_str, price, measure_sum_price
+  FROM MeasureTable_SingleKey
+)
+SELECT
+  country,
+  AGG(measure_sum_price WHERE date_str = "Jan 2024") AS jan_price
+FROM (SELECT * FROM cte WHERE price >= 20)
+GROUP BY country
+ORDER BY country;
+--
+ARRAY<STRUCT<country STRING, jan_price INT64>>[known order:
+  {"Canada", 90},
+  {"Mexico", 170},
+  {"USA", 20}
+]
+==
+
+[name=measure_filter_propagated_past_analytic_scan]
+[required_features=ENABLE_MEASURES,AGGREGATE_FILTERING,MULTILEVEL_AGGREGATION_ON_UDAS,MEASURE_FILTER,DERIVED_MEASURE,ANALYTIC_FUNCTIONS]
+SELECT
+  AGG(measure_sum_price WHERE country_row_num = 1) AS first_row_per_country_sum_price
+FROM (
+  SELECT
+    country,
+    measure_sum_price,
+    ROW_NUMBER() OVER (PARTITION BY country ORDER BY key) AS country_row_num
+  FROM MeasureTable_SingleKey
+);
+--
+ARRAY<STRUCT<first_row_per_country_sum_price INT64>>[{130}]
+==
+
+[name=measure_filter_with_grouping_sets]
+[required_features=ENABLE_MEASURES,AGGREGATE_FILTERING,MULTILEVEL_AGGREGATION_ON_UDAS,MEASURE_FILTER,DERIVED_MEASURE,GROUPING_SETS,GROUPING_BUILTIN]
+SELECT
+  country,
+  date_str,
+  GROUPING(country) AS g_country,
+  GROUPING(date_str) AS g_date,
+  AGG(measure_sum_price WHERE price >= 30) AS filtered_sum_price
+FROM MeasureTable_SingleKey
+GROUP BY GROUPING SETS (country, date_str)
+ORDER BY 1, 2;
+--
+ARRAY<STRUCT<
+        country STRING,
+        date_str STRING,
+        g_country INT64,
+        g_date INT64,
+        filtered_sum_price INT64
+      >>
+[known order:
+  {NULL, "Feb 2024", 1, 0, 260},
+  {NULL, "Jan 2024", 1, 0, 260},
+  {"Canada", NULL, 0, 1, 220},
+  {"Mexico", NULL, 0, 1, 270},
+  {"USA", NULL, 0, 1, 30}
+]
+==
+
+[name=measure_filter_in_struct]
+[required_features=ENABLE_MEASURES,AGGREGATE_FILTERING,MULTILEVEL_AGGREGATION_ON_UDAS,MEASURE_FILTER,DERIVED_MEASURE,MEASURES_IN_STRUCT]
+WITH t AS (
+  SELECT country, date_str, STRUCT(measure_sum_price AS m) AS s
+  FROM MeasureTable_SingleKey
+)
+SELECT
+  country,
+  AGG(s.m WHERE date_str = "Jan 2024") AS jan_price
+FROM t
+GROUP BY country
+ORDER BY country;
+--
+ARRAY<STRUCT<country STRING, jan_price INT64>>[known order:
+  {"Canada", 90},
+  {"Mexico", 170},
+  {"USA", 30}
+]
+==
+
+[name=measure_filter_derived_measures]
+SELECT
+  AGG(measure_derived_subtotal WHERE country = "USA") AS usa_subtotal,
+  AGG(measure_derived_grand_total WHERE country = "USA") AS usa_grand_total,
+  AGG(measure_derived_sum_price_plus_one WHERE country = "USA") AS usa_price_plus_one,
+  AGG(measure_derived_sum_price_plus_one WHERE FALSE) AS false_price_plus_one,
+  AGG(measure_derived_implicit_tax WHERE country = "Canada") AS canada_implicit_tax
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<
+        usa_subtotal INT64,
+        usa_grand_total INT64,
+        usa_price_plus_one INT64,
+        false_price_plus_one INT64,
+        canada_implicit_tax INT64
+      >>[{66, 73, 61, NULL, 242}]
+==
+
+[name=measure_filter_correlated_subquery]
+SELECT
+  OuterTable.country,
+  OuterTable.date_str,
+  (
+    SELECT
+      AGG(InnerTable.measure_sum_price WHERE InnerTable.date_str = OuterTable.date_str)
+    FROM MeasureTable_SingleKey AS InnerTable
+    WHERE InnerTable.country = OuterTable.country
+  ) AS same_country_and_date_price
+FROM MeasureTable_SingleKey AS OuterTable
+WHERE OuterTable.key IN (1, 3, 4)
+ORDER BY OuterTable.key;
+--
+ARRAY<STRUCT<
+        country STRING,
+        date_str STRING,
+        same_country_and_date_price INT64
+      >>
+[known order:
+  {"USA", "Jan 2024", 30},
+  {"USA", "Feb 2024", 30},
+  {"Canada", "Jan 2024", 90}
+]
+==
+
+[name=measure_filter_columns_not_on_measure_table]
+SELECT
+  AGG(M.measure_country_count WHERE S.store_region = "North") AS sales_north_country_count
+FROM MeasureTable_SingleKey AS M
+JOIN MeasureTable_Sales_Denormalized AS S
+  ON M.key = S.row_id;
+--
+ARRAY<STRUCT<sales_north_country_count INT64>>[{2}]
+==
+
+[name=measure_filter_with_uda_in_where]
+SELECT
+  AGG(measure_sum_price WHERE price < (SELECT SumUda(x) FROM UNNEST([20, 30]) AS x)) AS price_gt_uda_sum,
+  AGG(measure_sum_price WHERE key <= (SELECT CountUda(x) FROM UNNEST([1, 2, 3]) AS x)) AS key_le_uda_count,
+  AGG(measure_sum_price WHERE price < (SELECT SumUda(price) FROM MeasureTable_SingleKey WHERE country = "USA")) AS price_ge_usa_uda_sum,
+  AGG(
+    M1.measure_sum_price
+    WHERE M1.price >= (
+      SELECT SumUda(M2.price)
+      FROM MeasureTable_SingleKey AS M2
+      WHERE M2.country = M1.country AND M2.date_str = "Jan 2024"
+    )
+  ) AS price_ge_country_jan_uda_sum,
+  SUM(
+    M1.price
+    WHERE M1.price >= (
+      SELECT SumUda(M2.price)
+      FROM MeasureTable_SingleKey AS M2
+      WHERE M2.country = M1.country AND M2.date_str = "Jan 2024"
+    )
+  ) AS price_ge_country_jan_uda_sum2,
+FROM MeasureTable_SingleKey AS M1;
+--
+ARRAY<STRUCT<
+        price_gt_uda_sum INT64,
+        key_le_uda_count INT64,
+        price_ge_usa_uda_sum INT64,
+        price_ge_country_jan_uda_sum INT64,
+        price_ge_country_jan_uda_sum2 INT64
+      >>[{100, 60, 150, 30, 30}]
+
+==
+
+[name=measure_filter_execute_before_aggregation]
+SELECT
+  AGG(measure_sum_one_over_key WHERE key != 0)
+FROM MeasureTable_Regressions;
+--
+ARRAY<STRUCT<DOUBLE>>[{1.5}]
+==
+
+[name=measure_filter_only_outermost_aggregate_function_call]
+SELECT
+  AGG(measure_product_categories_per_region WHERE store_region = 'North')
+FROM MeasureTable_Sales_Denormalized;
+--
+ARRAY<STRUCT<ARRAY<>>>[
+  {ARRAY<STRUCT<
+           product_categories ARRAY<>,
+           store_region STRING
+         >>
+   [{
+          ARRAY<STRING>[unknown order:"Electronics", "Groceries"],
+          "North"
+        }]}
+]
+==
+
+[name=measure_filter_column_ref]
+SELECT
+  AGG(measure_sum_price WHERE is_usa) AS usa_sum_price,
+  AGG(measure_ratio_price_to_quantity WHERE is_usa) AS usa_ratio
+FROM (
+  SELECT
+    country = "USA" AS is_usa,
+    measure_sum_price,
+    measure_ratio_price_to_quantity
+  FROM MeasureTable_SingleKey
+);
+--
+ARRAY<STRUCT<usa_sum_price INT64, usa_ratio DOUBLE>>[{60, 1.2}]
+==
+
+[name=measure_filter_multi_agg_subquery]
+SELECT
+  AGG(
+    measure_ratio_price_to_quantity
+    WHERE price < (SELECT MAX(price) FROM MeasureTable_SingleKey)
+  )
+FROM MeasureTable_SingleKey AS t;
+--
+ARRAY<STRUCT<DOUBLE>>[{2.25}]
+==
+
+[name=measure_filter_literal_null]
+SELECT
+  AGG(measure_literal_one WHERE NULL) AS literal_null
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<literal_null INT64>>[{1}]
+==
+
+[name=measure_filter_no_top_level_agg_expressions]
+SELECT
+  AGG(measure_one_plus_one WHERE country = "USA") AS one_plus_one_usa,
+  AGG(measure_one_plus_one WHERE FALSE) AS one_plus_one_false,
+  AGG(measure_scalar_subquery WHERE country = "USA") AS subquery_usa,
+  AGG(measure_scalar_subquery WHERE FALSE) AS subquery_false
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<
+        one_plus_one_usa INT64,
+        one_plus_one_false INT64,
+        subquery_usa INT64,
+        subquery_false INT64
+      >>[{2, 2, 6, 6}]
+==
+
+[name=measure_multi_agg_udf_filter]
+SELECT
+  AGG(measure_sum_price_plus_sum_quantity_udf WHERE country = "USA")
+    AS usa_udf,
+  AGG(measure_sum_price_plus_sum_quantity_plus_ten_udf WHERE country = "USA")
+    AS usa_udf_plus_ten
+FROM MeasureTable_SingleKey;
+--
+ARRAY<STRUCT<
+        usa_udf INT64,
+        usa_udf_plus_ten INT64
+      >>[{110, 120}]
+==
+
+[name=measure_filter_multi_agg_exists_and_in_subquery]
+SELECT
+  AGG(
+    measure_ratio_price_to_quantity
+    WHERE EXISTS (
+      SELECT 1
+      FROM MeasureTable_SingleKey AS s
+      WHERE s.country = t.country AND s.price >= 80
+    )
+  ) AS ratio_exists,
+  AGG(
+    measure_derived_subtotal
+    WHERE country IN (
+      SELECT country FROM MeasureTable_SingleKey WHERE price >= 80
+    )
+  ) AS subtotal_in,
+  AGG(
+    measure_derived_twice_sum_price
+    WHERE price < (SELECT MAX(price) FROM MeasureTable_SingleKey)
+  ) AS twice_sum_scalar
+FROM MeasureTable_SingleKey AS t;
+--
+ARRAY<STRUCT<
+        ratio_exists DOUBLE,
+        subtotal_in INT64,
+        twice_sum_scalar INT64
+      >>[{2.7, 297, 900}]
+==
+
+[name=measure_filter_multi_agg_exists_measure_type]
+SELECT
+  AGG(
+    measure_ratio_price_to_quantity
+    WHERE EXISTS (
+      SELECT s.measure_sum_price
+      FROM MeasureTable_SingleKey AS s
+      WHERE s.key = t.key AND s.price < 100
+    )
+  ) AS ratio_other_measure,
+  AGG(
+    measure_ratio_price_to_quantity
+    WHERE EXISTS (
+      SELECT s.measure_ratio_price_to_quantity
+      FROM MeasureTable_SingleKey AS s
+      WHERE s.key = t.key AND s.price < 100
+    )
+  ) AS ratio_same_catalog_measure
+FROM MeasureTable_SingleKey AS t;
+--
+ARRAY<STRUCT<
+        ratio_other_measure DOUBLE,
+        ratio_same_catalog_measure DOUBLE
+      >>[{2.25, 2.25}]

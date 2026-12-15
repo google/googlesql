@@ -258,9 +258,19 @@ FROM TestStructValueTable |> EXTEND **COLUMNS(['a'])
 QueryStmt
 +-output_column_list=
 | +-TestStructValueTable.value#1 AS TestStructValueTable [STRUCT<a INT32, b STRING>]
-| +-TestStructValueTable.value#1 AS a [STRUCT<a INT32, b STRING>]
+| +-$pipe_extend.a#2 AS a [INT32]
 +-query=
-  +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
+  +-ProjectScan
+    +-column_list=[TestStructValueTable.value#1, $pipe_extend.a#2]
+    +-expr_list=
+    | +-a#2 :=
+    |   +-GetStructField
+    |     +-type=INT32
+    |     +-expr=
+    |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    |     +-field_idx=0
+    +-input_scan=
+      +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
 
 [SQLBUILDER_OUTPUT]
 FROM
@@ -270,7 +280,7 @@ FROM
 |> AS teststructvaluetable_2
 |> SELECT
      teststructvaluetable_2.a_1 AS TestStructValueTable,
-     teststructvaluetable_2.a_1 AS a;
+     teststructvaluetable_2.a_1.a AS a;
 ==
 
 # Unpack fields - alias needed
@@ -279,9 +289,19 @@ FROM TestStructValueTable v |> EXTEND **COLUMNS(['a'])
 QueryStmt
 +-output_column_list=
 | +-TestStructValueTable.value#1 AS v [STRUCT<a INT32, b STRING>]
-| +-TestStructValueTable.value#1 AS a [STRUCT<a INT32, b STRING>]
+| +-$pipe_extend.a#2 AS a [INT32]
 +-query=
-  +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0], alias="v")
+  +-ProjectScan
+    +-column_list=[TestStructValueTable.value#1, $pipe_extend.a#2]
+    +-expr_list=
+    | +-a#2 :=
+    |   +-GetStructField
+    |     +-type=INT32
+    |     +-expr=
+    |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    |     +-field_idx=0
+    +-input_scan=
+      +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0], alias="v")
 
 [SQLBUILDER_OUTPUT]
 FROM
@@ -291,7 +311,7 @@ FROM
 |> AS teststructvaluetable_2
 |> SELECT
      teststructvaluetable_2.a_1 AS v,
-     teststructvaluetable_2.a_1 AS a;
+     teststructvaluetable_2.a_1.a AS a;
 ==
 
 FROM TestStructValueTable |> EXTEND **COLUMNS(['c'])

@@ -810,8 +810,13 @@ cc_test(
     deps = [
         ":evaluation",
         "//googlesql/base/testing:googlesql_gtest_main",
+        "//googlesql/base/testing:status_matchers",
+        "//googlesql/common:internal_value",
         "//googlesql/public:language_options",
         "//googlesql/public:options_cc_proto",
+        "//googlesql/public:value",
+        "//googlesql/public/types:type",
+        "//googlesql/public/types:type_factory",
         "@com_google_absl//absl/time",
     ],
 )

@@ -2552,3 +2552,214 @@ SELECT
     GROUP BY a_1) AS a_2
 FROM
   UNNEST(ARRAY< INT64 >[1, 1, 2] AS a_1);
+==
+
+SELECT COUNT(*) FROM TestStructValueTable GROUP BY **COLUMNS(['a'])
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#2 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#2]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#2]
+        +-input_scan=
+        | +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
+        +-group_by_list=
+        | +-a#3 :=
+        |   +-GetStructField
+        |     +-type=INT32
+        |     +-expr=
+        |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+        |     +-field_idx=0
+        +-aggregate_list=
+          +-$agg1#2 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  COUNT(*) AS a_3
+FROM
+  (
+    SELECT
+      TestStructValueTable AS a_1
+    FROM
+      TestStructValueTable
+  ) AS teststructvaluetable_2
+GROUP BY teststructvaluetable_2.a_1.a;
+==
+
+# The same for ROLLUP, CUBE and GROUPING SETS...
+SELECT COUNT(*)
+FROM TestStructValueTable
+GROUP BY {{ROLLUP|CUBE|GROUPING SETS}}(**COLUMNS(['a']))
+--
+ALTERNATION GROUP: ROLLUP
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#2 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#2]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#2]
+        +-input_scan=
+        | +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
+        +-group_by_list=
+        | +-a#3 :=
+        |   +-GetStructField
+        |     +-type=INT32
+        |     +-expr=
+        |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+        |     +-field_idx=0
+        +-aggregate_list=
+        | +-$agg1#2 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+        +-grouping_set_list=
+          +-Rollup
+            +-rollup_column_list=
+              +-GroupingSetMultiColumn
+                +-column_list=
+                  +-ColumnRef(type=INT32, column=$groupby.a#3)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  COUNT(*) AS a_3
+FROM
+  (
+    SELECT
+      TestStructValueTable AS a_1
+    FROM
+      TestStructValueTable
+  ) AS teststructvaluetable_2
+GROUP BY ROLLUP(teststructvaluetable_2.a_1.a);
+--
+ALTERNATION GROUP: CUBE
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#2 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#2]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#2]
+        +-input_scan=
+        | +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
+        +-group_by_list=
+        | +-a#3 :=
+        |   +-GetStructField
+        |     +-type=INT32
+        |     +-expr=
+        |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+        |     +-field_idx=0
+        +-aggregate_list=
+        | +-$agg1#2 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+        +-grouping_set_list=
+          +-Cube
+            +-cube_column_list=
+              +-GroupingSetMultiColumn
+                +-column_list=
+                  +-ColumnRef(type=INT32, column=$groupby.a#3)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  COUNT(*) AS a_3
+FROM
+  (
+    SELECT
+      TestStructValueTable AS a_1
+    FROM
+      TestStructValueTable
+  ) AS teststructvaluetable_2
+GROUP BY CUBE(teststructvaluetable_2.a_1.a);
+--
+ALTERNATION GROUP: GROUPING SETS
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#2 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#2]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#2]
+        +-input_scan=
+        | +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
+        +-group_by_list=
+        | +-a#3 :=
+        |   +-GetStructField
+        |     +-type=INT32
+        |     +-expr=
+        |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+        |     +-field_idx=0
+        +-aggregate_list=
+        | +-$agg1#2 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+        +-grouping_set_list=
+          +-GroupingSet
+            +-group_by_column_list=
+              +-ColumnRef(type=INT32, column=$groupby.a#3)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  COUNT(*) AS a_3
+FROM
+  (
+    SELECT
+      TestStructValueTable AS a_1
+    FROM
+      TestStructValueTable
+  ) AS teststructvaluetable_2
+GROUP BY GROUPING SETS(teststructvaluetable_2.a_1.a);
+==
+
+# ...and for the GROUP BY modifiers of a multi-level aggregate function.
+SELECT ARRAY_AGG(MAX(b) GROUP BY **COLUMNS(['a']))
+FROM TestStructValueTable
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#4 AS `$col1` [ARRAY<STRING>]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#4]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#4]
+        +-input_scan=
+        | +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
+        +-aggregate_list=
+          +-$agg1#4 :=
+            +-AggregateFunctionCall(GoogleSQL:array_agg(STRING) -> ARRAY<STRING>)
+              +-ColumnRef(type=STRING, column=$aggregate.$agg1#3)
+              +-group_by_list=
+              | +-$groupbymod#2 :=
+              |   +-GetStructField
+              |     +-type=INT32
+              |     +-expr=
+              |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+              |     +-field_idx=0
+              +-group_by_aggregate_list=
+                +-$agg1#3 :=
+                  +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
+                    +-GetStructField
+                      +-type=STRING
+                      +-expr=
+                      | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+                      +-field_idx=1
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_AGG(MAX(teststructvaluetable_2.a_1.b)
+    GROUP BY teststructvaluetable_2.a_1.a) AS a_3
+FROM
+  (
+    SELECT
+      TestStructValueTable AS a_1
+    FROM
+      TestStructValueTable
+  ) AS teststructvaluetable_2;

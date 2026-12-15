@@ -20,7 +20,9 @@
 #include <utility>
 #include <vector>
 
-#include "googlesql/base/testing/status_matchers.h"
+#include "googlesql/base/testing/status_matchers.h"  
+#include "googlesql/public/function.h"
+#include "googlesql/public/function_signature.h"
 #include "googlesql/public/id_string.h"
 #include "googlesql/public/type.h"
 #include "googlesql/public/value.h"
@@ -38,6 +40,7 @@ namespace {
 
 using ::testing::Property;
 using ::testing::UnorderedElementsAre;
+using ::absl_testing::IsOkAndHolds;
 
 std::unique_ptr<const ResolvedLiteral> MakeInt32Literal(int value) {
   return MakeResolvedLiteral(Value::Int32(value));
@@ -133,6 +136,90 @@ TEST(ResolvedAstHelperTest, CollectFreeColumnRefsGraphCallScan) {
   EXPECT_THAT(refs, UnorderedElementsAre(
                         Property(&ResolvedColumnRef::column, outer_col),
                         Property(&ResolvedColumnRef::column, input_col)));
+}
+
+// Verifies that locally created `ResolvedShiftedColumn::column()` columns are
+// not collected as free columns.
+TEST(ResolvedAstHelperTest, ColumnRefVisitorContextShift) {
+  const ResolvedColumn orig_col(1, IdString::MakeGlobal("T"),
+                                IdString::MakeGlobal("k"), types::Int64Type());
+  const ResolvedColumn unshifted_col(2, IdString::MakeGlobal("T"),
+                                     IdString::MakeGlobal("other"),
+                                     types::Int64Type());
+  const ResolvedColumn shifted_col(3, IdString::MakeGlobal("$shifted"),
+                                   IdString::MakeGlobal("k"),
+                                   types::Int64Type());
+
+  const Function pred_fn("pred", "test_group", Function::SCALAR);
+  const FunctionSignature pred_sig(
+      FunctionArgumentType(types::BoolType(), /*num_occurrences=*/1),
+      {FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1),
+       FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1),
+       FunctionArgumentType(types::Int64Type(), /*num_occurrences=*/1)},
+      /*context_id=*/-1);
+
+  auto orig_ref_in_list = MakeResolvedColumnRef(types::Int64Type(), orig_col,
+                                                /*is_correlated=*/false);
+  const ResolvedColumnRef* orig_ref_in_list_ptr = orig_ref_in_list.get();
+  auto shifted_ref_in_predicate = MakeResolvedColumnRef(
+      types::Int64Type(), shifted_col, /*is_correlated=*/false);
+  auto orig_ref_in_predicate =
+      MakeResolvedColumnRef(types::Int64Type(), orig_col,
+                            /*is_correlated=*/false);
+  const ResolvedColumnRef* orig_ref_in_predicate_ptr =
+      orig_ref_in_predicate.get();
+  auto unshifted_ref_in_predicate = MakeResolvedColumnRef(
+      types::Int64Type(), unshifted_col, /*is_correlated=*/false);
+  const ResolvedColumnRef* unshifted_ref_in_predicate_ptr =
+      unshifted_ref_in_predicate.get();
+
+  auto shift_predicate = MakeResolvedFunctionCall(
+      types::BoolType(), &pred_fn, pred_sig,
+      MakeNodeVector(std::move(shifted_ref_in_predicate),
+                     std::move(orig_ref_in_predicate),
+                     std::move(unshifted_ref_in_predicate)),
+      ResolvedFunctionCall::DEFAULT_ERROR_MODE);
+  auto context_shift =
+      MakeResolvedContextShift(MakeNodeVector(MakeResolvedShiftedColumn(
+                                   shifted_col, std::move(orig_ref_in_list))),
+                               std::move(shift_predicate));
+
+  EXPECT_THAT(CollectFreeColumnRefs(*context_shift),
+              IsOkAndHolds(UnorderedElementsAre(
+                  orig_ref_in_list_ptr, orig_ref_in_predicate_ptr,
+                  unshifted_ref_in_predicate_ptr)));
+}
+
+// Verifies that shifted columns are only treated as local inside
+// `shift_predicate`, not inside `shifted_column_list`.
+TEST(ResolvedAstHelperTest, CollectFreeColumnRefsContextShiftOriginalColumn) {
+  IdStringPool pool;
+  const ResolvedColumn orig_col(1, pool.Make("t"), pool.Make("a"),
+                                types::Int64Type());
+  const ResolvedColumn shifted_a(2, pool.Make("$shifted"), pool.Make("a"),
+                                 types::Int64Type());
+  const ResolvedColumn shifted_b(3, pool.Make("$shifted"), pool.Make("b"),
+                                 types::Int64Type());
+
+  auto orig_ref = MakeResolvedColumnRef(types::Int64Type(), orig_col,
+                                        /*is_correlated=*/false);
+  const ResolvedColumnRef* orig_ref_ptr = orig_ref.get();
+  auto shifted_a_ref_in_list = MakeResolvedColumnRef(
+      types::Int64Type(), shifted_a, /*is_correlated=*/false);
+  const ResolvedColumnRef* shifted_a_ref_in_list_ptr =
+      shifted_a_ref_in_list.get();
+  auto shifted_b_ref_in_pred = MakeResolvedColumnRef(
+      types::Int64Type(), shifted_b, /*is_correlated=*/false);
+
+  auto context_shift = MakeResolvedContextShift(
+      MakeNodeVector(MakeResolvedShiftedColumn(shifted_a, std::move(orig_ref)),
+                     MakeResolvedShiftedColumn(
+                         shifted_b, std::move(shifted_a_ref_in_list))),
+      std::move(shifted_b_ref_in_pred));
+
+  EXPECT_THAT(CollectFreeColumnRefs(*context_shift),
+              IsOkAndHolds(UnorderedElementsAre(orig_ref_ptr,
+                                                shifted_a_ref_in_list_ptr)));
 }
 
 }  // namespace

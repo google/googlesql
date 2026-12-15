@@ -29,6 +29,7 @@
 #include "googlesql/resolved_ast/resolved_column.h"
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "googlesql/resolved_ast/rewrite_utils.h"
+#include "absl/base/nullability.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 
@@ -96,20 +97,34 @@ struct RewriteMeasureExprResult {
 // themselves rewritten to use multi-level aggregation to grain-lock and avoid
 // overcounting.
 //
+// TODO: Evaluate `where_filter_ref` for measures with zero
+// transitive top-level standard constituent aggregates (including
+// scalar-subquery measures); currently `where_filter_ref` is not referenced in
+// that case.
+//
+// Preconditions:
+// - When `where_filter_ref` is non-null, `language_options` must
+//   enable `FEATURE_AGGREGATE_FILTERING`, and the catalog backing
+//   `function_call_builder` must provide the built-in functions `$is_null`,
+//   `$not`, and `$and`.
+//
 // Input:
 // - `measure_type`: The measure type to rewrite. Must not be null.
 // - `closure_struct_ref`: A column reference to the closure struct column
 //     corresponding to the measure being rewritten. Must not be null.
+// - `where_filter_ref`: Optional `BOOL` column reference visible to the
+//     `AggregateScan` representing the enclosing `AGG(m WHERE ...)` filter, or
+//     nullptr if no `WHERE` filter was specified.
 // - `measure_collector`: Used to look up info for the measure dependencies of
 //   `measure_type`.
-// - `any_value_fn`: The ANY_VALUE function definition. Must not be null.
 //
 // Returns the rewritten measure expression. See the comments for
 // `RewriteMeasureExprResult` for more details.
 absl::StatusOr<RewriteMeasureExprResult> RewriteMeasureExpr(
     const MeasureType* measure_type,
     const ResolvedColumnRef* closure_struct_ref,
-    const MeasureCollector& measure_collector, const Function* any_value_fn,
+    const ResolvedColumnRef* /*absl_nullable*/ where_filter_ref,
+    const MeasureCollector& measure_collector,
     FunctionCallBuilder& function_call_builder,
     const LanguageOptions& language_options, ColumnFactory& column_factory,
     TypeFactory& type_factory, AnnotationPropagator& annotation_propagator);

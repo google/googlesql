@@ -133,6 +133,13 @@ ARRAY<STRUCT<
       >>
 [unknown order:{
                  "job_A",
+                 NULL,
+                 1111,
+                 111,
+                 2020-01-01 00:00:00+00
+               },
+               {
+                 "job_A",
                  1000,
                  NULL,
                  1111,
@@ -140,24 +147,17 @@ ARRAY<STRUCT<
                },
                {
                  "job_B",
-                 10000,
-                 100000,
-                 110000,
-                 2020-01-01 00:02:00+00
-               },
-               {
-                 "job_A",
                  NULL,
-                 1111,
-                 111,
+                 10000,
+                 NULL,
                  2020-01-01 00:00:00+00
                },
                {
                  "job_B",
-                 NULL,
                  10000,
-                 NULL,
-                 2020-01-01 00:00:00+00
+                 100000,
+                 110000,
+                 2020-01-01 00:02:00+00
                },
                {
                  "job_B",
@@ -188,17 +188,17 @@ ARRAY<STRUCT<borg_job STRING,
              sum_requests_3 INT64,
              ts TIMESTAMP>>
 [unknown order:{
-                 "job_B",
-                 NULL,
-                 10000,
-                 10000,
-                 2020-01-01 00:01:00+00
-               },
-               {
                  "job_A",
                  111,
                  1000,
                  1111,
+                 2020-01-01 00:01:00+00
+               },
+               {
+                 "job_B",
+                 NULL,
+                 10000,
+                 10000,
                  2020-01-01 00:01:00+00
                }]
 ==
@@ -225,17 +225,17 @@ ARRAY<STRUCT<
       >>
 [unknown order:{
                  "job_A",
-                 "job_A_cell2",
-                 2000,
-                 "job_A_cell2_1",
-                 2020-01-01 00:02:00+00
-               },
-               {
-                 "job_A",
                  "job_A_cell1",
                  222,
                  "job_A_cell1_3",
                  2020-01-01 00:01:00+00
+               },
+               {
+                 "job_A",
+                 "job_A_cell2",
+                 2000,
+                 "job_A_cell2_1",
+                 2020-01-01 00:02:00+00
                },
                {
                  "job_B",
@@ -263,15 +263,15 @@ FROM TimeseriesData
 ARRAY<STRUCT<borg_job STRING, first_req INT64, last_req INT64, ts TIMESTAMP>>[unknown order:
   {
     "job_A",
-    1000,
-    1000,
-    2020-01-01 00:02:00+00
-  },
-  {
-    "job_A",
     1,
     100,
     2020-01-01 00:01:00+00
+  },
+  {
+    "job_A",
+    1000,
+    1000,
+    2020-01-01 00:02:00+00
   },
   {
     "job_B",

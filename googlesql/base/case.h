@@ -102,6 +102,7 @@ bool CaseEqual(absl::string_view s1, absl::string_view s2);
 // absl::string_view-compatible types, if uniqueness of keys is
 // case-insensitive.
 struct CaseLess {
+  typedef void is_transparent;
   bool operator()(absl::string_view s1, absl::string_view s2) const {
     return CaseCompare(s1, s2) < 0;
   }

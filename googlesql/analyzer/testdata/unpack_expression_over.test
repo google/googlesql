@@ -1470,3 +1470,75 @@ FROM
     FROM
       UNNEST(ARRAY< INT64 >[1, 2] AS a_1) WITH OFFSET AS a_2
   ) AS analyticscan_4;
+==
+
+SELECT ROW_NUMBER()
+OVER (PARTITION BY **COLUMNS(['a']) ORDER BY **COLUMNS(['b']))
+FROM TestStructValueTable
+--
+QueryStmt
++-output_column_list=
+| +-$analytic.$analytic1#3 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$analytic.$analytic1#3]
+    +-input_scan=
+      +-AnalyticScan
+        +-column_list=[TestStructValueTable.value#1, $analytic.$analytic1#3]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[TestStructValueTable.value#1, $partitionby.a#4, $orderby.b#5]
+        |   +-expr_list=
+        |   | +-a#4 :=
+        |   | | +-GetStructField
+        |   | |   +-type=INT32
+        |   | |   +-expr=
+        |   | |   | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+        |   | |   +-field_idx=0
+        |   | +-b#5 :=
+        |   |   +-GetStructField
+        |   |     +-type=STRING
+        |   |     +-expr=
+        |   |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+        |   |     +-field_idx=1
+        |   +-input_scan=
+        |     +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
+        +-function_group_list=
+          +-AnalyticFunctionGroup
+            +-partition_by=
+            | +-WindowPartitioning
+            |   +-partition_by_list=
+            |     +-ColumnRef(type=INT32, column=$partitionby.a#4)
+            +-order_by=
+            | +-WindowOrdering
+            |   +-order_by_item_list=
+            |     +-OrderByItem
+            |       +-column_ref=
+            |         +-ColumnRef(type=STRING, column=$orderby.b#5)
+            +-analytic_function_list=
+              +-$analytic1#3 := AnalyticFunctionCall(GoogleSQL:row_number() -> INT64)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  analyticscan_7.a_6 AS a_6
+FROM
+  (
+    SELECT
+      projectscan_5.a_1 AS a_1,
+      ROW_NUMBER() OVER (PARTITION BY projectscan_5.a_3
+        ORDER BY projectscan_5.a_4) AS a_6
+    FROM
+      (
+        SELECT
+          teststructvaluetable_2.a_1 AS a_1,
+          teststructvaluetable_2.a_1.a AS a_3,
+          teststructvaluetable_2.a_1.b AS a_4
+        FROM
+          (
+            SELECT
+              TestStructValueTable AS a_1
+            FROM
+              TestStructValueTable
+          ) AS teststructvaluetable_2
+      ) AS projectscan_5
+  ) AS analyticscan_7;

@@ -273,12 +273,12 @@ SELECT * FROM Timeseries ALIGN (
 --
 ARRAY<STRUCT<sum_requests INT64, ts TIMESTAMP>>[unknown order:
   {
-    1000,
-    2020-01-01 00:00:01+00
-  },
-  {
     110,
     2020-01-01 00:00:00.002+00
+  },
+  {
+    1000,
+    2020-01-01 00:00:01+00
   }
 ]
 ==
@@ -304,12 +304,12 @@ SELECT * FROM Timeseries ALIGN (
 --
 ARRAY<STRUCT<sum_requests INT64, ts TIMESTAMP>>[unknown order:
   {
-    100,
-    2020-01-01 00:00:00.000012+00
-  },
-  {
     10,
     2020-01-01 00:00:00.000011+00
+  },
+  {
+    100,
+    2020-01-01 00:00:00.000012+00
   },
   {
     1000,
@@ -448,23 +448,23 @@ SELECT * FROM TimeseriesData ALIGN (
 ARRAY<STRUCT<borg_job STRING, sum_requests INT64, ts TIMESTAMP>>[unknown order:
   {
     "job_A",
+    111,
+    2020-01-01 00:01:00+00
+  },
+  {
+    "job_A",
     1000,
+    2020-01-01 00:02:00+00
+  },
+  {
+    "job_B",
+    10000,
     2020-01-01 00:02:00+00
   },
   {
     "job_B",
     100000,
     2020-01-01 00:03:00+00
-  },
-  {
-    "job_A",
-    111,
-    2020-01-01 00:01:00+00
-  },
-  {
-    "job_B",
-    10000,
-    2020-01-01 00:02:00+00
   }
 ]
 ==
@@ -531,24 +531,24 @@ ARRAY<STRUCT<
         ts TIMESTAMP
       >>
 [unknown order:{
+                 "job_A_cell1",
+                 "job_A_cell1_111",
+                 2020-01-01 00:01:00+00
+               },
+               {
                  "job_A_cell2",
                  "job_A_cell2_1000",
+                 2020-01-01 00:02:00+00
+               },
+               {
+                 "job_B_cell1",
+                 "job_B_cell1_10000",
                  2020-01-01 00:02:00+00
                },
                {
                  "job_B_cell2",
                  "job_B_cell2_100000",
                  2020-01-01 00:03:00+00
-               },
-               {
-                 "job_A_cell1",
-                 "job_A_cell1_111",
-                 2020-01-01 00:01:00+00
-               },
-               {
-                 "job_B_cell1",
-                 "job_B_cell1_10000",
-                 2020-01-01 00:02:00+00
                }]
 ==
 
@@ -576,12 +576,12 @@ ARRAY<STRUCT<job STRING, sum_requests INT64, ts TIMESTAMP>>[unknown order:
   {
     NULL,
     30,
-    2020-01-01 00:02:00+00
+    2020-01-01 00:01:00+00
   },
   {
     NULL,
     30,
-    2020-01-01 00:01:00+00
+    2020-01-01 00:02:00+00
   },
   {
     "job_A",
@@ -621,14 +621,14 @@ SELECT * FROM TimeseriesData ALIGN (
 --
 ARRAY<STRUCT<borg_job STRING, total_requests INT64, ts TIMESTAMP>>[unknown order:
   {
-    "job_B",
-    110000,
-    2020-01-01 00:02:00+00
-  },
-  {
     "job_A",
     1111,
     2020-01-01 00:01:00+00
+  },
+  {
+    "job_B",
+    110000,
+    2020-01-01 00:02:00+00
   }
 ]
 ==
@@ -660,12 +660,32 @@ ARRAY<STRUCT<borg_job STRING,
              ts TIMESTAMP>>
 [unknown order:{
                  "job_A",
+                 111,
+                 111,
+                 111,
+                 111,
+                 111,
+                 111,
+                 2020-01-01 00:01:00+00
+               },
+               {
+                 "job_A",
                  1000,
                  1000,
                  1000,
                  1000,
                  1000,
                  1000,
+                 2020-01-01 00:02:00+00
+               },
+               {
+                 "job_B",
+                 10000,
+                 10000,
+                 10000,
+                 10000,
+                 10000,
+                 10000,
                  2020-01-01 00:02:00+00
                },
                {
@@ -677,26 +697,6 @@ ARRAY<STRUCT<borg_job STRING,
                  100000,
                  100000,
                  2020-01-01 00:03:00+00
-               },
-               {
-                 "job_A",
-                 111,
-                 111,
-                 111,
-                 111,
-                 111,
-                 111,
-                 2020-01-01 00:01:00+00
-               },
-               {
-                 "job_B",
-                 10000,
-                 10000,
-                 10000,
-                 10000,
-                 10000,
-                 10000,
-                 2020-01-01 00:02:00+00
                }]
 ==
 
@@ -723,10 +723,26 @@ ARRAY<STRUCT<borg_job STRING,
              ts TIMESTAMP>>
 [unknown order:{
                  "job_A",
+                 111,
+                 111,
+                 111,
+                 111,
+                 2020-01-01 00:00:00+00
+               },
+               {
+                 "job_A",
                  1000,
                  1000,
                  1000,
                  1000,
+                 2020-01-01 00:01:00+00
+               },
+               {
+                 "job_B",
+                 10000,
+                 10000,
+                 10000,
+                 10000,
                  2020-01-01 00:01:00+00
                },
                {
@@ -736,22 +752,6 @@ ARRAY<STRUCT<borg_job STRING,
                  100000,
                  100000,
                  2020-01-01 00:02:00+00
-               },
-               {
-                 "job_A",
-                 111,
-                 111,
-                 111,
-                 111,
-                 2020-01-01 00:00:00+00
-               },
-               {
-                 "job_B",
-                 10000,
-                 10000,
-                 10000,
-                 10000,
-                 2020-01-01 00:01:00+00
                }]
 ==
 
@@ -768,23 +768,13 @@ SELECT * FROM TimeseriesData ALIGN (
 ARRAY<STRUCT<borg_job STRING, sum_req INT64, ts TIMESTAMP>>[unknown order:
   {
     "job_A",
-    1111,
-    2020-01-01 00:01:00+00
-  },
-  {
-    "job_B",
-    10000,
-    2020-01-01 00:01:00+00
-  },
-  {
-    "job_B",
-    100000,
-    2020-01-01 00:03:00+00
+    111,
+    2020-01-01 00:00:00+00
   },
   {
     "job_A",
-    111,
-    2020-01-01 00:00:00+00
+    1111,
+    2020-01-01 00:01:00+00
   },
   {
     "job_A",
@@ -793,8 +783,18 @@ ARRAY<STRUCT<borg_job STRING, sum_req INT64, ts TIMESTAMP>>[unknown order:
   },
   {
     "job_B",
+    10000,
+    2020-01-01 00:01:00+00
+  },
+  {
+    "job_B",
     110000,
     2020-01-01 00:02:00+00
+  },
+  {
+    "job_B",
+    100000,
+    2020-01-01 00:03:00+00
   }
 ]
 ==
@@ -824,42 +824,6 @@ ARRAY<STRUCT<borg_job STRING,
              ts TIMESTAMP>>
 [unknown order:{
                  "job_A",
-                 111,
-                 111,
-                 NULL,
-                 1111,
-                 1111,
-                 2020-01-01 00:01:00+00
-               },
-               {
-                 "job_A",
-                 1111,
-                 1111,
-                 1111,
-                 1111,
-                 1111,
-                 2020-01-01 00:03:00+00
-               },
-               {
-                 "job_B",
-                 10000,
-                 10000,
-                 NULL,
-                 110000,
-                 110000,
-                 2020-01-01 00:02:00+00
-               },
-               {
-                 "job_B",
-                 110000,
-                 110000,
-                 110000,
-                 110000,
-                 110000,
-                 2020-01-01 00:04:00+00
-               },
-               {
-                 "job_A",
                  NULL,
                  NULL,
                  NULL,
@@ -869,12 +833,30 @@ ARRAY<STRUCT<borg_job STRING,
                },
                {
                  "job_A",
+                 111,
+                 111,
+                 NULL,
+                 1111,
+                 1111,
+                 2020-01-01 00:01:00+00
+               },
+               {
+                 "job_A",
                  1111,
                  1111,
                  111,
                  1111,
                  1111,
                  2020-01-01 00:02:00+00
+               },
+               {
+                 "job_A",
+                 1111,
+                 1111,
+                 1111,
+                 1111,
+                 1111,
+                 2020-01-01 00:03:00+00
                },
                {
                  "job_B",
@@ -887,12 +869,30 @@ ARRAY<STRUCT<borg_job STRING,
                },
                {
                  "job_B",
+                 10000,
+                 10000,
+                 NULL,
+                 110000,
+                 110000,
+                 2020-01-01 00:02:00+00
+               },
+               {
+                 "job_B",
                  110000,
                  110000,
                  10000,
                  110000,
                  110000,
                  2020-01-01 00:03:00+00
+               },
+               {
+                 "job_B",
+                 110000,
+                 110000,
+                 110000,
+                 110000,
+                 110000,
+                 2020-01-01 00:04:00+00
                }]
 ==
 
@@ -924,9 +924,27 @@ ARRAY<STRUCT<borg_job STRING,
                  1111,
                  1111,
                  1111,
+                 1111,
+                 1111,
+                 2019-12-31 23:59:00+00
+               },
+               {
+                 "job_A",
+                 1111,
+                 1111,
+                 1111,
                  1000,
                  1111,
                  2020-01-01 00:00:00+00
+               },
+               {
+                 "job_A",
+                 1000,
+                 1000,
+                 1111,
+                 NULL,
+                 1111,
+                 2020-01-01 00:01:00+00
                },
                {
                  "job_A",
@@ -942,9 +960,27 @@ ARRAY<STRUCT<borg_job STRING,
                  110000,
                  110000,
                  110000,
+                 110000,
+                 110000,
+                 2020-01-01 00:00:00+00
+               },
+               {
+                 "job_B",
+                 110000,
+                 110000,
+                 110000,
                  100000,
                  110000,
                  2020-01-01 00:01:00+00
+               },
+               {
+                 "job_B",
+                 100000,
+                 100000,
+                 110000,
+                 NULL,
+                 110000,
+                 2020-01-01 00:02:00+00
                },
                {
                  "job_B",
@@ -954,42 +990,6 @@ ARRAY<STRUCT<borg_job STRING,
                  NULL,
                  110000,
                  2020-01-01 00:03:00+00
-               },
-               {
-                 "job_A",
-                 1111,
-                 1111,
-                 1111,
-                 1111,
-                 1111,
-                 2019-12-31 23:59:00+00
-               },
-               {
-                 "job_A",
-                 1000,
-                 1000,
-                 1111,
-                 NULL,
-                 1111,
-                 2020-01-01 00:01:00+00
-               },
-               {
-                 "job_B",
-                 110000,
-                 110000,
-                 110000,
-                 110000,
-                 110000,
-                 2020-01-01 00:00:00+00
-               },
-               {
-                 "job_B",
-                 100000,
-                 100000,
-                 110000,
-                 NULL,
-                 110000,
-                 2020-01-01 00:02:00+00
                }]
 ==
 
@@ -1012,17 +1012,17 @@ ARRAY<STRUCT<borg_job STRING,
              sum_requests_3 INT64,
              ts TIMESTAMP>>
 [unknown order:{
-                 "job_B",
-                 NULL,
-                 10000,
-                 10000,
-                 2020-01-01 00:01:00+00
-               },
-               {
                  "job_A",
                  111,
                  1000,
                  1111,
+                 2020-01-01 00:01:00+00
+               },
+               {
+                 "job_B",
+                 NULL,
+                 10000,
+                 10000,
                  2020-01-01 00:01:00+00
                }]
 ==
@@ -1040,14 +1040,14 @@ SELECT * FROM TimeseriesData ALIGN (
 --
 ARRAY<STRUCT<borg_job STRING, sum_req INT64, ts TIMESTAMP>>[unknown order:
   {
-    "job_B",
-    10000,
-    2020-01-01 00:02:00+00
-  },
-  {
     "job_A",
     110,
     2020-01-01 00:01:00+00
+  },
+  {
+    "job_B",
+    10000,
+    2020-01-01 00:02:00+00
   },
   {
     "job_B",
@@ -1121,14 +1121,14 @@ SELECT * FROM TimeseriesData ALIGN (
 --
 ARRAY<STRUCT<borg_job STRING, sum_req INT64, ts TIMESTAMP>>[unknown order:
   {
-    "job_B",
-    10000,
-    2020-01-01 00:03:00+00
-  },
-  {
     "job_A",
     110,
     2020-01-01 00:02:00+00
+  },
+  {
+    "job_B",
+    10000,
+    2020-01-01 00:03:00+00
   },
   {
     "job_B",
@@ -1151,13 +1151,13 @@ SELECT * FROM TimeseriesData ALIGN (
 ARRAY<STRUCT<borg_job STRING, sum_req INT64, ts TIMESTAMP>>[unknown order:
   {
     "job_A",
-    1000,
-    2020-01-01 00:00:00+00
+    1,
+    2019-12-31 23:59:00+00
   },
   {
     "job_A",
-    1,
-    2019-12-31 23:59:00+00
+    1000,
+    2020-01-01 00:00:00+00
   }
 ]
 ==
@@ -1176,20 +1176,6 @@ SELECT * FROM TimeseriesData ALIGN (
 --
 ARRAY<STRUCT<m1 INT64, m2 INT64, m3 INT64, m4 INT64, ts TIMESTAMP>>[unknown order:
   {
-    111,
-    11111,
-    11000,
-    NULL,
-    2020-01-01 00:01:00+00
-  },
-  {
-    100000,
-    111111,
-    NULL,
-    NULL,
-    2020-01-01 00:03:00+00
-  },
-  {
     NULL,
     111,
     11111,
@@ -1197,11 +1183,25 @@ ARRAY<STRUCT<m1 INT64, m2 INT64, m3 INT64, m4 INT64, ts TIMESTAMP>>[unknown orde
     2020-01-01 00:00:00+00
   },
   {
+    111,
+    11111,
+    11000,
+    NULL,
+    2020-01-01 00:01:00+00
+  },
+  {
     11000,
     111111,
     NULL,
     NULL,
     2020-01-01 00:02:00+00
+  },
+  {
+    100000,
+    111111,
+    NULL,
+    NULL,
+    2020-01-01 00:03:00+00
   }
 ]
 ==
@@ -1220,13 +1220,13 @@ SELECT * FROM TimeseriesData ALIGN (
 ARRAY<STRUCT<borg_job STRING, minmax DOUBLE, ts TIMESTAMP>>[unknown order:
   {
     "job_A",
-    16,
-    2020-01-01 00:02:00+00
+    5,
+    2020-01-01 00:01:00+00
   },
   {
     "job_A",
-    5,
-    2020-01-01 00:01:00+00
+    16,
+    2020-01-01 00:02:00+00
   },
   {
     "job_B",
@@ -1253,12 +1253,12 @@ ARRAY<STRUCT<
         ts TIMESTAMP
       >>
 [unknown order:{
-                 "job_B",
+                 "job_A",
                  1577836921,
                  2020-01-01 00:02:00+00
                },
                {
-                 "job_A",
+                 "job_B",
                  1577836921,
                  2020-01-01 00:02:00+00
                }]
@@ -1283,14 +1283,14 @@ ARRAY<STRUCT<
         ts TIMESTAMP
       >>
 [unknown order:{
-                 "job_B",
-                 2020-01-01 00:02:05+00,
+                 "job_A",
+                 2020-01-01 00:01:35+00,
                  2020-01-01 00:02:05+00,
                  2020-01-01 00:02:00+00
                },
                {
-                 "job_A",
-                 2020-01-01 00:01:35+00,
+                 "job_B",
+                 2020-01-01 00:02:05+00,
                  2020-01-01 00:02:05+00,
                  2020-01-01 00:02:00+00
                }]
@@ -1319,17 +1319,17 @@ ARRAY<STRUCT<
       >>
 [unknown order:{
                  "job_A",
-                 2020-01-02 00:01:35+00,
-                 2020-01-02 00:01:35+00,
-                 2020-01-02 00:02:05+00,
-                 2020-01-02 00:02:00+00
-               },
-               {
-                 "job_A",
                  2020-01-02 00:01:05+00,
                  2020-01-02 00:01:05+00,
                  2020-01-02 00:01:05+00,
                  2020-01-02 00:01:00+00
+               },
+               {
+                 "job_A",
+                 2020-01-02 00:01:35+00,
+                 2020-01-02 00:01:35+00,
+                 2020-01-02 00:02:05+00,
+                 2020-01-02 00:02:00+00
                },
                {
                  "job_B",
@@ -1361,17 +1361,17 @@ ARRAY<STRUCT<
       >>
 [unknown order:{
                  "job_A",
-                 "job_A_cell2",
-                 2000,
-                 "job_A_cell2_1",
-                 2020-01-01 00:02:00+00
-               },
-               {
-                 "job_A",
                  "job_A_cell1",
                  222,
                  "job_A_cell1_3",
                  2020-01-01 00:01:00+00
+               },
+               {
+                 "job_A",
+                 "job_A_cell2",
+                 2000,
+                 "job_A_cell2_1",
+                 2020-01-01 00:02:00+00
                },
                {
                  "job_B",
@@ -1439,27 +1439,27 @@ ARRAY<STRUCT<
       >>
 [unknown order:{
                  "job_A",
-                 NULL,
-                 1,
-                 2020-01-01 00:02:00+00
-               },
-               {
-                 "job_A",
-                 NULL,
-                 2,
-                 2020-01-01 00:05:00+00
-               },
-               {
-                 "job_A",
                  10,
                  1,
                  2020-01-01 00:01:00+00
                },
                {
                  "job_A",
+                 NULL,
+                 1,
+                 2020-01-01 00:02:00+00
+               },
+               {
+                 "job_A",
                  20,
                  2,
                  2020-01-01 00:04:00+00
+               },
+               {
+                 "job_A",
+                 NULL,
+                 2,
+                 2020-01-01 00:05:00+00
                }]
 ==
 
@@ -1535,19 +1535,19 @@ ARRAY<STRUCT<job_lower STRING,
              sum_requests INT64,
              ts TIMESTAMP>>
 [unknown order:{
-                 "job_a",
-                 true,
-                 true,
-                 2,
-                 30,
-                 2020-01-01 00:01:00+00
-               },
-               {
                  "job_b",
                  false,
                  false,
                  1,
                  100,
+                 2020-01-01 00:01:00+00
+               },
+               {
+                 "job_a",
+                 true,
+                 true,
+                 2,
+                 30,
                  2020-01-01 00:01:00+00
                }]
 ==
@@ -1576,15 +1576,15 @@ ARRAY<STRUCT<job_bin STRING,
              total_requests INT64,
              ts TIMESTAMP>>
 [unknown order:{
-                 "job_a",
-                 1,
-                 10,
-                 2020-01-01 00:01:00+00
-               },
-               {
                  "JOB_A",
                  1,
                  20,
+                 2020-01-01 00:01:00+00
+               },
+               {
+                 "job_a",
+                 1,
+                 10,
                  2020-01-01 00:01:00+00
                },
                {
@@ -1692,12 +1692,32 @@ ARRAY<STRUCT<
       >>
 [unknown order:{
                  "job_A",
+                 1,
+                 100,
+                 1,
+                 4,
+                 40,
+                 0,
+                 2020-01-01 00:01:00+00
+               },
+               {
+                 "job_A",
                  1000,
                  1000,
                  1,
                  8,
                  30,
                  30,
+                 2020-01-01 00:02:00+00
+               },
+               {
+                 "job_B",
+                 10000,
+                 10000,
+                 10,
+                 10,
+                 0,
+                 0,
                  2020-01-01 00:02:00+00
                },
                {
@@ -1709,26 +1729,6 @@ ARRAY<STRUCT<
                  20,
                  20,
                  2020-01-01 00:03:00+00
-               },
-               {
-                 "job_A",
-                 1,
-                 100,
-                 1,
-                 4,
-                 40,
-                 0,
-                 2020-01-01 00:01:00+00
-               },
-               {
-                 "job_B",
-                 10000,
-                 10000,
-                 10,
-                 10,
-                 0,
-                 0,
-                 2020-01-01 00:02:00+00
                }]
 ==
 
@@ -1767,6 +1767,13 @@ ARRAY<STRUCT<
       >>
 [unknown order:{
                  "job_A",
+                 NULL,
+                 20,
+                 3,
+                 2020-01-01 00:01:00+00
+               },
+               {
+                 "job_A",
                  30,
                  NULL,
                  5,
@@ -1775,14 +1782,319 @@ ARRAY<STRUCT<
                {
                  "job_A",
                  NULL,
-                 20,
-                 3,
-                 2020-01-01 00:01:00+00
-               },
-               {
-                 "job_A",
-                 NULL,
                  NULL,
                  2,
                  2020-01-01 00:03:00+00
                }]
+==
+
+# Rows where raw estimator is NULL must NOT be pruned when the final METRICS
+# expression evaluates to a non-NULL value.
+[name=align_metrics_is_null_not_pruned]
+WITH SparseData AS (
+  SELECT TIMESTAMP '2020-01-01 00:00:10+00' AS ts, 10 AS x
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:03:10+00' AS ts, 20 AS x
+)
+SELECT * FROM SparseData ALIGN (
+  TIMESTAMP ts
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  METRICS SUM(x) WITHIN (1 PERIOD PRECEDING) IS NULL AS is_gap
+);
+--
+ARRAY<STRUCT<is_gap BOOL, ts TIMESTAMP>>[unknown order:
+  {
+    false,
+    2020-01-01 00:01:00+00
+  },
+  {
+    true,
+    2020-01-01 00:02:00+00
+  },
+  {
+    true,
+    2020-01-01 00:03:00+00
+  },
+  {
+    false,
+    2020-01-01 00:04:00+00
+  }
+]
+==
+
+# STRUCT containers having NULL as estimator values must NOT be pruned.
+[name=align_metrics_struct_wrapper_not_pruned]
+WITH SparseData AS (
+  SELECT TIMESTAMP '2020-01-01 00:00:10+00' AS ts, 10 AS x
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:03:10+00' AS ts, 20 AS x
+)
+SELECT * FROM SparseData ALIGN (
+  TIMESTAMP ts
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  METRICS
+    STRUCT(SUM(x) WITHIN (1 PERIOD PRECEDING) AS v) AS s
+);
+--
+ARRAY<STRUCT<s STRUCT<v INT64>, ts TIMESTAMP>>[unknown order:
+  {
+    {10},
+    2020-01-01 00:01:00+00
+  },
+  {
+    {NULL},
+    2020-01-01 00:02:00+00
+  },
+  {
+    {NULL},
+    2020-01-01 00:03:00+00
+  },
+  {
+    {20},
+    2020-01-01 00:04:00+00
+  }
+]
+==
+
+# ARRAY containers having NULL as estimator values must NOT be pruned.
+[name=align_metrics_array_wrapper_not_pruned]
+WITH SparseData AS (
+  SELECT TIMESTAMP '2020-01-01 00:00:10+00' AS ts, 10 AS x
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:03:10+00' AS ts, 20 AS x
+)
+SELECT * FROM SparseData ALIGN (
+  TIMESTAMP ts
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  METRICS
+    [SUM(x) WITHIN (1 PERIOD PRECEDING)] AS arr
+);
+--
+ARRAY<STRUCT<arr ARRAY<>, ts TIMESTAMP>>[unknown order:
+  {
+    ARRAY<INT64>[10],
+    2020-01-01 00:01:00+00
+  },
+  {
+    ARRAY<INT64>[NULL],
+    2020-01-01 00:02:00+00
+  },
+  {
+    ARRAY<INT64>[NULL],
+    2020-01-01 00:03:00+00
+  },
+  {
+    ARRAY<INT64>[20],
+    2020-01-01 00:04:00+00
+  }
+]
+==
+
+# Rows where raw estimator is non-NULL MUST be pruned when the final METRICS
+# expression evaluates to NULL (NULLIF).
+[name=align_metrics_nullif_pruned]
+WITH InputData AS (
+  SELECT TIMESTAMP '2020-01-01 00:00:10+00' AS ts, 10 AS x
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:01:10+00' AS ts, 20 AS x
+)
+SELECT * FROM InputData ALIGN (
+  TIMESTAMP ts
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  METRICS NULLIF(SUM(x) WITHIN (1 PERIOD PRECEDING), 10) AS m
+);
+--
+ARRAY<STRUCT<m INT64, ts TIMESTAMP>>[
+  {
+    20,
+    2020-01-01 00:02:00+00
+  }
+]
+==
+
+# SAFE_DIVIDE by zero produces NULL for every row, so all rows must be pruned.
+[name=align_metrics_safe_divide_pruned]
+WITH InputData AS (
+  SELECT TIMESTAMP '2020-01-01 00:00:10+00' AS ts, 10 AS x
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:01:10+00' AS ts, 20 AS x
+)
+SELECT * FROM InputData ALIGN (
+  TIMESTAMP ts
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  METRICS SAFE_DIVIDE(SUM(x) WITHIN (1 PERIOD PRECEDING), 0) AS m
+);
+--
+ARRAY<STRUCT<m DOUBLE, ts TIMESTAMP>>[]
+==
+
+# A METRICS expression that raises a runtime error on a gap timestamp whose raw
+# estimator is NULL must surface the error, because METRICS expressions are
+# evaluated before all-NULL row pruning.
+[name=align_metrics_gap_row_runtime_error]
+WITH SparseData AS (
+  SELECT TIMESTAMP '2020-01-01 00:00:10+00' AS ts, 10 AS x
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:03:10+00' AS ts, 20 AS x
+)
+SELECT * FROM SparseData ALIGN (
+  TIMESTAMP ts
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  METRICS IF(SUM(x) WITHIN (1 PERIOD PRECEDING) IS NULL, ERROR('gap'), 1) AS m
+);
+--
+ERROR: generic::out_of_range: gap
+==
+
+[name=align_metrics_sum_of_two_estimators_pruned]
+WITH SparseData AS (
+  SELECT TIMESTAMP '2020-01-01 00:00:10+00' AS ts, 10 AS x
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:02:10+00' AS ts, 20 AS x
+)
+SELECT * FROM SparseData ALIGN (
+  TIMESTAMP ts
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  METRICS
+    SUM(x) WITHIN (1 PERIOD PRECEDING)
+      + SUM(x) WITHIN (2 PERIOD PRECEDING) AS combined
+);
+--
+ARRAY<STRUCT<combined INT64, ts TIMESTAMP>>[unknown order:
+  {
+    20,
+    2020-01-01 00:01:00+00
+  },
+  {
+    40,
+    2020-01-01 00:03:00+00
+  }
+]
+==
+
+# Rows are kept when at least one METRICS expression is non-NULL, and pruned
+# only when every METRICS expression is NULL.
+[name=align_metrics_multi_metric_partial_null_retention]
+WITH SparseData AS (
+  SELECT TIMESTAMP '2020-01-01 00:00:10+00' AS ts, 10 AS x
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:02:10+00' AS ts, 20 AS x
+)
+SELECT * FROM SparseData ALIGN (
+  TIMESTAMP ts
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  METRICS
+    NULLIF(SUM(x) WITHIN (1 PERIOD PRECEDING), 10) AS m1,
+    NULLIF(SUM(x) WITHIN (2 PERIOD PRECEDING), 10) AS m2
+);
+--
+ARRAY<STRUCT<m1 INT64, m2 INT64, ts TIMESTAMP>>[unknown order:
+  {
+    20,
+    20,
+    2020-01-01 00:03:00+00
+  },
+  {
+    NULL,
+    20,
+    2020-01-01 00:04:00+00
+  }
+]
+==
+
+# Outer SELECT omits m2: the row at 00:04:00 (where projected m1 is NULL and
+# unprojected m2 is non-NULL) must still be kept, while rows where both m1 and
+# m2 evaluate to NULL (00:01:00 and 00:02:00) are pruned.
+[name=align_metrics_unprojected_metric_retains_row]
+WITH SparseData AS (
+  SELECT TIMESTAMP '2020-01-01 00:00:10+00' AS ts, 10 AS x
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:02:10+00' AS ts, 20 AS x
+)
+SELECT m1, ts FROM SparseData ALIGN (
+  TIMESTAMP ts
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  METRICS
+    NULLIF(SUM(x) WITHIN (1 PERIOD PRECEDING), 10) AS m1,
+    NULLIF(SUM(x) WITHIN (2 PERIOD PRECEDING), 10) AS m2
+);
+--
+ARRAY<STRUCT<m1 INT64, ts TIMESTAMP>>[unknown order:
+  {
+    20,
+    2020-01-01 00:03:00+00
+  },
+  {
+    NULL,
+    2020-01-01 00:04:00+00
+  }
+]
+==
+
+# Outer SELECT omits all METRICS columns: rows where all metrics evaluate to
+# NULL (00:01:00 and 00:02:00) must still be pruned, while rows with at least
+# one non-NULL unprojected metric (00:03:00 and 00:04:00) are kept.
+[name=align_metrics_no_projected_metrics_prunes_all_null_rows]
+WITH SparseData AS (
+  SELECT TIMESTAMP '2020-01-01 00:00:10+00' AS ts, 10 AS x
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:02:10+00' AS ts, 20 AS x
+)
+SELECT ts FROM SparseData ALIGN (
+  TIMESTAMP ts
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  METRICS
+    NULLIF(SUM(x) WITHIN (1 PERIOD PRECEDING), 10) AS m1,
+    NULLIF(SUM(x) WITHIN (2 PERIOD PRECEDING), 10) AS m2
+);
+--
+ARRAY<STRUCT<ts TIMESTAMP>>[unknown order:
+  {2020-01-01 00:03:00+00},
+  {2020-01-01 00:04:00+00}
+]
+==
+
+# Multi-partition PARTITION BY where the METRICS expression references the
+# partition key and prunes an entire leading partition ('job_A') while keeping
+# a later partition ('job_B').
+[name=align_metrics_partition_key_prunes_leading_partition]
+WITH PartitionedData AS (
+  SELECT TIMESTAMP '2020-01-01 00:00:10+00' AS ts, 'job_A' AS borg_job, 10 AS x
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:01:10+00' AS ts, 'job_A' AS borg_job, 20 AS x
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:00:20+00' AS ts, 'job_B' AS borg_job, 30 AS x
+  UNION ALL
+  SELECT TIMESTAMP '2020-01-01 00:01:20+00' AS ts, 'job_B' AS borg_job, 40 AS x
+)
+SELECT * FROM PartitionedData ALIGN (
+  TIMESTAMP ts
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  PARTITION BY borg_job
+  METRICS
+    IF(borg_job = 'job_A', NULL, SUM(x) WITHIN (1 PERIOD PRECEDING)) AS m
+);
+--
+ARRAY<STRUCT<borg_job STRING, m INT64, ts TIMESTAMP>>[unknown order:
+  {
+    "job_B",
+    30,
+    2020-01-01 00:01:00+00
+  },
+  {
+    "job_B",
+    40,
+    2020-01-01 00:02:00+00
+  }
+]

@@ -423,6 +423,28 @@ class MacroExpander final : public TokenStream {
   absl::StatusOr<TokenWithLocation> ExpandLiteral(
       TokenWithLocation pending_token, TokenWithLocation literal_token);
 
+  struct LiteralMacroInvocation {
+    // Byte index in `literal_contents` immediately after the invocation name,
+    // or `std::nullopt` when a qualified `$module.macro` invocation has no
+    // local `$module` fallback and is `PRIVATE` or missing in an imported
+    // module (so `$` should be retained as raw text).
+    std::optional<int> end_index;
+    // Warning to emit when `end_index` is `std::nullopt`.
+    std::string unexpanded_warning;
+  };
+
+  // Scans and resolves the macro invocation name starting at `$` at
+  // `dollar_index` in `literal_contents` (either `$macro` or `$module.macro`).
+  // Returns `end_index` for invocations to expand (or warn on in `STRICT` mode
+  // / unimported modules), or `std::nullopt` with `unexpanded_warning` when
+  // the invocation targets a `PRIVATE` or missing macro in an imported module.
+  //
+  // REQUIRES: `dollar_index >= 0`, `dollar_index + 1 <
+  // literal_contents.size()`, `literal_contents[dollar_index] == '$'`, and
+  // `CanCharStartAnIdentifier(literal_contents[dollar_index + 1])`.
+  absl::StatusOr<LiteralMacroInvocation> ResolveMacroInvocationInLiteral(
+      absl::string_view literal_contents, int dollar_index) const;
+
   // Creates a new token by appending the new text.
   // Location is passed separately because the spliced tokens in can be from
   // different expansions. We need to report at the common level of expansion

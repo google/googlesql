@@ -162,6 +162,33 @@ GraphElementTable::Kind GetElementTableKind(
              : GraphElementTable::Kind::kEdge;
 }
 
+// Validates that a resolved linear query containing a Graph DML operator is not
+// followed by `NEXT`. Reports errors at `next_statement_in_next_chain`.
+absl::Status ValidateNoNextAfterGqlDml(
+    const ASTGqlOperatorList& linear_query,
+    const ASTGqlOperator& next_statement_in_next_chain) {
+  for (const ASTGqlOperator* op : linear_query.operators()) {
+    switch (op->node_kind()) {
+      case AST_GQL_INSERT:
+        return MakeSqlErrorAt(&next_statement_in_next_chain)
+               << "INSERT cannot be followed by NEXT and can only have an "
+                  "immediate RETURN as the last statement in a graph query";
+      case AST_GQL_SET:
+        return MakeSqlErrorAt(&next_statement_in_next_chain)
+               << "SET cannot be followed by NEXT in a graph query";
+      case AST_GQL_REMOVE:
+        return MakeSqlErrorAt(&next_statement_in_next_chain)
+               << "REMOVE cannot be followed by NEXT in a graph query";
+      case AST_GQL_DELETE:
+        return MakeSqlErrorAt(&next_statement_in_next_chain)
+               << "DELETE cannot be followed by NEXT or any other operator";
+      default:
+        break;
+    }
+  }
+  return absl::OkStatus();
+}
+
 // Utility class for resolving label expressions.
 class GraphLabelExprResolver {
  public:
@@ -3307,6 +3334,10 @@ GraphTableQueryResolver::GraphSetOperationResolver::
   }
 
   std::unique_ptr<const ResolvedScan>* return_scan = &scan_list.back();
+  // Set operations never preserve input row ordering, so clear is_ordered on
+  // the branch's RETURN scan before any cast or NULL-padding wrapper
+  // ProjectScan can propagate it.
+  ClearIsOrdered(const_cast<ResolvedScan*>(return_scan->get()));
   GOOGLESQL_RETURN_IF_ERROR(graph_resolver_->resolver_->CreateWrapperScanWithCasts(
       ast_location, matched_final_column_list,
       graph_resolver_->resolver_->MakeIdString(absl::StrCat(
@@ -3609,67 +3640,6 @@ static bool IsCompositeQuery(const ASTGqlOperator* node) {
   return IsLinearQuery(node) || node->Is<ASTGqlSetOperation>();
 }
 
-// Recursively searches the parsed GQL operator `op` for an operator of `kind`.
-// Returns true if found, or false otherwise.
-static bool ContainsGqlOpOfKind(const ASTGqlOperator* op, ASTNodeKind kind) {
-  if (op->node_kind() == kind) {
-    return true;
-  }
-  if (op->Is<ASTGqlOperatorList>()) {
-    for (const auto* child_op :
-         op->GetAsOrDie<ASTGqlOperatorList>()->operators()) {
-      if (ContainsGqlOpOfKind(child_op, kind)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-absl::Status GraphTableQueryResolver::ValidateGqlLinearQueryListDml(
-    const ASTGqlOperatorList& gql_ops_list,
-    const GqlQueryContext& context) const {
-  // Defer to `ValidateGqlDmlOperator` for non-standalone graph queries so they
-  // report a placement error rather than a NEXT-chaining error.
-  if (!context.is_standalone_statement) {
-    return absl::OkStatus();
-  }
-  const bool insert_enabled = resolver_->language().LanguageFeatureEnabled(
-      FEATURE_SQL_GRAPH_TERMINAL_INSERT);
-  const bool update_enabled = resolver_->language().LanguageFeatureEnabled(
-      FEATURE_SQL_GRAPH_TERMINAL_NON_RETURNING_UPDATE);
-  const bool delete_enabled = resolver_->language().LanguageFeatureEnabled(
-      FEATURE_SQL_GRAPH_TERMINAL_NON_RETURNING_DELETE);
-  if (!insert_enabled && !update_enabled && !delete_enabled) {
-    return absl::OkStatus();
-  }
-  const int64_t num_ops = gql_ops_list.operators().size();
-  for (int i = 0; i < num_ops - 1; ++i) {
-    if (insert_enabled &&
-        ContainsGqlOpOfKind(gql_ops_list.operators(i), AST_GQL_INSERT)) {
-      return MakeSqlErrorAt(gql_ops_list.operators(i + 1))
-             << "INSERT cannot be followed by NEXT and can only have an "
-                "immediate RETURN as the last statement in a graph query";
-    }
-    if (update_enabled &&
-        ContainsGqlOpOfKind(gql_ops_list.operators(i), AST_GQL_SET)) {
-      return MakeSqlErrorAt(gql_ops_list.operators(i + 1))
-             << "SET cannot be followed by NEXT in a graph query";
-    }
-    if (update_enabled &&
-        ContainsGqlOpOfKind(gql_ops_list.operators(i), AST_GQL_REMOVE)) {
-      return MakeSqlErrorAt(gql_ops_list.operators(i + 1))
-             << "REMOVE cannot be followed by NEXT in a graph query";
-    }
-    if (delete_enabled &&
-        ContainsGqlOpOfKind(gql_ops_list.operators(i), AST_GQL_DELETE)) {
-      return MakeSqlErrorAt(gql_ops_list.operators(i + 1))
-             << "DELETE cannot be followed by NEXT or any other operator";
-    }
-  }
-  return absl::OkStatus();
-}
-
 absl::StatusOr<ResolvedGraphWithNameList<const ResolvedGraphLinearScan>>
 GraphTableQueryResolver::ResolveGqlLinearQueryList(
     const ASTGqlOperatorList& gql_ops_list, const NameScope* external_scope,
@@ -3681,7 +3651,6 @@ GraphTableQueryResolver::ResolveGqlLinearQueryList(
         << "GQL top level linear scan must contain ASTGqlOperatorList or "
            "ASTGqlSetOperation as children";
   }
-  GOOGLESQL_RETURN_IF_ERROR(ValidateGqlLinearQueryListDml(gql_ops_list, context));
 
   GOOGLESQL_ASSIGN_OR_RETURN(auto input_scan,
                    googlesql::ResolvedSingleRowScanBuilder().Build());
@@ -3862,6 +3831,12 @@ GraphTableQueryResolver::ResolveGqlOperatorList(
     GOOGLESQL_ASSIGN_OR_RETURN(op_inputs,
                      ResolveGqlOperator(gql_op, external_scope, scan_list,
                                         std::move(op_inputs), context));
+    if (IsLinearQuery(gql_op) && i + 1 < gql_ops.size()) {
+      // Reject NEXT after a resolved linear query that contains a Graph DML
+      // operator.
+      GOOGLESQL_RETURN_IF_ERROR(ValidateNoNextAfterGqlDml(
+          *gql_op->GetAsOrDie<ASTGqlOperatorList>(), *gql_ops[i + 1]));
+    }
     // If we successfully resolved an INSERT statement, set the flag indicating
     // that subsequent operators in the linear sequence appear after an INSERT.
     if (gql_op->node_kind() == AST_GQL_INSERT) {

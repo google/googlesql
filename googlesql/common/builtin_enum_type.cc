@@ -48,6 +48,12 @@ absl::Status GetStandaloneBuiltinEnumTypes(
     GOOGLESQL_ASSIGN_OR_RETURN(const Type* endianness_type, types::EndiannessEnumType());
     GOOGLESQL_RETURN_IF_ERROR(InsertType(types, options, endianness_type));
   }
+  if (options.language_options.LanguageFeatureEnabled(FEATURE_ARRAY_SORT)) {
+    GOOGLESQL_ASSIGN_OR_RETURN(const Type* sort_order_type, types::SortOrderEnumType());
+    GOOGLESQL_RETURN_IF_ERROR(InsertType(types, options, sort_order_type));
+    GOOGLESQL_ASSIGN_OR_RETURN(const Type* null_order_type, types::NullOrderEnumType());
+    GOOGLESQL_RETURN_IF_ERROR(InsertType(types, options, null_order_type));
+  }
   return absl::OkStatus();
 }
 

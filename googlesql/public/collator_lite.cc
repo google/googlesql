@@ -84,14 +84,14 @@ class CollatorRegistration {
   }
 
   void SetCreateFromCollationNameFn(const CreateFromCollationNameFn& fn) {
-    absl::MutexLock lock(&mu_);
+    absl::MutexLock lock(mu_);
     registered_fn_ = fn;
   }
 
   absl::StatusOr<std::unique_ptr<const GoogleSqlCollator>>
   CreateFromCollationName(absl::string_view collation_name,
                           CollatorLegacyUnicodeMode mode) {
-    absl::MutexLock lock(&mu_);
+    absl::MutexLock lock(mu_);
     return registered_fn_(collation_name, mode);
   }
 

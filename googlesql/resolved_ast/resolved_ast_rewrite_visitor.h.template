@@ -14,6 +14,7 @@
 // limitations under the License.
 //
 
+{% from './resolved_ast_rewrite_visitor_methods.h.template.import' import rewrite_visitor_protected_hooks, rewrite_visitor_private_hooks %}
 // resolved_ast_rewrite_visitor.h GENERATED FROM resolved_ast_rewrite_visitor.h.template
 
 #ifndef GOOGLESQL_RESOLVED_AST_RESOLVED_AST_REWRITER_VISITOR_H_
@@ -21,6 +22,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <stack>
 #include <type_traits>
 #include <utility>
@@ -31,6 +33,8 @@
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "googlesql/resolved_ast/resolved_ast_builder.h"
 #include "googlesql/resolved_ast/resolved_node.h"
+#include "absl/cleanup/cleanup.h"
+#include "absl/memory/memory.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
 #include "absl/status/statusor.h"
@@ -39,7 +43,161 @@
 
 namespace googlesql {
 
+// Primary template defined in
+// `googlesql/resolved_ast/resolved_ast_data_rewrite_visitor.h`.
+template <typename DataT>
+class ResolvedASTDataRewriteVisitor;
+class ResolvedASTRewriteVisitor;
+
+namespace internal {
+
+// Non-templated base class holding the sharded VisitChildren implementations
+// compiled once in resolved_ast_rewrite_visitor_{1..4}.cc. Subclasses should
+// inherit from ResolvedASTRewriteVisitor or
+// ResolvedASTDataRewriteVisitor<DataT>, not this class.
+class ResolvedASTRewriteVisitorBase {
+ protected:
+  ResolvedASTRewriteVisitorBase() = default;
+  ResolvedASTRewriteVisitorBase(const ResolvedASTRewriteVisitorBase&) = delete;
+  ResolvedASTRewriteVisitorBase& operator=(
+      const ResolvedASTRewriteVisitorBase&) = delete;
+  virtual ~ResolvedASTRewriteVisitorBase() = default;
+
+  // Returns the current nesting depth of active correlation scopes (0 outside
+  // any correlation boundary, 1 inside the outermost boundary, etc.).
+  // Incremented before EnterCorrelationScope() and decremented after
+  // ExitCorrelationScope() (including on error). Deferred `parameter_list`
+  // visitation observes the enclosing scope's depth.
+  int correlation_scope_depth() const { return correlation_scope_depth_; }
+
+ private:
+  template <typename DataT>
+  friend class ::googlesql::ResolvedASTDataRewriteVisitor;
+  friend class ::googlesql::ResolvedASTRewriteVisitor;
+  using NodeTypeVerifier = absl::Status (*)(const ResolvedNode*);
+
+  template <typename ExpectedReturnT>
+  static absl::Status CheckNodeType(const ResolvedNode* input_node) {
+    if constexpr (!std::is_same_v<ExpectedReturnT, ResolvedNode>) {
+      GOOGLESQL_RET_CHECK(input_node != nullptr);
+      GOOGLESQL_RET_CHECK(input_node->template Is<ExpectedReturnT>());
+    }
+    return absl::OkStatus();
+  }
+
+  template <typename ExpectedReturnT>
+  static absl::StatusOr<std::unique_ptr<const ExpectedReturnT>> VerifyType(
+      absl::StatusOr<std::unique_ptr<const ResolvedNode>> input) {
+    if constexpr (std::is_same<ExpectedReturnT, ResolvedNode>()) {
+      return input;
+    } else {
+      if (!input.ok()) {
+        return std::move(input).status();
+      }
+      GOOGLESQL_RETURN_IF_ERROR(CheckNodeType<ExpectedReturnT>((*input).get()));
+      return absl::WrapUnique<const ExpectedReturnT>(
+          (*std::move(input)).release()->template GetAs<ExpectedReturnT>());
+    }
+  }
+
+  template <typename TypeName>
+  static std::unique_ptr<const TypeName> CastUniquePtr(
+      std::unique_ptr<const ResolvedNode> node) {
+    return absl::WrapUnique(static_cast<const TypeName*>(node.release()));
+  }
+
+  template <typename ExpectedReturnT>
+  absl::StatusOr<std::unique_ptr<const ExpectedReturnT>> Dispatch(
+      std::unique_ptr<const ResolvedNode> node) {
+    GOOGLESQL_RETURN_IF_NOT_ENOUGH_STACK("Resolved AST nested too deeply.");
+    GOOGLESQL_RET_CHECK(node != nullptr);
+    return VerifyType<ExpectedReturnT>(DispatchNode(std::move(node)));
+  }
+
+  template <typename ExpectedReturnT>
+  absl::StatusOr<std::unique_ptr<const ExpectedReturnT>>
+  DispatchInCorrelationScope(
+      std::unique_ptr<const ResolvedNode> node,
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list) {
+    GOOGLESQL_RETURN_IF_NOT_ENOUGH_STACK("Resolved AST nested too deeply.");
+    GOOGLESQL_RET_CHECK(node != nullptr);
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<const ResolvedNode> result,
+        DispatchNodeInCorrelationScope(std::move(node), parameter_list,
+                                       &CheckNodeType<ExpectedReturnT>));
+    return CastUniquePtr<ExpectedReturnT>(std::move(result));
+  }
+
+  // Helper function to dispatch a vector of nodes.
+  template <typename ResolvedNodeT>
+  absl::StatusOr<std::vector<std::unique_ptr<const ResolvedNodeT>>>
+  DispatchNodeList(std::vector<std::unique_ptr<const ResolvedNodeT>> nodes) {
+    for (std::unique_ptr<const ResolvedNodeT>& node : nodes) {
+      absl::StatusOr<std::unique_ptr<const ResolvedNodeT>> result =
+          Dispatch<ResolvedNodeT>(std::move(node));
+      if (!result.ok()) {
+        return std::move(result).status();
+      }
+      node = *std::move(result);
+    }
+    return nodes;
+  }
+
+  // Helper function to visit a child that may enter a correlation scope.
+  template <typename ChildT, typename BuilderT>
+  absl::StatusOr<std::unique_ptr<const ChildT>> VisitCorrelationChild(
+      bool enters_scope, std::unique_ptr<const ChildT> child,
+      BuilderT& builder) {
+    if (!enters_scope) {
+      return Dispatch<ChildT>(std::move(child));
+    }
+    ++correlation_scope_depth_;
+    absl::Cleanup restore_depth = [this] { --correlation_scope_depth_; };
+    std::vector<std::unique_ptr<const ResolvedColumnRef>> params =
+        builder.release_parameter_list();
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<const ChildT> result,
+        DispatchInCorrelationScope<ChildT>(std::move(child), params));
+    builder.set_parameter_list(std::move(params));
+    return result;
+  }
+
+  static absl::Status PruneUnusedParametersShallow(
+      const ResolvedNode& rewritten_child,
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list);
+
+# for node in nodes if not node.is_abstract
+  absl::StatusOr<std::unique_ptr<const {{node.name}}>> VisitChildren(
+      std::unique_ptr<const {{node.name}}> node);
+# endfor
+
+ private:
+  virtual absl::StatusOr<std::unique_ptr<const ResolvedNode>> DispatchNode(
+      std::unique_ptr<const ResolvedNode> node) = 0;
+  virtual absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+  DispatchNodeInCorrelationScope(
+      std::unique_ptr<const ResolvedNode> node,
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list,
+      NodeTypeVerifier verify_type) = 0;
+  virtual absl::StatusOr<ResolvedColumn> VisitColumn(ResolvedColumn column) = 0;
+  virtual absl::StatusOr<AnnotatedType> VisitAnnotatedType(
+      const Type* type,
+      std::optional<const AnnotationMap*> annotation_map) = 0;
+
+  // Current nesting depth of active correlation scopes (0 outside any
+  // correlation boundary, 1 inside the outermost boundary, etc.). Managed
+  // solely by VisitCorrelationChild() so subclasses can read it via
+  // correlation_scope_depth() without mutating it.
+  int correlation_scope_depth_ = 0;
+};
+
+}  // namespace internal
+
 // A visitor used to perform a deep transform of a resolved AST in place.
+// For a templated variant that threads scoped per-subtree `DataT` through
+// PreVisit/PostVisit without a manual stack, see
+// `ResolvedASTDataRewriteVisitor<DataT>` in
+// `googlesql/resolved_ast/resolved_ast_data_rewrite_visitor.h`.
 //
 // The key feature of this visitor is that it operates on
 // unique_ptr<const ResolvedNode>. So, each operation is given ownership of
@@ -95,7 +253,7 @@ namespace googlesql {
 //   the actual copying of children, this is baked into the interface.
 //
 // Correlated parameter pruning:
-//   DefaultVisit() automatically prunes entries from each correlation
+//   VisitChildren() automatically prunes entries from each correlation
 //   boundary's `parameter_list` that are not referenced by the rewritten
 //   correlation child. Pruning runs after ExitCorrelationScope() and after
 //   `parameter_list` has been visited in the enclosing scope (so subclasses
@@ -103,10 +261,13 @@ namespace googlesql {
 //   preserved rather than pruned), and before PostVisit<BoundaryNode>().
 //   Subclasses that mutate a boundary node's correlated child inside
 //   PostVisit<BoundaryNode>() must update `parameter_list` separately.
-class ResolvedASTRewriteVisitor {
+class ResolvedASTRewriteVisitor
+    : public internal::ResolvedASTRewriteVisitorBase {
  public:
   ResolvedASTRewriteVisitor() = default;
-  virtual ~ResolvedASTRewriteVisitor() = default;
+  ResolvedASTRewriteVisitor(const ResolvedASTRewriteVisitor&) = delete;
+  ResolvedASTRewriteVisitor& operator=(const ResolvedASTRewriteVisitor&) = delete;
+  ~ResolvedASTRewriteVisitor() override = default;
 
   // Invoke the visitor on the given node. This will transform the input
   // node in place. In the case of an error, the state of the input resolved
@@ -118,208 +279,27 @@ class ResolvedASTRewriteVisitor {
   }
 
  protected:
-# for node in nodes if not node.is_abstract
-  virtual absl::Status PreVisit{{node.name}}(
-      const {{node.name}}&) {
-    return absl::OkStatus();
-  }
-
-  virtual absl::StatusOr<std::unique_ptr<const ResolvedNode>>
-  PostVisit{{node.name}} (
-      std::unique_ptr<const {{node.name}}> node) {
-    return node;
-  }
-
-# endfor
-
-  // Returns the current nesting depth of active correlation scopes (0 outside
-  // any correlation boundary, 1 inside the outermost boundary, etc.).
-  // Incremented before EnterCorrelationScope() and decremented after
-  // ExitCorrelationScope() (including on error). Deferred `parameter_list`
-  // visitation observes the enclosing scope's depth.
-  int correlation_scope_depth() const { return correlation_scope_depth_; }
-
-  // Called when entering and exiting a correlation-scope boundary (e.g.,
-  // ResolvedSubqueryExpr::subquery, ResolvedInlineLambda::body, lateral
-  // ResolvedJoinScan::right_scan, or ResolvedGraphCallScan::subquery).
-  //
-  // Both hooks receive the boundary node's `parameter_list`:
-  // - EnterCorrelationScope() receives a read-only view of `parameter_list`
-  //   before the inner correlation-scope child is visited.
-  // - ExitCorrelationScope() receives a mutable reference to `parameter_list`
-  //   after the inner child is visited and may mutate it in place (e.g.,
-  //   adding, expanding, or pruning entries) before it is reassigned onto the
-  //   node's builder.
-  //
-  // Visitation order contract: DefaultVisit() guarantees that `parameter_list`
-  // is visited in the enclosing scope *after* the correlation-scope child and
-  // ExitCorrelationScope(), regardless of field declaration order. Enclosing
-  // scopes therefore observe the post-ExitCorrelationScope `parameter_list`
-  // (pruned entries are not visited in the enclosing scope, whereas newly added
-  // or rewritten entries are). Other sibling fields outside the correlation
-  // boundary (e.g., in_expr, hint_list, left_scan, join_expr, non-lateral
-  // right_scan, and input_scan) are visited in the enclosing scope without
-  // triggering these hooks. ExitCorrelationScope() is not called if
-  // EnterCorrelationScope() or visiting the inner child returns non-OK.
-  virtual absl::Status EnterCorrelationScope(
-      absl::Span<const std::unique_ptr<const ResolvedColumnRef>>
-          parameter_list) {
-    return absl::OkStatus();
-  }
-  virtual absl::Status ExitCorrelationScope(
-      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list) {
-    return absl::OkStatus();
-  }
+{{ rewrite_visitor_protected_hooks(nodes, with_data=False) }}
 
  private:
-  template <typename ExpectedReturnT>
-  static absl::StatusOr<std::unique_ptr<const ExpectedReturnT>> VerifyType(
-    absl::StatusOr<std::unique_ptr<const ResolvedNode>> input) {
-      if constexpr (std::is_same<ExpectedReturnT, ResolvedNode>()) {
-        return input;
-      } else {
-        if (!input.ok()) {
-          return std::move(input).status();
-        }
-        const ResolvedNode* input_node = (*input).get();
-        GOOGLESQL_RET_CHECK(input_node != nullptr);
-        GOOGLESQL_RET_CHECK(input_node->template Is<ExpectedReturnT>());
-        return absl::WrapUnique<const ExpectedReturnT>(
-            (*std::move(input)).release()->template GetAs<ExpectedReturnT>());
-      }
-    }
-
-  // Helper function to dispatch a vector of nodes.
-  template<typename ResolvedNodeT>
-  absl::StatusOr<std::vector<std::unique_ptr<const ResolvedNodeT>>>
-  DispatchNodeList(std::vector<std::unique_ptr<const ResolvedNodeT>> nodes) {
-    for (std::unique_ptr<const ResolvedNodeT>& node : nodes) {
-      absl::StatusOr<std::unique_ptr<const ResolvedNodeT>> result =
-          Dispatch<ResolvedNodeT>(std::move(node));
-      if (!result.ok()) {
-        return std::move(result).status();
-      }
-      node = *std::move(result);
-    }
-    return nodes;
-  }
-
-  // Helper function to visit a child that may enter a correlation scope.
-  template <typename ChildT, typename BuilderT>
-  absl::StatusOr<std::unique_ptr<const ChildT>> VisitCorrelationChild(
-      bool enters_scope, std::unique_ptr<const ChildT> child,
-      BuilderT& builder) {
-    if (!enters_scope) {
-      return Dispatch<ChildT>(std::move(child));
-    }
-    struct ScopedDepth {
-      int& depth;
-      explicit ScopedDepth(int& depth) : depth(depth) { ++depth; }
-      ~ScopedDepth() { --depth; }
-    };
-    ScopedDepth depth_guard(correlation_scope_depth_);
-    GOOGLESQL_RETURN_IF_ERROR(EnterCorrelationScope(builder.parameter_list()));
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ChildT> result,
-                     Dispatch<ChildT>(std::move(child)));
-    std::vector<std::unique_ptr<const ResolvedColumnRef>> params =
-        builder.release_parameter_list();
-    GOOGLESQL_RETURN_IF_ERROR(ExitCorrelationScope(params));
-    builder.set_parameter_list(std::move(params));
-    return result;
-  }
-
-  static absl::Status PruneUnusedParametersShallow(
-      const ResolvedNode& rewritten_child,
-      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list);
-
 # for node in nodes if not node.is_abstract
   absl::StatusOr<std::unique_ptr<const ResolvedNode>> DefaultVisit(
       std::unique_ptr<const {{node.name}}> node);
 # endfor
-  absl::StatusOr<ResolvedColumn> DefaultVisit(ResolvedColumn column);
-  absl::StatusOr<AnnotatedType> DefaultVisit(
-      const Type* type, std::optional<const AnnotationMap*> annotation_map);
 
-  template <typename TypeName>
-  std::unique_ptr<const TypeName> CastUniquePtr(std::unique_ptr<const ResolvedNode> node) {
-    return absl::WrapUnique(static_cast<const TypeName*>(node.release()));
-  }
-
-  template <typename ExpectedReturnT>
-  absl::StatusOr<std::unique_ptr<const ExpectedReturnT>> Dispatch(
-      std::unique_ptr<const ResolvedNode> node) {
-    GOOGLESQL_RETURN_IF_NOT_ENOUGH_STACK("Resolved AST nested too deeply.");
-    GOOGLESQL_RET_CHECK(node != nullptr);
-    absl::StatusOr<std::unique_ptr<const ResolvedNode>> visited_node;
-    switch(node->node_kind()) {
-# for node in nodes if not node.is_abstract
-      case {{node.name}}::TYPE: {
-        if constexpr (std::is_base_of_v<ResolvedNode,
-                                        {{node.name}}>) {
-          {# This is the only branch that should happen in practice, but the
-           # compiler doesn't know this.
-           #}
-          visited_node = DefaultVisit(CastUniquePtr<{{node.name}}>(std::move(node)));
-        }
-        break;
-      }
-# endfor
-      default:
-        GOOGLESQL_RET_CHECK_FAIL() << "could not dispatch node of type "
-                         << node->node_kind_string();
-        break;
-    }
-    return VerifyType<ExpectedReturnT>(std::move(visited_node));
-  }
-
-  virtual absl::Status PreVisitResolvedColumn(const ResolvedColumn&) {
-    return absl::OkStatus();
-  }
-
-  // Rewrite a ResolvedColumn. The default behavior returns it as is.
-  // Overrides may be necessary when a visitor needs to remap columns.
-  virtual absl::StatusOr<ResolvedColumn> PostVisitResolvedColumn(
-      const ResolvedColumn& column) {
-    return column;
-  }
-
-  // Pre-visits an AnnotatedType.
-  //
-  // This is called during the traversal of `type` fields.
-  //
-  // If the `type` is in a subclass of ResolvedExpr, `annotation_map` will
-  // contain its `type_notation_map` (which may be nullptr).
-  //
-  // Otherwise, `annotation_map` will be `std::nullopt`.
-  virtual absl::Status PreVisitAnnotatedType(
+  absl::StatusOr<std::unique_ptr<const ResolvedNode>> DispatchNode(
+      std::unique_ptr<const ResolvedNode> node) final;
+  absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+  DispatchNodeInCorrelationScope(
+      std::unique_ptr<const ResolvedNode> node,
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list,
+      NodeTypeVerifier verify_type) final;
+  absl::StatusOr<ResolvedColumn> VisitColumn(ResolvedColumn column) final;
+  absl::StatusOr<AnnotatedType> VisitAnnotatedType(
       const Type* type,
-      std::optional<const AnnotationMap*> annotation_map) {
-    return absl::OkStatus();
-  }
+      std::optional<const AnnotationMap*> annotation_map) final;
 
-  // Rewrites an AnnotatedType.
-  //
-  // This is called during the traversal of `type` fields.
-  //
-  // If the `type` is in a subclass of ResolvedExpr, `annotation_map` will
-  // contain the its `type_notation_map` (which may be nullptr).
-  //
-  // Otherwise, `annotation_map` will be `std::nullopt`, meaning this Type
-  // does not have an associated AnnotationMap.
-  //
-  // If `annotation_map` was `std::nullopt`, the returned `AnnotatedType` must
-  // have a nullptr `annotation_map`.
-  virtual absl::StatusOr<AnnotatedType> PostVisitAnnotatedType(
-      const Type* type,
-      std::optional<const AnnotationMap*> annotation_map) {
-    return AnnotatedType(type, annotation_map.value_or(nullptr));
-  }
-
-  // Current nesting depth of active correlation scopes (0 outside any
-  // correlation boundary, 1 inside the outermost boundary, etc.). Managed
-  // solely by VisitCorrelationChild() via RAII so subclasses can read it via
-  // correlation_scope_depth() without mutating it.
-  int correlation_scope_depth_ = 0;
+{{ rewrite_visitor_private_hooks(with_data=False) }}
 };
 
 }  // namespace googlesql

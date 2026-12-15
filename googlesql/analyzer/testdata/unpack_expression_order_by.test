@@ -843,3 +843,168 @@ SELECT
     ORDER BY a_1) AS a_2
 FROM
   UNNEST(ARRAY< INT64 >[2, 1] AS a_1);
+==
+
+SELECT b FROM TestStructValueTable ORDER BY **COLUMNS(['a'])
+--
+QueryStmt
++-output_column_list=
+| +-$query.b#2 AS b [STRING]
++-query=
+  +-OrderByScan
+    +-column_list=[$query.b#2]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[TestStructValueTable.value#1, $query.b#2, $orderby.$orderbycol1#3]
+    |   +-expr_list=
+    |   | +-$orderbycol1#3 :=
+    |   |   +-GetStructField
+    |   |     +-type=INT32
+    |   |     +-expr=
+    |   |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    |   |     +-field_idx=0
+    |   +-input_scan=
+    |     +-ProjectScan
+    |       +-column_list=[TestStructValueTable.value#1, $query.b#2]
+    |       +-expr_list=
+    |       | +-b#2 :=
+    |       |   +-GetStructField
+    |       |     +-type=STRING
+    |       |     +-expr=
+    |       |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    |       |     +-field_idx=1
+    |       +-input_scan=
+    |         +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT32, column=$orderby.$orderbycol1#3)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  projectscan_6.a_3 AS b
+FROM
+  (
+    SELECT
+      projectscan_4.a_1 AS a_1,
+      projectscan_4.a_3 AS a_3,
+      projectscan_4.a_1.a AS a_5
+    FROM
+      (
+        SELECT
+          teststructvaluetable_2.a_1 AS a_1,
+          teststructvaluetable_2.a_1.b AS a_3
+        FROM
+          (
+            SELECT
+              TestStructValueTable AS a_1
+            FROM
+              TestStructValueTable
+          ) AS teststructvaluetable_2
+      ) AS projectscan_4
+  ) AS projectscan_6
+ORDER BY projectscan_6.a_5;
+==
+
+FROM TestStructValueTable
+|> ORDER BY **COLUMNS(['a'])
+--
+QueryStmt
++-output_column_list=
+| +-TestStructValueTable.value#1 AS `$value` [STRUCT<a INT32, b STRING>]
++-is_value_table=TRUE
++-query=
+  +-OrderByScan
+    +-column_list=[TestStructValueTable.value#1]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[TestStructValueTable.value#1, $orderby.$orderbycol1#2]
+    |   +-expr_list=
+    |   | +-$orderbycol1#2 :=
+    |   |   +-GetStructField
+    |   |     +-type=INT32
+    |   |     +-expr=
+    |   |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    |   |     +-field_idx=0
+    |   +-input_scan=
+    |     +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT32, column=$orderby.$orderbycol1#2)
+
+[SQLBUILDER_OUTPUT]
+SELECT AS VALUE
+  projectscan_4.a_1 AS a_1
+FROM
+  (
+    SELECT
+      teststructvaluetable_2.a_1 AS a_1,
+      teststructvaluetable_2.a_1.a AS a_3
+    FROM
+      (
+        SELECT
+          TestStructValueTable AS a_1
+        FROM
+          TestStructValueTable
+      ) AS teststructvaluetable_2
+  ) AS projectscan_4
+ORDER BY projectscan_4.a_3;
+==
+
+SELECT ARRAY_AGG(b ORDER BY **COLUMNS(['a']))
+FROM TestStructValueTable
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#3 AS `$col1` [ARRAY<STRING>]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#3]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#3]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[TestStructValueTable.value#1, $orderby.$orderbycol1#2]
+        |   +-expr_list=
+        |   | +-$orderbycol1#2 :=
+        |   |   +-GetStructField
+        |   |     +-type=INT32
+        |   |     +-expr=
+        |   |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+        |   |     +-field_idx=0
+        |   +-input_scan=
+        |     +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
+        +-aggregate_list=
+          +-$agg1#3 :=
+            +-AggregateFunctionCall(GoogleSQL:array_agg(STRING) -> ARRAY<STRING>)
+              +-GetStructField
+              | +-type=STRING
+              | +-expr=
+              | | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+              | +-field_idx=1
+              +-order_by_item_list=
+                +-OrderByItem
+                  +-column_ref=
+                    +-ColumnRef(type=INT32, column=$orderby.$orderbycol1#2)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_AGG(projectscan_4.a_1.b
+    ORDER BY projectscan_4.a_3) AS a_5
+FROM
+  (
+    SELECT
+      teststructvaluetable_2.a_1 AS a_1,
+      teststructvaluetable_2.a_1.a AS a_3
+    FROM
+      (
+        SELECT
+          TestStructValueTable AS a_1
+        FROM
+          TestStructValueTable
+      ) AS teststructvaluetable_2
+  ) AS projectscan_4;

@@ -5261,6 +5261,447 @@ TEST(MacroExpanderTest,
                                     "and local macro")))))));
 }
 
+struct ModuleMacroInsideStringLiteralTestCase {
+  std::string test_name;
+  absl::string_view input;
+  bool is_strict;
+  absl::string_view expected_output;
+  bool expected_has_module_macro_expanded = false;
+};
+
+class ModuleMacroInsideStringLiteralTest
+    : public testing::TestWithParam<ModuleMacroInsideStringLiteralTestCase> {};
+
+TEST_P(ModuleMacroInsideStringLiteralTest, ExpandsMacroInsideStringLiteral) {
+  const auto& test_case = GetParam();
+  FakeModuleCatalog catalog;
+  RegisterMacros(
+      "DEFINE MACRO local_m 42;\n"
+      "DEFINE MACRO m 42;",
+      catalog);
+
+  FakeModuleCatalog imported;
+  RegisterModuleMacros(
+      "DEFINE PRIVATE MACRO priv_helper 42;\n"
+      "DEFINE PUBLIC MACRO public_m 42;\n"
+      "DEFINE PUBLIC MACRO public_uses_priv $priv_helper();\n"
+      "DEFINE PRIVATE MACRO private_m 43;\n"
+      "DEFINE PUBLIC MACRO foo 43;",
+      imported);
+
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("mod", &imported));
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("m", &imported));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros(test_case.input, catalog, test_case.is_strict));
+  EXPECT_EQ(TokensToString(output.expanded_tokens), test_case.expected_output);
+  EXPECT_EQ(output.has_module_macro_expanded,
+            test_case.expected_has_module_macro_expanded);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ModuleMacroInsideStringLiteralTests, ModuleMacroInsideStringLiteralTest,
+    ValuesIn(std::vector<ModuleMacroInsideStringLiteralTestCase>{
+        {"ValidPublicMacro", "'$mod.public_m()'", /*is_strict=*/false, "'42'",
+         /*expected_has_module_macro_expanded=*/true},
+        {"ValidPublicMacroWithoutParens", "'$mod.public_m'",
+         /*is_strict=*/false, "'42'",
+         /*expected_has_module_macro_expanded=*/true},
+        {"PublicMacroCallingPrivateHelper", "'$mod.public_uses_priv()'",
+         /*is_strict=*/false, "'42'",
+         /*expected_has_module_macro_expanded=*/true},
+        {"MissingMacro", "'$mod.missing()'", /*is_strict=*/false,
+         "'$mod.missing()'", /*expected_has_module_macro_expanded=*/false},
+        {"MissingMacroWithoutParens", "'$mod.missing'", /*is_strict=*/false,
+         "'$mod.missing'", /*expected_has_module_macro_expanded=*/false},
+        {"PrivateMacro", "'$mod.private_m()'", /*is_strict=*/false,
+         "'$mod.private_m()'", /*expected_has_module_macro_expanded=*/false},
+        {"PrivateMacroWithoutParens", "'$mod.private_m'", /*is_strict=*/false,
+         "'$mod.private_m'", /*expected_has_module_macro_expanded=*/false},
+        {"TrailingDotWithoutMemberName", "'$mod.'", /*is_strict=*/false,
+         "'$mod.'", /*expected_has_module_macro_expanded=*/false},
+        {"StrictModeSkipsExpansion", "'$mod.public_m()'", /*is_strict=*/true,
+         "'$mod.public_m()'", /*expected_has_module_macro_expanded=*/false},
+        {"StrictModeSkipsQuotedArg", "'$mod.public_m(\"x\")'",
+         /*is_strict=*/true, "'$mod.public_m(\"x\")'",
+         /*expected_has_module_macro_expanded=*/false},
+        {"StrictModeSkipsNestedParens", "'$mod.public_m(a(b))'",
+         /*is_strict=*/true, "'$mod.public_m(a(b))'",
+         /*expected_has_module_macro_expanded=*/false},
+        {"StrictModeSkipsUnclosedParen", "'$mod.public_m('", /*is_strict=*/true,
+         "'$mod.public_m('", /*expected_has_module_macro_expanded=*/false},
+        {"LocalMacroValidExpansion", "'$local_m()'", /*is_strict=*/false,
+         "'42'", /*expected_has_module_macro_expanded=*/false},
+        {"LocalOnlyDottedWithoutParens", "'$local_m.foo'", /*is_strict=*/false,
+         "'42.foo'", /*expected_has_module_macro_expanded=*/false},
+        {"LocalOnlyDottedWithParens", "'$local_m.foo()'", /*is_strict=*/false,
+         "'42.foo()'", /*expected_has_module_macro_expanded=*/false},
+        {"LocalOnlyDottedNonIdentifier", "'$local_m.1'", /*is_strict=*/false,
+         "'42.1'", /*expected_has_module_macro_expanded=*/false},
+        {"CollisionWithParensPrefersModuleMacro", "'$m.foo()'",
+         /*is_strict=*/false, "'43'",
+         /*expected_has_module_macro_expanded=*/true},
+        {"CollisionWithoutParensPrefersLocalMacro", "'$m.foo'",
+         /*is_strict=*/false, "'42.foo'",
+         /*expected_has_module_macro_expanded=*/false},
+        {"CollisionWithParensFallsBackToLocalOnMissing", "'$m.missing()'",
+         /*is_strict=*/false, "'42.missing()'",
+         /*expected_has_module_macro_expanded=*/false},
+        {"CollisionWithParensFallsBackToLocalOnPrivate", "'$m.private_m()'",
+         /*is_strict=*/false, "'42.private_m()'",
+         /*expected_has_module_macro_expanded=*/false},
+        {"AdjacentModuleMacrosAndSurroundingText",
+         "'prefix $mod.public_m()$mod.foo() suffix'", /*is_strict=*/false,
+         "'prefix 4243 suffix'", /*expected_has_module_macro_expanded=*/true},
+    }),
+    [](const testing::TestParamInfo<
+        ModuleMacroInsideStringLiteralTest::ParamType>& info) {
+      return info.param.test_name;
+    });
+
+struct UnparenthesizedMacroArgInsideStringLiteralTestCase {
+  std::string test_name;
+  absl::string_view input;
+  absl::string_view expected_output;
+};
+
+class UnparenthesizedMacroArgInsideStringLiteralTest
+    : public testing::TestWithParam<
+          UnparenthesizedMacroArgInsideStringLiteralTestCase> {};
+
+TEST_P(UnparenthesizedMacroArgInsideStringLiteralTest,
+       ExpandsInnerMacroArgWithoutParentheses) {
+  const auto& test_case = GetParam();
+  FakeModuleCatalog catalog;
+  RegisterMacros("DEFINE MACRO local_m $1;\nDEFINE MACRO a 42;", catalog);
+
+  FakeModuleCatalog imported;
+  RegisterModuleMacros(
+      "DEFINE PUBLIC MACRO public_m $1;\n"
+      "DEFINE PUBLIC MACRO mod_a 43;\n"
+      "DEFINE PRIVATE MACRO private_m 44;",
+      imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("mod", &imported));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros(test_case.input, catalog, /*is_strict=*/false));
+  EXPECT_EQ(TokensToString(output.expanded_tokens), test_case.expected_output);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    UnparenthesizedMacroArgInsideStringLiteralTests,
+    UnparenthesizedMacroArgInsideStringLiteralTest,
+    ValuesIn(std::vector<UnparenthesizedMacroArgInsideStringLiteralTestCase>{
+        {"LocalMacroWithLocalArg", "'$local_m($a)'", "'42'"},
+        {"ModuleMacroWithLocalArg", "'$mod.public_m($a)'", "'42'"},
+        {"ModuleMacroWithModuleArg", "'$mod.public_m($mod.mod_a)'", "'43'"},
+        {"UnknownModuleWithNestedParens", "'$unknown.func(a(b))'",
+         "'$unknown.func(a(b))'"},
+        {"UnknownModuleWithQuotedArg", "'$unknown.func(\"x\")'",
+         "'$unknown.func(\"x\")'"},
+        {"PrivateModuleMacroWithNestedParens", "'$mod.private_m(a(b))'",
+         "'$mod.private_m(a(b))'"},
+    }),
+    [](const testing::TestParamInfo<
+        UnparenthesizedMacroArgInsideStringLiteralTest::ParamType>& info) {
+      return info.param.test_name;
+    });
+
+struct ParenthesizedMacroArgInsideStringLiteralErrorTestCase {
+  std::string test_name;
+  absl::string_view input;
+};
+
+class ParenthesizedMacroArgInsideStringLiteralErrorTest
+    : public testing::TestWithParam<
+          ParenthesizedMacroArgInsideStringLiteralErrorTestCase> {};
+
+TEST_P(ParenthesizedMacroArgInsideStringLiteralErrorTest,
+       RejectsNestedParenthesizedMacroArgInsideStringLiteral) {
+  const auto& test_case = GetParam();
+  FakeModuleCatalog catalog;
+  RegisterMacros("DEFINE MACRO local_m $1;\nDEFINE MACRO a 42;", catalog);
+
+  FakeModuleCatalog imported;
+  RegisterModuleMacros(
+      "DEFINE PUBLIC MACRO public_m $1;\nDEFINE PUBLIC MACRO mod_a 43;",
+      imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("mod", &imported));
+
+  EXPECT_THAT(
+      ExpandMacros(test_case.input, catalog, /*is_strict=*/false),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Nested macro argument lists inside literals are not "
+                         "allowed")));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ParenthesizedMacroArgInsideStringLiteralErrorTests,
+    ParenthesizedMacroArgInsideStringLiteralErrorTest,
+    ValuesIn(std::vector<ParenthesizedMacroArgInsideStringLiteralErrorTestCase>{
+        {"LocalMacroWithParenthesizedLocalArg", "'$local_m($a())'"},
+        {"ModuleMacroWithParenthesizedLocalArg", "'$mod.public_m($a())'"},
+        {"ModuleMacroWithParenthesizedModuleArg",
+         "'$mod.public_m($mod.mod_a())'"},
+    }),
+    [](const testing::TestParamInfo<
+        ParenthesizedMacroArgInsideStringLiteralErrorTest::ParamType>& info) {
+      return info.param.test_name;
+    });
+
+TEST(MacroExpanderTest, ModuleMacroInsideStringLiteralPropagatesCatalogError) {
+  FailingGetCatalog failing;
+  EXPECT_THAT(
+      ExpandMacros("'$mod.public_m()'", failing, /*is_strict=*/false),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("GetCatalog failure")));
+}
+
+TEST(MacroExpanderTest,
+     StrictModeModuleMacroInsideStringLiteralDoesNotQueryCatalog) {
+  FailingGetCatalog failing;
+  EXPECT_THAT(
+      ExpandMacros("'$mod.public_m()'", failing, /*is_strict=*/true),
+      IsOkAndHolds(AllOf(
+          TokensEq(std::vector<TokenWithLocation>{
+              {Token::STRING_LITERAL, MakeLocation(0, 17), "'$mod.public_m()'",
+               ""},
+              {Token::EOI, MakeLocation(17, 17), "", ""}}),
+          HasWarnings(ElementsAre(StatusIs(
+              _, Eq("Macro expansion in literals is deprecated. Strict mode "
+                    "does not expand literals [at top_file.sql:1:2]")))))));
+}
+
+TEST(MacroExpanderTest,
+     StrictModeUnknownModuleMacroInsideStringLiteralEmitsWarning) {
+  FakeModuleCatalog catalog;
+  EXPECT_THAT(
+      ExpandMacros("'$unknown.foo()'", catalog, /*is_strict=*/true),
+      IsOkAndHolds(HasWarnings(ElementsAre(StatusIs(
+          _, Eq("Macro expansion in literals is deprecated. Strict mode does "
+                "not expand literals [at top_file.sql:1:2]"))))));
+}
+
+TEST(MacroExpanderTest,
+     LenientModeUnknownModuleMacroInsideStringLiteralEmitsWarnings) {
+  FakeModuleCatalog catalog;
+  EXPECT_THAT(
+      ExpandMacros("'$unknown.foo'", catalog, /*is_strict=*/false),
+      IsOkAndHolds(AllOf(
+          TokensEq(std::vector<TokenWithLocation>{
+              {Token::STRING_LITERAL, MakeLocation(1, 9), "'$unknown.foo'", ""},
+              {Token::EOI, MakeLocation(14, 14), "", ""}}),
+          HasWarnings(ElementsAre(
+              StatusIs(
+                  _, Eq("Macro expansion in literals is deprecated. Strict "
+                        "mode does not expand literals [at top_file.sql:1:2]")),
+              StatusIs(_, HasSubstr("Macro 'unknown' not found.")))))));
+}
+
+TEST(MacroExpanderTest,
+     LenientModePrivateModuleMacroInsideStringLiteralEmitsWarnings) {
+  FakeModuleCatalog catalog;
+  FakeModuleCatalog imported;
+  RegisterModuleMacros("DEFINE PRIVATE MACRO private_m 42;", imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("mod", &imported));
+
+  EXPECT_THAT(
+      ExpandMacros("'$mod.private_m()'", catalog, /*is_strict=*/false),
+      IsOkAndHolds(AllOf(
+          TokensEq(std::vector<TokenWithLocation>{
+              {Token::STRING_LITERAL, MakeLocation(0, 18), "'$mod.private_m()'",
+               ""},
+              {Token::EOI, MakeLocation(18, 18), "", ""}}),
+          HasWarnings(ElementsAre(
+              StatusIs(
+                  _, Eq("Macro expansion in literals is deprecated. Strict "
+                        "mode does not expand literals [at top_file.sql:1:2]")),
+              StatusIs(_, HasSubstr("Macro 'private_m' is marked PRIVATE in "
+                                    "module 'mod'")))))));
+}
+
+TEST(MacroExpanderTest,
+     LenientModeMissingModuleMacroInsideStringLiteralEmitsWarnings) {
+  FakeModuleCatalog catalog;
+  FakeModuleCatalog imported;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO public_m 42;", imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("mod", &imported));
+
+  EXPECT_THAT(
+      ExpandMacros("'$mod.publc_m()'", catalog, /*is_strict=*/false),
+      IsOkAndHolds(AllOf(
+          TokensEq(std::vector<TokenWithLocation>{
+              {Token::STRING_LITERAL, MakeLocation(0, 16), "'$mod.publc_m()'",
+               ""},
+              {Token::EOI, MakeLocation(16, 16), "", ""}}),
+          HasWarnings(ElementsAre(
+              StatusIs(
+                  _, Eq("Macro expansion in literals is deprecated. Strict "
+                        "mode does not expand literals [at top_file.sql:1:2]")),
+              StatusIs(_, HasSubstr("Macro 'publc_m' not found in module "
+                                    "'mod'")))))));
+}
+
+TEST(MacroExpanderTest,
+     LenientModeCollisionWithParensEmitsNameConflictWarning) {
+  FakeModuleCatalog catalog;
+  RegisterMacros("DEFINE MACRO m 42;", catalog);
+  FakeModuleCatalog imported;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO foo 43;", imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("m", &imported));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros("'$m.foo()'", catalog, /*is_strict=*/false));
+  EXPECT_EQ(TokensToString(output.expanded_tokens), "'43'");
+  EXPECT_TRUE(output.has_module_macro_expanded);
+  EXPECT_THAT(output.warnings,
+              Contains(StatusIs(
+                  _, HasSubstr("Name conflict between imported module 'm'"))));
+}
+
+TEST(MacroExpanderTest,
+     LenientModeCollisionWithoutParensEmitsNameConflictWarning) {
+  FakeModuleCatalog catalog;
+  RegisterMacros("DEFINE MACRO m 42;", catalog);
+  FakeModuleCatalog imported;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO foo 43;", imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("m", &imported));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(ExpansionOutput output,
+                       ExpandMacros("'$m.foo'", catalog, /*is_strict=*/false));
+  EXPECT_EQ(TokensToString(output.expanded_tokens), "'42.foo'");
+  EXPECT_FALSE(output.has_module_macro_expanded);
+  EXPECT_THAT(output.warnings,
+              Contains(StatusIs(
+                  _, HasSubstr("Name conflict between imported module 'm'"))));
+}
+
+TEST(MacroExpanderTest, LenientModeMixedCaseModuleAliasInsideStringLiteral) {
+  FakeModuleCatalog catalog;
+  FakeModuleCatalog imported;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO foo 43;", imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("M", &imported));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros("'$m.foo()'", catalog, /*is_strict=*/false));
+  EXPECT_EQ(TokensToString(output.expanded_tokens), "'43'");
+  EXPECT_TRUE(output.has_module_macro_expanded);
+}
+
+TEST(MacroExpanderTest, LenientModeParensBeforeDotDisambiguatesLocalMacro) {
+  FakeModuleCatalog catalog;
+  RegisterMacros("DEFINE MACRO m 42;", catalog);
+  FakeModuleCatalog imported;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO foo 43;", imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("m", &imported));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros("'$m().foo'", catalog, /*is_strict=*/false));
+  EXPECT_EQ(TokensToString(output.expanded_tokens), "'42.foo'");
+  EXPECT_FALSE(output.has_module_macro_expanded);
+}
+
+TEST(MacroExpanderTest,
+     LenientModeParameterizedModuleMacroInsideStringLiteral) {
+  FakeModuleCatalog catalog;
+  FakeModuleCatalog imported;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO add $1 + $2;", imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("mod", &imported));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros("'$mod.add(1, 2)'", catalog, /*is_strict=*/false));
+  EXPECT_EQ(TokensToString(output.expanded_tokens), "'1 + 2'");
+  EXPECT_TRUE(output.has_module_macro_expanded);
+}
+
+TEST(MacroExpanderTest,
+     LenientModeModuleMacroAsLocalMacroArgInsideStringLiteral) {
+  FakeModuleCatalog catalog;
+  RegisterMacros("DEFINE MACRO local_id $1;", catalog);
+  FakeModuleCatalog imported;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO mod_a 99;", imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("mod", &imported));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros("'$local_id($mod.mod_a)'", catalog, /*is_strict=*/false));
+  EXPECT_EQ(TokensToString(output.expanded_tokens), "'99'");
+  EXPECT_TRUE(output.has_module_macro_expanded);
+}
+
+TEST(MacroExpanderTest,
+     LenientModePrivateModuleMacroArgInsideModuleMacroLiteralErrors) {
+  FakeModuleCatalog catalog;
+  FakeModuleCatalog imported;
+  RegisterModuleMacros(
+      "DEFINE PUBLIC MACRO id $1;\nDEFINE PRIVATE MACRO private_m 43;",
+      imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("mod", &imported));
+
+  EXPECT_THAT(
+      ExpandMacros("'$mod.id($mod.private_m)'", catalog, /*is_strict=*/false),
+      StatusIs(
+          absl::StatusCode::kInvalidArgument,
+          HasSubstr("Macro 'private_m' is marked PRIVATE in module 'mod'")));
+}
+
+TEST(MacroExpanderTest, LenientModeBytesLiteralExpandsModuleMacro) {
+  FakeModuleCatalog catalog;
+  FakeModuleCatalog imported;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO public_m 42;", imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("mod", &imported));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros("b'$mod.public_m()'", catalog, /*is_strict=*/false));
+  EXPECT_EQ(TokensToString(output.expanded_tokens), "b'42'");
+  EXPECT_TRUE(output.has_module_macro_expanded);
+}
+
+TEST(MacroExpanderTest, LenientModeRawLiteralExpandsModuleMacro) {
+  FakeModuleCatalog catalog;
+  FakeModuleCatalog imported;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO public_m 42;", imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("mod", &imported));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros("r'$mod.public_m()'", catalog, /*is_strict=*/false));
+  EXPECT_EQ(TokensToString(output.expanded_tokens), "r'42'");
+  EXPECT_TRUE(output.has_module_macro_expanded);
+}
+
+TEST(MacroExpanderTest, LenientModeBacktickedLiteralExpandsModuleMacro) {
+  FakeModuleCatalog catalog;
+  FakeModuleCatalog imported;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO public_m 42;", imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("mod", &imported));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros("`$mod.public_m()`", catalog, /*is_strict=*/false));
+  EXPECT_EQ(TokensToString(output.expanded_tokens), "`42`");
+  EXPECT_TRUE(output.has_module_macro_expanded);
+}
+
+TEST(MacroExpanderTest, ModuleMacroExpandingToStringLiteral) {
+  FakeModuleCatalog catalog;
+  FakeModuleCatalog imported;
+  RegisterModuleMacros("DEFINE PUBLIC MACRO str_m '42';", imported);
+  GOOGLESQL_ASSERT_OK(catalog.AddModule("mod", &imported));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      ExpansionOutput output,
+      ExpandMacros("$mod.str_m()", catalog, /*is_strict=*/false));
+  EXPECT_EQ(TokensToString(output.expanded_tokens), "'42'");
+  EXPECT_TRUE(output.has_module_macro_expanded);
+}
+
 }  // namespace macros
 }  // namespace parser
 }  // namespace googlesql

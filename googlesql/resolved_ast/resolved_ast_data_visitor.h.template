@@ -1,0 +1,179 @@
+//
+// Copyright 2019 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+{% from './resolved_ast_visitor_methods.h.template.import' import visitor_methods %}
+// resolved_ast_data_visitor.h GENERATED FROM resolved_ast_data_visitor.h.template
+#ifndef GOOGLESQL_RESOLVED_AST_RESOLVED_AST_DATA_VISITOR_H_
+#define GOOGLESQL_RESOLVED_AST_RESOLVED_AST_DATA_VISITOR_H_
+
+#include <memory>
+#include <type_traits>
+#include <utility>
+
+#include "googlesql/public/type.h"
+#include "googlesql/resolved_ast/resolved_ast.h"
+#include "googlesql/resolved_ast/resolved_ast_visitor.h"
+#include "googlesql/resolved_ast/resolved_column.h"
+#include "googlesql/resolved_ast/resolved_node.h"
+#include "absl/status/status.h"
+#include "googlesql/base/status_macros.h"
+#include "absl/status/statusor.h"
+#include "absl/types/span.h"
+#include "googlesql/base/ret_check.h"
+
+namespace googlesql {
+
+// A ResolvedASTVisitor which allows subclasses to pass scoped local `DataT`
+// state between parent and child nodes without maintaining a manual stack.
+//
+// Usage:
+//
+// - Start traversal via `VisitAll(root)` (allocates a default-constructed
+//   `DataT` on the heap and returns it) or `VisitAll(root, data)` (uses
+//   caller-owned `data`, which outlives `VisitAll`).
+//
+// - `EnterCorrelationScope` / `ExitCorrelationScope` also support scoped
+//   `DataT` layers; see `EnterCorrelationScope()` below.
+//
+// Example (tracking state from the nearest enclosing ResolvedAggregateScan
+// without storing any fields on the visitor):
+//   struct AggScope {
+//     bool has_group_by = false;
+//   };
+//   class MyVisitor : public ResolvedASTDataVisitor<AggScope> {
+//    public:
+//     absl::Status VisitResolvedAggregateScan(
+//         const ResolvedAggregateScan* node, AggScope& data) override {
+//       auto scope = std::make_unique<AggScope>();
+//       scope->has_group_by = !node->group_by_list().empty();
+//       return DefaultVisit(node, *scope);
+//     }
+//
+//     absl::Status VisitResolvedAggregateFunctionCall(
+//         const ResolvedAggregateFunctionCall* node, AggScope& data) override {
+//       // `data.has_group_by` reflects the nearest enclosing
+//       // ResolvedAggregateScan.
+//       ...
+//       return DefaultVisit(node, data);
+//     }
+//   };
+template <typename DataT>
+class ResolvedASTDataVisitor {
+  static_assert(!std::is_void_v<DataT>,
+                "Use ResolvedASTVisitor instead of "
+                "ResolvedASTDataVisitor<void>");
+
+ public:
+  using Options = ResolvedASTVisitor::Options;
+
+  ResolvedASTDataVisitor() : adapter_(this) {}
+  explicit ResolvedASTDataVisitor(Options options) : adapter_(this, options) {}
+  ResolvedASTDataVisitor(const ResolvedASTDataVisitor&) = delete;
+  ResolvedASTDataVisitor& operator=(const ResolvedASTDataVisitor&) = delete;
+  virtual ~ResolvedASTDataVisitor() = default;
+
+  // Allocates a default-constructed `DataT` on the heap, visits `node` with
+  // it, and returns it.
+  absl::StatusOr<std::unique_ptr<DataT>> VisitAll(const ResolvedNode* node) {
+    auto data = std::make_unique<DataT>();
+    GOOGLESQL_RETURN_IF_ERROR(Visit(node, *data));
+    return data;
+  }
+
+  // Visits `node` with caller-owned `data`. `data` is not owned by this
+  // visitor and remains alive after `VisitAll` returns.
+  absl::Status VisitAll(const ResolvedNode* node, DataT& data) {
+    return Visit(node, data);
+  }
+
+  // Dispatches `node` to its concrete Visit<NodeKind>(node, data) method.
+  absl::Status Visit(const ResolvedNode* node, DataT& data) {
+    GOOGLESQL_RET_CHECK(node != nullptr);
+    DataT* prev_data = current_data_;
+    current_data_ = &data;
+    absl::Status status = node->Accept(&adapter_);
+    current_data_ = prev_data;
+    return status;
+  }
+
+  // Visits all direct children of `node`, passing `data` to each.
+  absl::Status ChildrenAccept(const ResolvedNode* node, DataT& data) {
+    GOOGLESQL_RET_CHECK(node != nullptr);
+    DataT* prev_data = current_data_;
+    current_data_ = &data;
+    absl::Status status = node->ChildrenAccept(&adapter_);
+    current_data_ = prev_data;
+    return status;
+  }
+
+{{ visitor_methods(nodes, with_data=True) }}
+
+ private:
+  class Adapter final : public ResolvedASTVisitor {
+   public:
+    explicit Adapter(ResolvedASTDataVisitor* owner) : owner_(owner) {}
+    Adapter(ResolvedASTDataVisitor* owner, Options options)
+        : ResolvedASTVisitor(options), owner_(owner) {}
+
+    using ResolvedASTVisitor::DefaultVisit;
+
+    absl::Status DefaultVisit(const ResolvedColumn& column) override {
+      GOOGLESQL_RET_CHECK(owner_->current_data_ != nullptr);
+      return owner_->DefaultVisit(column, *owner_->current_data_);
+    }
+
+    absl::Status DefaultVisit(const Type* type) override {
+      GOOGLESQL_RET_CHECK(owner_->current_data_ != nullptr);
+      return owner_->DefaultVisit(type, *owner_->current_data_);
+    }
+
+# for node in nodes if not node.is_abstract
+    absl::Status Visit{{node.name}}(const {{node.name}}* node) override {
+      GOOGLESQL_RET_CHECK(owner_->current_data_ != nullptr);
+      return owner_->Visit{{node.name}}(node, *owner_->current_data_);
+    }
+# endfor
+
+   private:
+    absl::Status VisitCorrelationChild(
+        const ResolvedNode* child,
+        absl::Span<const std::unique_ptr<const ResolvedColumnRef>>
+            parameter_list) override {
+      DataT* enclosing_data = owner_->current_data_;
+      GOOGLESQL_RET_CHECK(enclosing_data != nullptr);
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          std::unique_ptr<DataT> local_data,
+          owner_->EnterCorrelationScope(parameter_list, *enclosing_data));
+      DataT& active_data =
+          local_data != nullptr ? *local_data : *enclosing_data;
+      owner_->current_data_ = &active_data;
+      absl::Status status = child->Accept(this);
+      owner_->current_data_ = enclosing_data;
+      GOOGLESQL_RETURN_IF_ERROR(status);
+      return owner_->ExitCorrelationScope(
+          parameter_list, *enclosing_data, std::move(local_data));
+    }
+
+    ResolvedASTDataVisitor* owner_;
+  };
+
+  Adapter adapter_;
+  DataT* current_data_ = nullptr;
+};
+
+}  // namespace googlesql
+
+#endif  // GOOGLESQL_RESOLVED_AST_RESOLVED_AST_DATA_VISITOR_H_

@@ -287,6 +287,9 @@ absl::StatusOr<ConstnessLevel> GetConstnessLevel(const ResolvedNode* node) {
     // non-deterministic.
     case RESOLVED_ESTIMATOR_FUNCTION_CALL:
     case RESOLVED_ARRAY_AGGREGATE:
+    // ResolvedArraySortExpr introduces new column ids, so it is conservatively
+    // non-constant, consistent with IsConstantExpression().
+    case RESOLVED_ARRAY_SORT_EXPR:
     case RESOLVED_AGGREGATE_SCAN:
     case RESOLVED_ANALYTIC_SCAN: {
       return ConstnessLevel::kNotConst;
@@ -300,36 +303,35 @@ absl::StatusOr<ConstnessLevel> GetConstnessLevel(const ResolvedNode* node) {
   }
 }
 
-bool IsAnalysisConstant(const ResolvedNode* node) {
+namespace {
+
+// Returns true if `node`'s constness level is at most `max_allowed_level`
+// (inclusive). Higher `ConstnessLevel` values are less strict (less constant).
+bool IsConstnessLevelAtMost(const ResolvedNode* node,
+                            ConstnessLevel max_allowed_level) {
   absl::StatusOr<ConstnessLevel> constness_level = GetConstnessLevel(node);
   if (!constness_level.ok()) {
     return false;
   }
-  return constness_level.value() <= ConstnessLevel::kAnalysisConst;
+  return *constness_level <= max_allowed_level;
+}
+
+}  // namespace
+
+bool IsAnalysisConstant(const ResolvedNode* node) {
+  return IsConstnessLevelAtMost(node, ConstnessLevel::kAnalysisConst);
 }
 
 bool IsImmutableConstant(const ResolvedNode* node) {
-  absl::StatusOr<ConstnessLevel> constness_level = GetConstnessLevel(node);
-  if (!constness_level.ok()) {
-    return false;
-  }
-  return constness_level.value() <= ConstnessLevel::kImmutableConst;
+  return IsConstnessLevelAtMost(node, ConstnessLevel::kImmutableConst);
 }
 
 bool IsStableConstant(const ResolvedNode* node) {
-  absl::StatusOr<ConstnessLevel> constness_level = GetConstnessLevel(node);
-  if (!constness_level.ok()) {
-    return false;
-  }
-  return constness_level.value() <= ConstnessLevel::kStableConst;
+  return IsConstnessLevelAtMost(node, ConstnessLevel::kStableConst);
 }
 
 bool IsQueryConstant(const ResolvedNode* node) {
-  absl::StatusOr<ConstnessLevel> constness_level = GetConstnessLevel(node);
-  if (!constness_level.ok()) {
-    return false;
-  }
-  return constness_level.value() <= ConstnessLevel::kQueryConst;
+  return IsConstnessLevelAtMost(node, ConstnessLevel::kQueryConst);
 }
 
 }  // namespace googlesql

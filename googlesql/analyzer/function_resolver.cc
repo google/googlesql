@@ -1152,6 +1152,10 @@ absl::StatusOr<TypeModifiers> FunctionResolver::AdjustTypeModifiersForCast(
   if (source_type_modifiers.IsEmpty() || source_type->Equals(target_type)) {
     return source_type_modifiers;
   }
+  if (target_type->IsVariant()) {
+    // VARIANT does not carry outer type parameters or collation modifiers.
+    return TypeModifiers();
+  }
   TypeListView source_component_types = source_type->ComponentTypes();
   TypeListView target_component_types = target_type->ComponentTypes();
 
@@ -1278,6 +1282,10 @@ FunctionResolver::AdjustTypeAnnotationsForCast(
   if (AnnotationMap::IsNullOrEmpty(source_annotation_map) ||
       source_type->Equals(target_type)) {
     return source_annotation_map;
+  }
+  if (target_type->IsVariant()) {
+    // VARIANT does not carry outer type annotations.
+    return nullptr;
   }
   TypeListView source_component_types = source_type->ComponentTypes();
   TypeListView target_component_types = target_type->ComponentTypes();
@@ -3254,14 +3262,8 @@ FunctionResolver::ResolveTemplatedOrAnnotatedSQLFunctionCallInternal(
     }
   }
   function_call_info_out->reset(new TemplatedSQLFunctionCall(
-      std::move(resolved_sql_body), std::move(aggregate_base_columns)));
-
-  // Move dynamically generated functions from the child resolver to the parent
-  // resolver to ensure they are kept alive by the final AnalyzerOutput and
-  // don't become dangling pointers.
-  for (auto& generated_function : resolver->release_generated_functions()) {
-    resolver_->generated_functions_.push_back(std::move(generated_function));
-  }
+      std::move(resolved_sql_body), std::move(aggregate_base_columns),
+      resolver->release_generated_functions()));
 
   return absl::OkStatus();
 }

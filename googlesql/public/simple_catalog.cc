@@ -82,7 +82,7 @@ SimpleCatalog::SimpleCatalog(absl::string_view name, TypeFactory* type_factory)
 absl::Status SimpleCatalog::GetTable(const std::string& name,
                                      const Table** table,
                                      const FindOptions& options) {
-  absl::ReaderMutexLock l(&mutex_);
+  absl::ReaderMutexLock l(mutex_);
   *table = googlesql_base::FindPtrOrNull(tables_, absl::AsciiStrToLower(name));
   return absl::OkStatus();
 }
@@ -90,7 +90,7 @@ absl::Status SimpleCatalog::GetTable(const std::string& name,
 absl::Status SimpleCatalog::GetModel(const std::string& name,
                                      const Model** model,
                                      const FindOptions& options) {
-  absl::ReaderMutexLock l(&mutex_);
+  absl::ReaderMutexLock l(mutex_);
   *model = googlesql_base::FindPtrOrNull(models_, absl::AsciiStrToLower(name));
   return absl::OkStatus();
 }
@@ -98,7 +98,7 @@ absl::Status SimpleCatalog::GetModel(const std::string& name,
 absl::Status SimpleCatalog::GetConnection(const std::string& name,
                                           const Connection** connection,
                                           const FindOptions& options) {
-  absl::ReaderMutexLock l(&mutex_);
+  absl::ReaderMutexLock l(mutex_);
   *connection = googlesql_base::FindPtrOrNull(connections_, absl::AsciiStrToLower(name));
   return absl::OkStatus();
 }
@@ -106,7 +106,7 @@ absl::Status SimpleCatalog::GetConnection(const std::string& name,
 absl::Status SimpleCatalog::GetSequence(const std::string& name,
                                         const Sequence** sequence,
                                         const FindOptions& options) {
-  absl::ReaderMutexLock l(&mutex_);
+  absl::ReaderMutexLock l(mutex_);
   *sequence = googlesql_base::FindPtrOrNull(sequences_, absl::AsciiStrToLower(name));
   return absl::OkStatus();
 }
@@ -114,7 +114,7 @@ absl::Status SimpleCatalog::GetSequence(const std::string& name,
 absl::Status SimpleCatalog::GetFunction(const std::string& name,
                                         const Function** function,
                                         const FindOptions& options) {
-  absl::ReaderMutexLock l(&mutex_);
+  absl::ReaderMutexLock l(mutex_);
   *function = googlesql_base::FindPtrOrNull(functions_, absl::AsciiStrToLower(name));
   return absl::OkStatus();
 }
@@ -122,7 +122,7 @@ absl::Status SimpleCatalog::GetFunction(const std::string& name,
 absl::Status SimpleCatalog::GetTableValuedFunction(
     const std::string& name, const TableValuedFunction** function,
     const FindOptions& options) {
-  absl::ReaderMutexLock l(&mutex_);
+  absl::ReaderMutexLock l(mutex_);
   *function =
       googlesql_base::FindPtrOrNull(table_valued_functions_, absl::AsciiStrToLower(name));
   return absl::OkStatus();
@@ -131,7 +131,7 @@ absl::Status SimpleCatalog::GetTableValuedFunction(
 absl::Status SimpleCatalog::GetProcedure(const std::string& name,
                                          const Procedure** procedure,
                                          const FindOptions& options) {
-  absl::ReaderMutexLock l(&mutex_);
+  absl::ReaderMutexLock l(mutex_);
   *procedure = googlesql_base::FindPtrOrNull(procedures_, absl::AsciiStrToLower(name));
   return absl::OkStatus();
 }
@@ -140,7 +140,7 @@ absl::Status SimpleCatalog::GetType(const std::string& name, const Type** type,
                                     const FindOptions& options) {
   const google::protobuf::DescriptorPool* pool;
   {
-    absl::ReaderMutexLock l(&mutex_);
+    absl::ReaderMutexLock l(mutex_);
     // Types contained in types_ have case-insensitive names, so we lowercase
     // the name as is done in AddType.
     *type = googlesql_base::FindPtrOrNull(types_, absl::AsciiStrToLower(name));
@@ -171,7 +171,7 @@ absl::Status SimpleCatalog::GetType(const std::string& name, const Type** type,
 absl::Status SimpleCatalog::GetCatalog(const std::string& name,
                                        Catalog** catalog,
                                        const FindOptions& options) {
-  absl::ReaderMutexLock l(&mutex_);
+  absl::ReaderMutexLock l(mutex_);
   *catalog = googlesql_base::FindPtrOrNull(catalogs_, absl::AsciiStrToLower(name));
   return absl::OkStatus();
 }
@@ -179,7 +179,7 @@ absl::Status SimpleCatalog::GetCatalog(const std::string& name,
 absl::Status SimpleCatalog::GetConstant(const std::string& name,
                                         const Constant** constant,
                                         const FindOptions& options) {
-  absl::ReaderMutexLock l(&mutex_);
+  absl::ReaderMutexLock l(mutex_);
   *constant = googlesql_base::FindPtrOrNull(constants_, absl::AsciiStrToLower(name));
   return absl::OkStatus();
 }
@@ -187,7 +187,7 @@ absl::Status SimpleCatalog::GetConstant(const std::string& name,
 absl::Status SimpleCatalog::GetPropertyGraph(
     absl::string_view name, const PropertyGraph*& property_graph,
     const FindOptions& options) {
-  absl::ReaderMutexLock l(&mutex_);
+  absl::ReaderMutexLock l(mutex_);
   property_graph =
       googlesql_base::FindPtrOrNull(property_graphs_, absl::AsciiStrToLower(name));
   return absl::OkStatus();
@@ -442,36 +442,36 @@ std::string SimpleCatalog::SuggestPropertyGraphType(
 }
 
 void SimpleCatalog::AddTable(absl::string_view name, const Table* table) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   const std::string canonical_name = absl::AsciiStrToLower(name);
   googlesql_base::InsertOrDie(&global_names_, canonical_name);
   googlesql_base::InsertOrDie(&tables_, canonical_name, table);
 }
 
 void SimpleCatalog::AddModel(absl::string_view name, const Model* model) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   googlesql_base::InsertOrDie(&models_, absl::AsciiStrToLower(name), model);
 }
 
 void SimpleCatalog::AddConnection(absl::string_view name,
                                   const Connection* connection) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   googlesql_base::InsertOrDie(&connections_, absl::AsciiStrToLower(name), connection);
 }
 
 void SimpleCatalog::AddSequence(absl::string_view name,
                                 const Sequence* sequence) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   googlesql_base::InsertOrDie(&sequences_, absl::AsciiStrToLower(name), sequence);
 }
 
 void SimpleCatalog::AddType(absl::string_view name, const Type* type) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   ABSL_CHECK(types_.insert({absl::AsciiStrToLower(name), type}).second) << name;
 }
 
 void SimpleCatalog::AddCatalog(absl::string_view name, Catalog* catalog) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   AddCatalogLocked(name, catalog);
 }
 
@@ -505,7 +505,7 @@ bool SimpleCatalog::AddFunctionIfNotPresentLocked(absl::string_view name,
 
 void SimpleCatalog::AddFunction(absl::string_view name,
                                 const Function* function) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   AddFunctionLocked(name, function);
 }
 
@@ -536,7 +536,7 @@ bool SimpleCatalog::AddTableValuedFunctionIfNotPresentLocked(
 
 void SimpleCatalog::AddTableValuedFunction(
     absl::string_view name, const TableValuedFunction* function) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   AddTableValuedFunctionLocked(name, function);
 }
 
@@ -553,13 +553,13 @@ bool SimpleCatalog::AddTableValuedFunctionIfNotPresent(
 
 void SimpleCatalog::AddProcedure(absl::string_view name,
                                  const Procedure* procedure) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   googlesql_base::InsertOrDie(&procedures_, absl::AsciiStrToLower(name), procedure);
 }
 
 void SimpleCatalog::AddConstant(absl::string_view name,
                                 const Constant* constant) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   AddConstantLocked(name, constant);
 }
 
@@ -570,7 +570,7 @@ void SimpleCatalog::AddConstantLocked(absl::string_view name,
 
 void SimpleCatalog::AddPropertyGraph(absl::string_view name,
                                      const PropertyGraph* property_graph) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   AddPropertyGraphLocked(name, property_graph);
 }
 
@@ -625,13 +625,13 @@ void SimpleCatalog::AddOwnedTableForStringLiteral(
 void SimpleCatalog::AddOwnedTable(absl::string_view name,
                                   std::unique_ptr<const Table> table) {
   AddTable(name, table.get());
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   owned_tables_.push_back(std::move(table));
 }
 
 bool SimpleCatalog::AddOwnedTableIfNotPresent(
     absl::string_view name, std::unique_ptr<const Table> table) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   const std::string canonical_name = absl::AsciiStrToLower(name);
   if (!googlesql_base::InsertIfNotPresent(&global_names_, canonical_name) ||
       !googlesql_base::InsertIfNotPresent(&tables_, canonical_name, table.get())) {
@@ -648,7 +648,7 @@ void SimpleCatalog::AddOwnedTable(absl::string_view name, const Table* table) {
 void SimpleCatalog::AddOwnedModel(absl::string_view name,
                                   std::unique_ptr<const Model> model) {
   AddModel(name, model.get());
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   owned_models_.emplace_back(std::move(model));
 }
 
@@ -668,7 +668,7 @@ void SimpleCatalog::AddOwnedCatalog(absl::string_view name, Catalog* catalog) {
 
 void SimpleCatalog::AddOwnedFunction(absl::string_view name,
                                      std::unique_ptr<const Function> function) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   AddOwnedFunctionLocked(name, std::move(function));
 }
 
@@ -687,7 +687,7 @@ void SimpleCatalog::AddOwnedTableValuedFunction(
     absl::string_view name,
     std::unique_ptr<const TableValuedFunction> function) {
   AddTableValuedFunction(name, function.get());
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   owned_table_valued_functions_.emplace_back(std::move(function));
 }
 
@@ -706,13 +706,13 @@ void SimpleCatalog::AddOwnedTableValuedFunctionLocked(
 void SimpleCatalog::AddOwnedProcedure(
     absl::string_view name, std::unique_ptr<const Procedure> procedure) {
   AddProcedure(name, procedure.get());
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   owned_procedures_.push_back(std::move(procedure));
 }
 
 bool SimpleCatalog::AddOwnedProcedureIfNotPresent(
     std::unique_ptr<Procedure> procedure) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   if (!googlesql_base::InsertIfNotPresent(&procedures_,
                                absl::AsciiStrToLower(procedure->Name()),
                                procedure.get())) {
@@ -730,7 +730,7 @@ void SimpleCatalog::AddOwnedProcedure(absl::string_view name,
 void SimpleCatalog::AddOwnedConstant(absl::string_view name,
                                      std::unique_ptr<const Constant> constant) {
   AddConstant(name, constant.get());
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   owned_constants_.push_back(std::move(constant));
 }
 
@@ -746,7 +746,7 @@ void SimpleCatalog::AddPropertyGraph(const PropertyGraph* property_graph) {
 void SimpleCatalog::AddOwnedPropertyGraph(
     absl::string_view name,
     std::unique_ptr<const PropertyGraph> property_graph) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   AddPropertyGraphLocked(name, property_graph.get());
   owned_property_graphs_.push_back(std::move(property_graph));
 }
@@ -803,7 +803,7 @@ void SimpleCatalog::AddConstant(const Constant* constant) {
 
 void SimpleCatalog::AddOwnedTable(std::unique_ptr<const Table> table) {
   AddTable(table.get());
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   owned_tables_.push_back(std::move(table));
 }
 
@@ -813,7 +813,7 @@ void SimpleCatalog::AddOwnedTable(const Table* table) {
 
 void SimpleCatalog::AddOwnedModel(std::unique_ptr<const Model> model) {
   AddModel(model.get());
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   owned_models_.emplace_back(std::move(model));
 }
 
@@ -823,7 +823,7 @@ void SimpleCatalog::AddOwnedModel(const Model* model) {
 
 bool SimpleCatalog::AddOwnedModelIfNotPresent(
     std::unique_ptr<const Model> model) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   if (!googlesql_base::InsertIfNotPresent(&models_, absl::AsciiStrToLower(model->Name()),
                                model.get())) {
     return false;
@@ -833,7 +833,7 @@ bool SimpleCatalog::AddOwnedModelIfNotPresent(
 }
 
 void SimpleCatalog::AddOwnedCatalog(std::unique_ptr<Catalog> catalog) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   const std::string name = catalog->FullName();
   AddOwnedCatalogLocked(name, std::move(catalog));
 }
@@ -850,7 +850,7 @@ void SimpleCatalog::AddOwnedCatalogLocked(absl::string_view name,
 
 bool SimpleCatalog::AddOwnedCatalogIfNotPresent(
     absl::string_view name, std::unique_ptr<Catalog> catalog) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   if (catalogs_.contains(absl::AsciiStrToLower(name))) {
     return false;
   }
@@ -860,7 +860,7 @@ bool SimpleCatalog::AddOwnedCatalogIfNotPresent(
 
 void SimpleCatalog::AddOwnedFunction(std::unique_ptr<const Function> function) {
   AddFunction(function->Name(), function.get());
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   owned_functions_.push_back(std::move(function));
 }
 
@@ -870,7 +870,7 @@ void SimpleCatalog::AddOwnedFunction(const Function* function) {
 
 bool SimpleCatalog::AddOwnedFunctionIfNotPresent(
     absl::string_view name, std::unique_ptr<Function>* function) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   if (!AddFunctionIfNotPresentLocked(name, function->get())) {
     return false;
   }
@@ -886,7 +886,7 @@ bool SimpleCatalog::AddOwnedFunctionIfNotPresent(
 void SimpleCatalog::AddOwnedTableValuedFunction(
     std::unique_ptr<const TableValuedFunction> function) {
   AddTableValuedFunction(function.get());
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   owned_table_valued_functions_.push_back(std::move(function));
 }
 
@@ -898,7 +898,7 @@ void SimpleCatalog::AddOwnedTableValuedFunction(
 bool SimpleCatalog::AddOwnedTableValuedFunctionIfNotPresent(
     absl::string_view name,
     std::unique_ptr<TableValuedFunction>* table_function) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   if (!AddTableValuedFunctionIfNotPresentLocked(name, table_function->get())) {
     return false;
   }
@@ -914,14 +914,14 @@ bool SimpleCatalog::AddOwnedTableValuedFunctionIfNotPresent(
 
 bool SimpleCatalog::AddTypeIfNotPresent(absl::string_view name,
                                         const Type* type) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   return types_.insert({absl::AsciiStrToLower(name), type}).second;
 }
 
 void SimpleCatalog::AddOwnedProcedure(
     std::unique_ptr<const Procedure> procedure) {
   AddProcedure(procedure.get());
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   owned_procedures_.emplace_back(std::move(procedure));
 }
 
@@ -930,14 +930,14 @@ void SimpleCatalog::AddOwnedProcedure(const Procedure* procedure) {
 }
 
 void SimpleCatalog::AddOwnedConstant(std::unique_ptr<const Constant> constant) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   AddConstantLocked(constant->Name(), constant.get());
   owned_constants_.push_back(std::move(constant));
 }
 
 bool SimpleCatalog::AddOwnedConstantIfNotPresent(
     std::unique_ptr<const Constant> constant) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   if (!googlesql_base::InsertIfNotPresent(&constants_,
                                absl::AsciiStrToLower(constant->Name()),
                                constant.get())) {
@@ -954,20 +954,20 @@ void SimpleCatalog::AddOwnedConstant(const Constant* constant) {
 void SimpleCatalog::AddOwnedConnection(
     absl::string_view name, std::unique_ptr<const Connection> connection) {
   AddConnection(name, connection.get());
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   owned_connections_.push_back(std::move(connection));
 }
 
 void SimpleCatalog::AddOwnedConnection(
     std::unique_ptr<const Connection> connection) {
   AddConnection(connection.get());
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   owned_connections_.push_back(std::move(connection));
 }
 
 bool SimpleCatalog::AddOwnedConnectionIfNotPresent(
     std::unique_ptr<const Connection> connection) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   if (!googlesql_base::InsertIfNotPresent(&connections_,
                                absl::AsciiStrToLower(connection->Name()),
                                connection.get())) {
@@ -979,7 +979,7 @@ bool SimpleCatalog::AddOwnedConnectionIfNotPresent(
 
 bool SimpleCatalog::AddOwnedSequenceIfNotPresent(
     std::unique_ptr<const Sequence> sequence) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   if (!googlesql_base::InsertIfNotPresent(&sequences_,
                                absl::AsciiStrToLower(sequence->Name()),
                                sequence.get())) {
@@ -991,7 +991,7 @@ bool SimpleCatalog::AddOwnedSequenceIfNotPresent(
 
 void SimpleCatalog::AddOwnedPropertyGraph(
     std::unique_ptr<const PropertyGraph> property_graph) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   AddPropertyGraphLocked(property_graph->Name(), property_graph.get());
   owned_property_graphs_.push_back(std::move(property_graph));
 }
@@ -1000,7 +1000,7 @@ bool SimpleCatalog::AddOwnedPropertyGraphIfNotPresent(
     absl::string_view name,
     std::unique_ptr<const PropertyGraph> property_graph) {
   const std::string canonical_name = absl::AsciiStrToLower(name);
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
 
   if (!googlesql_base::InsertIfNotPresent(&global_names_, canonical_name) ||
       !googlesql_base::InsertIfNotPresent(&property_graphs_, canonical_name,
@@ -1041,7 +1041,7 @@ SimpleCatalog* SimpleCatalog::MakeOwnedSimpleCatalog(absl::string_view name) {
 }
 
 void SimpleCatalog::SetDescriptorPool(const google::protobuf::DescriptorPool* pool) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   ABSL_CHECK(descriptor_pool_ == nullptr)
       << "SimpleCatalog::SetDescriptorPool can only be called once";
   owned_descriptor_pool_.reset();
@@ -1050,7 +1050,7 @@ void SimpleCatalog::SetDescriptorPool(const google::protobuf::DescriptorPool* po
 
 void SimpleCatalog::SetOwnedDescriptorPool(
     std::unique_ptr<const google::protobuf::DescriptorPool> pool) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   ABSL_CHECK(descriptor_pool_ == nullptr)
       << "SimpleCatalog::SetDescriptorPool can only be called once";
   owned_descriptor_pool_ = std::move(pool);
@@ -1088,7 +1088,7 @@ absl::StatusOr<SimpleCatalog*> SimpleCatalog::GetOrCreateCatalogForBuiltin(
 void SimpleCatalog::AddGoogleSQLFunctions(
     const std::vector<const Function*>& functions) {
   TypeFactory* type_factory = this->type_factory();
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
 
   for (const auto& function : functions) {
     const std::vector<std::string>& path = function->FunctionNamePath();
@@ -1198,7 +1198,7 @@ absl::Status SimpleCatalog::AddBuiltinFunctionsAndTypes(
 }
 
 int SimpleCatalog::RemoveTypes(std::function<bool(const Type*)> predicate) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   int num_removed = 0;
   for (const auto& [_, sub_catalog] : owned_googlesql_subcatalogs_) {
     num_removed += sub_catalog->RemoveTypes(predicate);
@@ -1254,7 +1254,7 @@ int SimpleCatalog::RemoveFunctionsLocked(
 
 int SimpleCatalog::RemoveFunctions(
     std::function<bool(const Function*)> predicate) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<std::unique_ptr<const Function>> removed;
   return RemoveFunctionsLocked(predicate, removed);
 }
@@ -1304,7 +1304,7 @@ int SimpleCatalog::RemoveTablesLocked(
 }
 
 int SimpleCatalog::RemoveTables(std::function<bool(const Table*)> predicate) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<std::unique_ptr<const Table>> removed;
   return RemoveTablesLocked(predicate, removed);
 }
@@ -1345,7 +1345,7 @@ int SimpleCatalog::RemoveTableValuedFunctionsLocked(
 
 int SimpleCatalog::RemoveConstants(
     std::function<bool(const Constant*)> predicate) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<std::unique_ptr<const Constant>> removed;
   return RemoveConstantsLocked(predicate, removed);
 }
@@ -1382,14 +1382,14 @@ int SimpleCatalog::RemoveConstantsLocked(
 
 int SimpleCatalog::RemoveTableValuedFunctions(
     std::function<bool(const TableValuedFunction*)> predicate) {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<std::unique_ptr<const TableValuedFunction>> removed;
   return RemoveTableValuedFunctionsLocked(predicate, removed);
 }
 
 // DEPRECATED
 void SimpleCatalog::ClearTableValuedFunctions() {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   table_valued_functions_.clear();
   owned_table_valued_functions_.clear();
   for (const auto& pair : owned_googlesql_subcatalogs_) {
@@ -1399,7 +1399,7 @@ void SimpleCatalog::ClearTableValuedFunctions() {
 }
 
 TypeFactory* SimpleCatalog::type_factory() {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   if (type_factory_ == nullptr) {
     ABSL_DCHECK(owned_type_factory_ == nullptr);
     owned_type_factory_ = std::make_unique<TypeFactory>();
@@ -1635,7 +1635,7 @@ absl::Status SimpleCatalog::SerializeImpl(
     bool ignore_builtin, bool ignore_recursive) const {
   seen_catalogs->insert(this);
 
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
 
   proto->Clear();
   proto->set_name(name_);
@@ -1843,7 +1843,7 @@ absl::Status SimpleCatalog::GetCatalogs(
     absl::flat_hash_set<const Catalog*>* output) const {
   GOOGLESQL_RET_CHECK_NE(output, nullptr);
   GOOGLESQL_RET_CHECK(output->empty());
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   InsertValuesFromMap(catalogs_, output);
   return absl::OkStatus();
 }
@@ -1852,7 +1852,7 @@ absl::Status SimpleCatalog::GetTables(
     absl::flat_hash_set<const Table*>* output) const {
   GOOGLESQL_RET_CHECK_NE(output, nullptr);
   GOOGLESQL_RET_CHECK(output->empty());
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   InsertValuesFromMap(tables_, output);
   return absl::OkStatus();
 }
@@ -1861,7 +1861,7 @@ absl::Status SimpleCatalog::GetTypes(
     absl::flat_hash_set<const Type*>* output) const {
   GOOGLESQL_RET_CHECK_NE(output, nullptr);
   GOOGLESQL_RET_CHECK(output->empty());
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   InsertValuesFromMap(types_, output);
   return absl::OkStatus();
 }
@@ -1870,7 +1870,7 @@ absl::Status SimpleCatalog::GetFunctions(
     absl::flat_hash_set<const Function*>* output) const {
   GOOGLESQL_RET_CHECK_NE(output, nullptr);
   GOOGLESQL_RET_CHECK(output->empty());
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   InsertValuesFromMap(functions_, output);
   return absl::OkStatus();
 }
@@ -1879,7 +1879,7 @@ absl::Status SimpleCatalog::GetModels(
     absl::flat_hash_set<const Model*>* output) const {
   GOOGLESQL_RET_CHECK_NE(output, nullptr);
   GOOGLESQL_RET_CHECK(output->empty());
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   InsertValuesFromMap(models_, output);
   return absl::OkStatus();
 }
@@ -1888,7 +1888,7 @@ absl::Status SimpleCatalog::GetTableValuedFunctions(
     absl::flat_hash_set<const TableValuedFunction*>* output) const {
   GOOGLESQL_RET_CHECK_NE(output, nullptr);
   GOOGLESQL_RET_CHECK(output->empty());
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   InsertValuesFromMap(table_valued_functions_, output);
   return absl::OkStatus();
 }
@@ -1897,7 +1897,7 @@ absl::Status SimpleCatalog::GetProcedures(
     absl::flat_hash_set<const Procedure*>* output) const {
   GOOGLESQL_RET_CHECK_NE(output, nullptr);
   GOOGLESQL_RET_CHECK(output->empty());
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   InsertValuesFromMap(procedures_, output);
   return absl::OkStatus();
 }
@@ -1921,42 +1921,42 @@ absl::Status SimpleCatalog::GetPropertyGraphTypes(
 }
 
 std::vector<std::string> SimpleCatalog::table_names() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<std::string> table_names;
   googlesql_base::AppendKeysFromMap(tables_, &table_names);
   return table_names;
 }
 
 std::vector<const Table*> SimpleCatalog::tables() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<const Table*> tables;
   googlesql_base::AppendValuesFromMap(tables_, &tables);
   return tables;
 }
 
 std::vector<const Type*> SimpleCatalog::types() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<const Type*> types;
   googlesql_base::AppendValuesFromMap(types_, &types);
   return types;
 }
 
 std::vector<std::string> SimpleCatalog::function_names() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<std::string> function_names;
   googlesql_base::AppendKeysFromMap(functions_, &function_names);
   return function_names;
 }
 
 std::vector<const Function*> SimpleCatalog::functions() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<const Function*> functions;
   googlesql_base::AppendValuesFromMap(functions_, &functions);
   return functions;
 }
 
 std::vector<std::string> SimpleCatalog::table_valued_function_names() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<std::string> table_valued_function_names;
   googlesql_base::AppendKeysFromMap(table_valued_functions_, &table_valued_function_names);
   return table_valued_function_names;
@@ -1964,84 +1964,84 @@ std::vector<std::string> SimpleCatalog::table_valued_function_names() const {
 
 std::vector<const TableValuedFunction*> SimpleCatalog::table_valued_functions()
     const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<const TableValuedFunction*> table_valued_functions;
   googlesql_base::AppendValuesFromMap(table_valued_functions_, &table_valued_functions);
   return table_valued_functions;
 }
 
 std::vector<const Procedure*> SimpleCatalog::procedures() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<const Procedure*> procedures;
   googlesql_base::AppendValuesFromMap(procedures_, &procedures);
   return procedures;
 }
 
 std::vector<std::string> SimpleCatalog::catalog_names() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<std::string> catalog_names;
   googlesql_base::AppendKeysFromMap(catalogs_, &catalog_names);
   return catalog_names;
 }
 
 std::vector<Catalog*> SimpleCatalog::catalogs() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<Catalog*> catalogs;
   googlesql_base::AppendValuesFromMap(catalogs_, &catalogs);
   return catalogs;
 }
 
 std::vector<std::string> SimpleCatalog::model_names() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<std::string> model_names;
   googlesql_base::AppendKeysFromMap(models_, &model_names);
   return model_names;
 }
 
 std::vector<const Model*> SimpleCatalog::models() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<const Model*> models;
   googlesql_base::AppendValuesFromMap(models_, &models);
   return models;
 }
 
 std::vector<std::string> SimpleCatalog::constant_names() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<std::string> constant_names;
   googlesql_base::AppendKeysFromMap(constants_, &constant_names);
   return constant_names;
 }
 
 std::vector<const Constant*> SimpleCatalog::constants() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<const Constant*> constants;
   googlesql_base::AppendValuesFromMap(constants_, &constants);
   return constants;
 }
 
 std::vector<std::string> SimpleCatalog::connection_names() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<std::string> connection_names;
   googlesql_base::AppendKeysFromMap(connections_, &connection_names);
   return connection_names;
 }
 
 std::vector<const Connection*> SimpleCatalog::connections() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<const Connection*> connections;
   googlesql_base::AppendValuesFromMap(connections_, &connections);
   return connections;
 }
 
 std::vector<std::string> SimpleCatalog::property_graph_names() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<std::string> property_graph_names;
   googlesql_base::AppendKeysFromMap(property_graphs_, &property_graph_names);
   return property_graph_names;
 }
 
 std::vector<const PropertyGraph*> SimpleCatalog::property_graphs() const {
-  absl::MutexLock l(&mutex_);
+  absl::MutexLock l(mutex_);
   std::vector<const PropertyGraph*> property_graphs;
   googlesql_base::AppendValuesFromMap(property_graphs_, &property_graphs);
   return property_graphs;

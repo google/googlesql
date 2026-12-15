@@ -603,7 +603,7 @@ TEST(JsonFormatVariantErrorTest, MalformedUnparsedJsonReturnsOutOfRangeError) {
               StatusIs(absl::StatusCode::kOutOfRange));
 }
 
-// TODO: b/554973153 - Update once VariantValueView supports nested proto
+// TODO: Update once VariantValueView supports nested proto
 // messages and enums.
 TEST(JsonFormatVariantErrorTest,
      ProtoWithNestedMessageReturnsUnimplementedError) {

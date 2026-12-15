@@ -26,7 +26,6 @@
 #include "googlesql/analyzer/rewriters/measure_source_scan_rewrite_util.h"
 #include "googlesql/analyzer/rewriters/measure_type_rewriter_util.h"
 #include "googlesql/public/analyzer_options.h"
-#include "googlesql/public/function.h"
 #include "googlesql/public/options.pb.h"
 #include "googlesql/public/rewriter_interface.h"
 #include "googlesql/resolved_ast/column_factory.h"
@@ -65,9 +64,6 @@ class MeasureTypeRewriter : public Rewriter {
     // found.
     GOOGLESQL_RETURN_IF_ERROR(HasUnsupportedQueryShape(input.get(), options.language()));
 
-    const Function* any_value_fn = nullptr;
-    GOOGLESQL_RET_CHECK_OK(catalog.FindFunction({"any_value"}, &any_value_fn,
-                                      options.find_options()));
     FunctionCallBuilder function_call_builder(options, catalog, type_factory);
 
     // The high-level rewrite algorithm is as follows:
@@ -119,9 +115,9 @@ class MeasureTypeRewriter : public Rewriter {
     // parameters (e.g., for constant measures like `m := 1`) are pruned locally
     // by `MeasureColumnRewriter` via auto-pruning.
     return RewriteMeasureColumns(std::move(node), measure_collector,
-                                 any_value_fn, function_call_builder,
-                                 options.language(), column_factory,
-                                 type_factory, annotation_propagator);
+                                 function_call_builder, options.language(),
+                                 column_factory, type_factory,
+                                 annotation_propagator);
   }
 
   std::string Name() const override { return "MeasureTypeRewriter"; }

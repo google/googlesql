@@ -18,6 +18,7 @@
 #define GOOGLESQL_ANALYZER_COLUMN_LINEAGE_TEST_UTIL_H_
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -90,10 +91,18 @@ class ColumnLineageTestBase : public ::testing::Test {
   // `Analyze` is called.
   const Table* FindTable(absl::string_view table_name);
 
-  // Returns `{path}` as a `SchemaColumn`.
+  // Returns an empty `SchemaColumn` (whole-row column of a `read_as_row_type`
+  // `ResolvedTableScan`).
+  static ColumnLineageAnalyzer::SchemaColumn SchemaColumnFromPath() {
+    return ColumnLineageAnalyzer::SchemaColumn();
+  }
+
+  // Returns a `SchemaColumn` rooted at `root` (`std::nullopt` for a
+  // `read_as_row_type` `ResolvedTableScan`) followed by `row_fields`.
   static ColumnLineageAnalyzer::SchemaColumn SchemaColumnFromPath(
-      std::vector<const Column*> path) {
-    return ColumnLineageAnalyzer::SchemaColumn{.path = std::move(path)};
+      std::optional<ColumnLineageAnalyzer::RootColumn> root,
+      absl::Span<const Column* const> row_fields = {}) {
+    return ColumnLineageAnalyzer::SchemaColumn(std::move(root), row_fields);
   }
 
   // Returns the one-step path of `table_name.column_name`.

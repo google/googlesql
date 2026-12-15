@@ -2346,7 +2346,9 @@ class AnalyticOp final : public RelationalOp {
 
 // Evaluates the ALIGN operator scan. Given a time-series input table, ALIGN
 // produces aligned timestamps at regular intervals (defined by period and
-// origin) and computes estimator functions for each partition.
+// origin), computes estimator functions for each partition, evaluates the
+// METRICS expressions, and prunes rows where all METRICS expressions evaluate
+// to NULL.
 class AlignOp final : public RelationalOp {
  public:
   AlignOp(const AlignOp&) = delete;
@@ -2358,7 +2360,8 @@ class AlignOp final : public RelationalOp {
       std::unique_ptr<WithinBoundsArg> output_within,
       std::vector<std::unique_ptr<KeyArg>> partition_keys,
       const VariableId& aligned_timestamp_var,
-      std::vector<std::unique_ptr<EstimatorArg>> estimators);
+      std::vector<std::unique_ptr<EstimatorArg>> estimators,
+      std::vector<std::unique_ptr<ExprArg>> metrics);
 
   absl::Status SetSchemasForEvaluation(
       absl::Span<const TupleSchema* const> params_schemas) override;
@@ -2381,7 +2384,8 @@ class AlignOp final : public RelationalOp {
     kOrigin,
     kOutputWithin,
     kPartitionKey,
-    kEstimator
+    kEstimator,
+    kMetric
   };
 
   AlignOp(std::unique_ptr<RelationalOp> input, const VariableId& timestamp_var,
@@ -2389,7 +2393,8 @@ class AlignOp final : public RelationalOp {
           std::unique_ptr<WithinBoundsArg> output_within,
           std::vector<std::unique_ptr<KeyArg>> partition_keys,
           const VariableId& aligned_timestamp_var,
-          std::vector<std::unique_ptr<EstimatorArg>> estimators);
+          std::vector<std::unique_ptr<EstimatorArg>> estimators,
+          std::vector<std::unique_ptr<ExprArg>> metrics);
 
   const RelationalOp* input() const;
   RelationalOp* mutable_input();
@@ -2408,6 +2413,9 @@ class AlignOp final : public RelationalOp {
 
   absl::Span<const EstimatorArg* const> estimators() const;
   absl::Span<EstimatorArg* const> mutable_estimators();
+
+  absl::Span<const ExprArg* const> metrics() const;
+  absl::Span<ExprArg* const> mutable_metrics();
 
   const VariableId timestamp_var_;
   const VariableId aligned_timestamp_var_;
@@ -5915,11 +5923,18 @@ class GraphInsertApplyOp final : public RelationalOp {
     // generated columns, or edge endpoint key columns.
     std::vector<PropertyToInsert> static_properties;
     // Value expression and 0-based index of the backing catalog column in the
-    // base table if the target element table supports dynamic label.
+    // base table when dynamic labels are specified in the INSERT pattern.
+    // Otherwise `dynamic_label_expr` is nullptr and `dynamic_label_col_idx` is
+    // -1, so the column receives its default value (or NULL), explicit static
+    // property value, or generated column value.
     std::unique_ptr<ValueExpr> dynamic_label_expr;
     int dynamic_label_col_idx = -1;
     // Value expression and 0-based index of the backing catalog column in the
-    // base table if the target element table supports dynamic properties.
+    // base table when dynamic properties are specified in the INSERT pattern.
+    // Otherwise `dynamic_properties_expr` is nullptr and
+    // `dynamic_properties_col_idx` is -1, so the column receives its default
+    // value (or NULL), explicit static property value, or generated column
+    // value.
     std::unique_ptr<ValueExpr> dynamic_properties_expr;
     int dynamic_properties_col_idx = -1;
     // Variables pointing to all columns in the base table.

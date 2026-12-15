@@ -16,7 +16,6 @@ QueryStmt
     +-input_scan=
     | +-OrderByScan
     |   +-column_list=$query.[x#1, y#2]
-    |   +-is_ordered=TRUE
     |   +-input_scan=
     |   | +-ProjectScan
     |   |   +-column_list=[$query.x#1, $query.y#2, $orderby.$orderbycol3#3]
@@ -66,7 +65,6 @@ QueryStmt
     +-input_scan=
     | +-OrderByScan
     |   +-column_list=$query.[x#1, y#2]
-    |   +-is_ordered=TRUE
     |   +-input_scan=
     |   | +-ProjectScan
     |   |   +-column_list=$query.[x#1, y#2]
@@ -105,7 +103,6 @@ QueryStmt
     +-input_scan=
     | +-OrderByScan
     |   +-column_list=$query.[x#1, y#2]
-    |   +-is_ordered=TRUE
     |   +-input_scan=
     |   | +-ProjectScan
     |   |   +-column_list=$query.[x#1, y#2]
@@ -334,7 +331,6 @@ QueryStmt
     +-input_scan=
     | +-StaticDescribeScan
     |   +-column_list=[TestExtraValueTable.value#1, TestExtraValueTable.Filename#2, $analytic.$analytic1#4]
-    |   +-is_ordered=TRUE
     |   +-describe_text=
     |   |   """
     |   |   NameList (is_value_table = true):
@@ -353,7 +349,6 @@ QueryStmt
     |   +-input_scan=
     |     +-OrderByScan
     |       +-column_list=[TestExtraValueTable.value#1, TestExtraValueTable.Filename#2, $analytic.$analytic1#4]
-    |       +-is_ordered=TRUE
     |       +-input_scan=
     |       | +-AnalyticScan
     |       |   +-column_list=[TestExtraValueTable.value#1, TestExtraValueTable.Filename#2, $analytic.$analytic1#4]

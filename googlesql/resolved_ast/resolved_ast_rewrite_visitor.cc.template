@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <stack>
 #include <utility>
 #include <vector>
@@ -41,10 +42,9 @@
 namespace googlesql {
 
 # for node in nodes | is_in_shard if not node.is_abstract
-absl::StatusOr<std::unique_ptr<const ResolvedNode>>
-ResolvedASTRewriteVisitor::DefaultVisit(
+absl::StatusOr<std::unique_ptr<const {{node.name}}>>
+internal::ResolvedASTRewriteVisitorBase::VisitChildren(
     std::unique_ptr<const {{node.name}}> node) {
-  GOOGLESQL_RETURN_IF_ERROR(PreVisit{{node.name}}(*node));
  {# Use jinja namespace variable to avoid creating a builder if we don't
   # actually need one
   #}
@@ -97,7 +97,7 @@ ResolvedASTRewriteVisitor::DefaultVisit(
   if (!builder.{{field.name}}().empty()) {
     {{field.member_type}} tmp = builder.release_{{field.name}}();
     for (int i = 0; i < tmp.size(); ++i) {
-      GOOGLESQL_ASSIGN_OR_RETURN(tmp[i], DefaultVisit(std::move(tmp[i])));
+      GOOGLESQL_ASSIGN_OR_RETURN(tmp[i], VisitColumn(std::move(tmp[i])));
     }
     builder.set_{{field.name}}(std::move(tmp));
   }
@@ -108,7 +108,7 @@ ResolvedASTRewriteVisitor::DefaultVisit(
       {
         GOOGLESQL_ASSIGN_OR_RETURN(
             AnnotatedType new_annotated_type,
-            DefaultVisit(builder.type(), builder.type_annotation_map()));
+            VisitAnnotatedType(builder.type(), builder.type_annotation_map()));
         builder.set_type(new_annotated_type.type);
         builder.set_type_annotation_map(new_annotated_type.annotation_map);
       }
@@ -119,13 +119,17 @@ ResolvedASTRewriteVisitor::DefaultVisit(
       {
         GOOGLESQL_ASSIGN_OR_RETURN(
             AnnotatedType new_annotated_type,
-            DefaultVisit(builder.{{field.name}}(), std::nullopt));
+            VisitAnnotatedType(builder.{{field.name}}(), std::nullopt));
         GOOGLESQL_RET_CHECK(new_annotated_type.annotation_map == nullptr);
         builder.set_{{field.name}}(new_annotated_type.type);
       }
       # endif
     # else
-    builder.set_{{field.name}}(DefaultVisit(builder.{{field.name}}()));
+    {
+      GOOGLESQL_ASSIGN_OR_RETURN(ResolvedColumn new_{{field.name}},
+                       VisitColumn(builder.{{field.name}}()));
+      builder.set_{{field.name}}(std::move(new_{{field.name}}));
+    }
     # endif
   # endif
  # endfor
@@ -144,11 +148,18 @@ ResolvedASTRewriteVisitor::DefaultVisit(
   }
  # endif
  # if default_visit_ns.found == true
-  GOOGLESQL_ASSIGN_OR_RETURN(auto built, std::move(builder).Build());
-  return PostVisit{{node.name}}(std::move(built));
+  return std::move(builder).Build();
  # else
-  return PostVisit{{node.name}}(std::move(node));
+  return node;
  # endif
+}
+
+absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+ResolvedASTRewriteVisitor::DefaultVisit(
+    std::unique_ptr<const {{node.name}}> node) {
+  GOOGLESQL_RETURN_IF_ERROR(PreVisit{{node.name}}(*node));
+  GOOGLESQL_ASSIGN_OR_RETURN(node, VisitChildren(std::move(node)));
+  return PostVisit{{node.name}}(std::move(node));
 }
 
 # endfor
@@ -159,7 +170,7 @@ namespace {
 // Collects all ResolvedColumns referenced directly within a correlation scope.
 //
 // Sets `visit_correlation_children = false` to stop at inner correlation
-// boundaries: because DefaultVisit() prunes bottom-up, every inner
+// boundaries: because VisitChildren() prunes bottom-up, every inner
 // boundary has already pruned its `parameter_list` to the exact outer columns
 // it still references. Reading only those inner `parameter_list`s avoids
 // re-traversing already-visited inner subtrees as we unwind upward, keeping
@@ -183,7 +194,8 @@ class ShallowColumnRefCollector : public ResolvedASTVisitor {
 
 }  // namespace
 
-absl::Status ResolvedASTRewriteVisitor::PruneUnusedParametersShallow(
+absl::Status
+internal::ResolvedASTRewriteVisitorBase::PruneUnusedParametersShallow(
     const ResolvedNode& rewritten_child,
     std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list) {
   if (parameter_list.empty()) {
@@ -199,14 +211,40 @@ absl::Status ResolvedASTRewriteVisitor::PruneUnusedParametersShallow(
   return absl::OkStatus();
 }
 
+absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+ResolvedASTRewriteVisitor::DispatchNode(
+    std::unique_ptr<const ResolvedNode> node) {
+  switch (node->node_kind()) {
+# for node in nodes if not node.is_abstract
+    case {{node.name}}::TYPE:
+      return DefaultVisit(CastUniquePtr<{{node.name}}>(std::move(node)));
+# endfor
+    default:
+      GOOGLESQL_RET_CHECK_FAIL() << "could not dispatch node of type "
+                       << node->node_kind_string();
+  }
+}
+
+absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+ResolvedASTRewriteVisitor::DispatchNodeInCorrelationScope(
+    std::unique_ptr<const ResolvedNode> node,
+    std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list,
+    NodeTypeVerifier verify_type) {
+  GOOGLESQL_RETURN_IF_ERROR(EnterCorrelationScope(parameter_list));
+  GOOGLESQL_ASSIGN_OR_RETURN(node, DispatchNode(std::move(node)));
+  GOOGLESQL_RETURN_IF_ERROR(verify_type(node.get()));
+  GOOGLESQL_RETURN_IF_ERROR(ExitCorrelationScope(parameter_list));
+  return node;
+}
+
 absl::StatusOr<ResolvedColumn>
-ResolvedASTRewriteVisitor::DefaultVisit(ResolvedColumn column) {
+ResolvedASTRewriteVisitor::VisitColumn(ResolvedColumn column) {
   GOOGLESQL_RETURN_IF_ERROR(PreVisitResolvedColumn(column));
   return PostVisitResolvedColumn(std::move(column));
 }
 
 absl::StatusOr<AnnotatedType>
-ResolvedASTRewriteVisitor::DefaultVisit(
+ResolvedASTRewriteVisitor::VisitAnnotatedType(
     const Type* type, std::optional<const AnnotationMap*> annotation_map) {
   GOOGLESQL_RETURN_IF_ERROR(PreVisitAnnotatedType(type, annotation_map));
   return PostVisitAnnotatedType(type, annotation_map);

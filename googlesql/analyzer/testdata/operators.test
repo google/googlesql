@@ -180,23 +180,53 @@ select KitchenSink = KitchenSink from ComplexTypes;
        ^
 ==
 
-# VARIANT does not support equality operators.
+# VARIANT does not support equality operators, even when mixed with non-VARIANT
+# expressions that supertype to VARIANT.
 [language_features=NONE,+VARIANT_TYPE]
-select cast(1 as VARIANT) = cast(1 as VARIANT);
+select {{cast(1 as VARIANT) = cast(1 as VARIANT)|`int64` = cast(1 as VARIANT)}}
+from SimpleTypes;
+--
+ALTERNATION GROUP: cast(1 as VARIANT) = cast(1 as VARIANT)
 --
 ERROR: Equality is not defined for arguments of type VARIANT [at 1:8]
-select cast(1 as VARIANT) = cast(1 as VARIANT);
+select cast(1 as VARIANT) = cast(1 as VARIANT)
+       ^
+--
+ALTERNATION GROUP: `int64` = cast(1 as VARIANT)
+--
+ERROR: Equality is not defined for arguments of type VARIANT [at 1:8]
+select `int64` = cast(1 as VARIANT)
        ^
 ==
 
-# VARIANT does not support ordering operators.
+# VARIANT does not support IN, even when mixed with non-VARIANT expressions that
+# supertype to VARIANT.
 [language_features=NONE,+VARIANT_TYPE]
-select cast(1 as VARIANT) < cast(1 as VARIANT);
+select `int64` IN (1, cast(1 as VARIANT))
+from SimpleTypes;
+--
+ERROR: IN is not defined for arguments of type VARIANT [at 1:16]
+select `int64` IN (1, cast(1 as VARIANT))
+               ^
+==
+
+# VARIANT does not support ordering operators, even when mixed with non-VARIANT
+# expressions that supertype to VARIANT.
+[language_features=NONE,+VARIANT_TYPE]
+select {{cast(1 as VARIANT) < cast(1 as VARIANT)|`int64` < cast(1 as VARIANT)}}
+from SimpleTypes;
+--
+ALTERNATION GROUP: cast(1 as VARIANT) < cast(1 as VARIANT)
 --
 ERROR: Less than is not defined for arguments of type VARIANT [at 1:8]
-select cast(1 as VARIANT) < cast(1 as VARIANT);
+select cast(1 as VARIANT) < cast(1 as VARIANT)
        ^
-
+--
+ALTERNATION GROUP: `int64` < cast(1 as VARIANT)
+--
+ERROR: Less than is not defined for arguments of type VARIANT [at 1:8]
+select `int64` < cast(1 as VARIANT)
+       ^
 ==
 
 # IS [NOT] NULL is supported on VARIANT. The $is_null signature takes ANY_1, so

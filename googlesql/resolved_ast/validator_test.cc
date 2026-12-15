@@ -24,6 +24,7 @@
 
 #include "googlesql/base/testing/status_matchers.h"
 #include "googlesql/public/analyzer_options.h"
+#include "googlesql/public/builtin_function.pb.h"
 #include "googlesql/public/catalog.h"
 #include "googlesql/public/function.h"
 #include "googlesql/public/function.pb.h"
@@ -3344,6 +3345,1078 @@ TEST(ValidateTest, MultilevelAggregationWithBadGroupByHint) {
                                  "VISIBLE columns")));
 }
 
+// Test fixture with AST builders and validation helpers for
+// `ResolvedContextShift` tests.
+class ContextShiftValidatorTest : public ::testing::Test {
+ protected:
+  ContextShiftValidatorTest() {
+    options_.EnableMaximumLanguageFeaturesForDevelopment();
+  }
+
+  static std::unique_ptr<const ResolvedColumnRef> ColRef(
+      const ResolvedColumn& col, bool is_correlated = false) {
+    return MakeResolvedColumnRef(col.type(), col, is_correlated);
+  }
+
+  std::unique_ptr<const ResolvedExpr> Equal(
+      std::unique_ptr<const ResolvedExpr> lhs,
+      std::unique_ptr<const ResolvedExpr> rhs) const {
+    return MakeResolvedFunctionCall(
+        types::BoolType(), &equal_fn_, equal_sig_,
+        MakeNodeVector(std::move(lhs), std::move(rhs)),
+        ResolvedFunctionCall::DEFAULT_ERROR_MODE);
+  }
+
+  std::unique_ptr<const ResolvedContextShift> MakeShift(
+      std::unique_ptr<const ResolvedExpr> original,
+      std::unique_ptr<const ResolvedExpr> predicate =
+          MakeResolvedLiteral(Value::Bool(true)),
+      const ResolvedColumn* shifted_col = nullptr) const {
+    return MakeResolvedContextShift(
+        MakeNodeVector(MakeResolvedShiftedColumn(
+            shifted_col != nullptr ? *shifted_col : shifted_key_,
+            std::move(original))),
+        std::move(predicate));
+  }
+
+  std::unique_ptr<const ResolvedContextShift> MakeValidShift() const {
+    return MakeShift(ColRef(key_), Equal(ColRef(shifted_key_), ColRef(key_)));
+  }
+
+  std::unique_ptr<const ResolvedContextShift> MakeStandaloneShift(int id = 1) {
+    ResolvedColumn shifted_year(id, pool_.Make("$shifted"), pool_.Make("year"),
+                                types::Int64Type());
+    return MakeShift(
+        MakeResolvedExpressionColumn(types::Int64Type(), "year"),
+        Equal(ColRef(shifted_year),
+              MakeResolvedExpressionColumn(types::Int64Type(), "year")),
+        &shifted_year);
+  }
+
+  absl::StatusOr<std::unique_ptr<const ResolvedAggregateFunctionCall>>
+  MakeAggCall(const Function* fn, std::unique_ptr<const ResolvedExpr> arg,
+              std::unique_ptr<const ResolvedContextShift> shift) const {
+    FunctionSignature sig(FunctionArgumentType(types::Int64Type(), 1),
+                          {FunctionArgumentType(arg->type(), 1)},
+                          fn->Name() == "agg" ? FN_AGG : FN_SUM_INT64);
+    return ResolvedAggregateFunctionCallBuilder()
+        .set_type(types::Int64Type())
+        .set_function(fn)
+        .set_signature(sig)
+        .add_argument_list(std::move(arg))
+        .set_context_shift(std::move(shift))
+        .Build();
+  }
+
+  // Validates:
+  //   SELECT (SELECT <fn>(val) AT (...)
+  //           FROM (SELECT 1 AS key, 2 AS val, 'a' AS str))
+  //   FROM (SELECT 0 AS outer_key)
+  absl::Status ValidateQuery(const Function* fn,
+                             std::unique_ptr<const ResolvedContextShift> shift,
+                             bool with_outer_param = false,
+                             const LanguageOptions* opts = nullptr,
+                             const ValidatorOptions& validator_options =
+                                 ColumnVisibilityValidatorOptions()) const {
+    GOOGLESQL_ASSIGN_OR_RETURN(auto agg_call,
+                     MakeAggCall(fn, ColRef(val_), std::move(shift)));
+    auto inner_scan = MakeResolvedProjectScan(
+        {key_, val_, str_},
+        MakeNodeVector(MakeResolvedComputedColumn(
+                           key_, MakeResolvedLiteral(Value::Int64(1))),
+                       MakeResolvedComputedColumn(
+                           val_, MakeResolvedLiteral(Value::Int64(2))),
+                       MakeResolvedComputedColumn(
+                           str_, MakeResolvedLiteral(Value::String("a")))),
+        MakeResolvedSingleRowScan());
+    auto agg_scan = MakeResolvedAggregateScan(
+        {agg_}, std::move(inner_scan), /*group_by_list=*/{},
+        MakeNodeVector(MakeResolvedComputedColumn(agg_, std::move(agg_call))),
+        /*grouping_set_list=*/{}, /*rollup_column_list=*/{});
+    ResolvedSubqueryExprBuilder subq =
+        ResolvedSubqueryExprBuilder()
+            .set_type(types::Int64Type())
+            .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
+            .set_subquery(
+                MakeResolvedProjectScan({agg_}, {}, std::move(agg_scan)));
+    if (with_outer_param) {
+      subq.add_parameter_list(ColRef(outer_key_));
+    }
+    GOOGLESQL_ASSIGN_OR_RETURN(auto subq_expr, std::move(subq).Build());
+    auto stmt = MakeResolvedQueryStmt(
+        MakeNodeVector(MakeResolvedOutputColumn("x", subquery_col_)),
+        /*is_value_table=*/false,
+        MakeResolvedProjectScan(
+            {subquery_col_},
+            MakeNodeVector(MakeResolvedComputedColumn(subquery_col_,
+                                                      std::move(subq_expr))),
+            MakeResolvedProjectScan(
+                {outer_key_},
+                MakeNodeVector(MakeResolvedComputedColumn(
+                    outer_key_, MakeResolvedLiteral(Value::Int64(0)))),
+                MakeResolvedSingleRowScan())));
+    return Validator(opts != nullptr ? *opts : options_, validator_options)
+        .ValidateResolvedStatement(stmt.get());
+  }
+
+  absl::Status ValidateStandalone(const ResolvedExpr* expr,
+                                  const LanguageOptions* opts = nullptr) const {
+    return Validator(opts != nullptr ? *opts : options_)
+        .ValidateStandaloneResolvedExpr(expr);
+  }
+
+  IdStringPool pool_;
+  TypeFactory type_factory_;
+  LanguageOptions options_;
+  const Function agg_fn_{"agg", Function::kGoogleSQLFunctionGroupName,
+                         Function::AGGREGATE};
+  const Function sum_fn_{"sum", Function::kGoogleSQLFunctionGroupName,
+                         Function::AGGREGATE};
+  const Function min_fn_{"min", Function::kGoogleSQLFunctionGroupName,
+                         Function::AGGREGATE};
+  const Function equal_fn_{"$equal", Function::kGoogleSQLFunctionGroupName,
+                           Function::SCALAR};
+  const FunctionSignature equal_sig_{
+      FunctionArgumentType(types::BoolType(), 1),
+      {FunctionArgumentType(types::Int64Type(), 1),
+       FunctionArgumentType(types::Int64Type(), 1)},
+      FN_EQUAL};
+  const ResolvedColumn outer_key_{1, pool_.Make("outer"),
+                                  pool_.Make("outer_key"), types::Int64Type()};
+  const ResolvedColumn key_{2, pool_.Make("t"), pool_.Make("key"),
+                            types::Int64Type()};
+  const ResolvedColumn val_{3, pool_.Make("t"), pool_.Make("val"),
+                            types::Int64Type()};
+  const ResolvedColumn str_{4, pool_.Make("t"), pool_.Make("str"),
+                            types::StringType()};
+  const ResolvedColumn shifted_key_{5, pool_.Make("$shifted"),
+                                    pool_.Make("key"), types::Int64Type()};
+  const ResolvedColumn invisible_{6, pool_.Make("other"), pool_.Make("x"),
+                                  types::Int64Type()};
+  const ResolvedColumn agg_{7, pool_.Make("$aggregate"), pool_.Make("agg"),
+                            types::Int64Type()};
+  const ResolvedColumn subquery_col_{8, pool_.Make("$query"), pool_.Make("x"),
+                                     types::Int64Type()};
+};
+
+// Verifies query-level `AGG(...) AT (...)` rules: valid shifts and `IS ANY`
+// pass, while a disabled feature flag, non-AGG aggregates, and
+// `ResolvedExpressionColumn` roots fail.
+TEST_F(ContextShiftValidatorTest, ValidQueryAndFeatureGate) {
+  // Valid `AGG(val) AT (shifted.key = key)`.
+  GOOGLESQL_EXPECT_OK(ValidateQuery(&agg_fn_, MakeValidShift()));
+
+  // `shifted.key IS ANY` resolves to TRUE without referencing `shifted_key_`.
+  GOOGLESQL_EXPECT_OK(ValidateQuery(&agg_fn_, MakeShift(ColRef(key_))));
+
+  // Feature flag disabled.
+  LanguageOptions disabled = options_;
+  disabled.DisableLanguageFeature(FEATURE_MEASURE_CONTEXT_SHIFT);
+  EXPECT_THAT(ValidateQuery(&agg_fn_, MakeValidShift(),
+                            /*with_outer_param=*/false, &disabled),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("FEATURE_MEASURE_CONTEXT_SHIFT")));
+
+  // Non-AGG aggregate with `context_shift` in a query.
+  EXPECT_THAT(ValidateQuery(&sum_fn_, MakeValidShift()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Only the AGG function supports")));
+
+  // `ResolvedExpressionColumn` as `original_column` in a query.
+  EXPECT_THAT(
+      ValidateQuery(&agg_fn_, MakeShift(MakeResolvedExpressionColumn(
+                                  types::Int64Type(), "k"))),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("ResolvedColumnRef")));
+}
+
+// Verifies that `ValidateResolvedContextShift` rejects invalid
+// `shifted_column_list` entries: empty list, type mismatch, duplicates,
+// non-column or correlated roots, and ROW/MEASURE types.
+TEST_F(ContextShiftValidatorTest, RejectsInvalidShiftedColumns) {
+  // Empty `shifted_column_list`.
+  EXPECT_THAT(
+      ValidateQuery(&agg_fn_, MakeResolvedContextShift(
+                                  {}, Equal(ColRef(key_), ColRef(key_)))),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("shifted_column_list().empty()")));
+
+  // Shifted column type does not match `original_column`.
+  EXPECT_THAT(ValidateQuery(&agg_fn_,
+                            MakeShift(ColRef(str_), Equal(ColRef(shifted_key_),
+                                                          ColRef(key_)))),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("shifted_column->column().type()->Equals(")));
+
+  // Duplicate shifted column ID.
+  EXPECT_THAT(
+      ValidateQuery(
+          &agg_fn_,
+          MakeResolvedContextShift(
+              MakeNodeVector(
+                  MakeResolvedShiftedColumn(shifted_key_, ColRef(key_)),
+                  MakeResolvedShiftedColumn(shifted_key_, ColRef(val_))),
+              MakeResolvedLiteral(Value::Bool(true)))),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("Duplicate column id")));
+
+  // Duplicate `original_column` with distinct shifted column IDs (query).
+  ResolvedColumn shifted_key_2(25, pool_.Make("$shifted"), pool_.Make("k2"),
+                               types::Int64Type());
+  EXPECT_THAT(
+      ValidateQuery(
+          &agg_fn_,
+          MakeResolvedContextShift(
+              MakeNodeVector(
+                  MakeResolvedShiftedColumn(shifted_key_, ColRef(key_)),
+                  MakeResolvedShiftedColumn(shifted_key_2, ColRef(key_))),
+              MakeResolvedLiteral(Value::Bool(true)))),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("Duplicate original_column")));
+
+  // Duplicate `original_column` with case-insensitive expression columns.
+  {
+    ResolvedColumn s1(26, pool_.Make("$shifted"), pool_.Make("y1"),
+                      types::Int64Type());
+    ResolvedColumn s2(27, pool_.Make("$shifted"), pool_.Make("y2"),
+                      types::Int64Type());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto dup_expr_agg,
+        MakeAggCall(
+            &sum_fn_, MakeResolvedExpressionColumn(types::Int64Type(), "x"),
+            MakeResolvedContextShift(
+                MakeNodeVector(MakeResolvedShiftedColumn(
+                                   s1, MakeResolvedExpressionColumn(
+                                           types::Int64Type(), "year")),
+                               MakeResolvedShiftedColumn(
+                                   s2, MakeResolvedExpressionColumn(
+                                           types::Int64Type(), "YEAR"))),
+                MakeResolvedLiteral(Value::Bool(true)))));
+    EXPECT_THAT(ValidateStandalone(dup_expr_agg.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("Duplicate original_column")));
+  }
+
+  // Non-column `original_column` root.
+  EXPECT_THAT(
+      ValidateQuery(&agg_fn_, MakeShift(MakeResolvedLiteral(Value::Int64(1)))),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("ResolvedColumnRef")));
+
+  // Correlated `original_column`.
+  EXPECT_THAT(
+      ValidateQuery(&agg_fn_,
+                    MakeShift(ColRef(outer_key_, /*is_correlated=*/true)),
+                    /*with_outer_param=*/true),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("OUTER columns for correlated references")));
+
+  // ROW-typed `original_column`.
+  SimpleTable row_table("row_t", {{"a", types::Int64Type()}});
+  const RowType* row_type = nullptr;
+  GOOGLESQL_ASSERT_OK(
+      type_factory_.MakeRowType(&row_table, row_table.FullName(), &row_type));
+  ResolvedColumn shifted_row(20, pool_.Make("$shifted"), pool_.Make("r"),
+                             row_type);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto row_agg,
+      MakeAggCall(
+          &sum_fn_, MakeResolvedExpressionColumn(types::Int64Type(), "x"),
+          MakeShift(MakeResolvedExpressionColumn(row_type, "r"),
+                    MakeResolvedLiteral(Value::Bool(true)), &shifted_row)));
+  EXPECT_THAT(ValidateStandalone(row_agg.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Cannot shift ROW or TABLE")));
+
+  // MEASURE-typed `original_column`.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const Type* measure_type,
+                       type_factory_.MakeMeasureType(types::Int64Type()));
+  ResolvedColumn shifted_measure(21, pool_.Make("$shifted"), pool_.Make("m"),
+                                 measure_type);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto measure_agg,
+      MakeAggCall(
+          &sum_fn_, MakeResolvedExpressionColumn(types::Int64Type(), "x"),
+          MakeShift(MakeResolvedExpressionColumn(measure_type, "m"),
+                    MakeResolvedLiteral(Value::Bool(true)), &shifted_measure)));
+  EXPECT_THAT(
+      ValidateStandalone(measure_agg.get()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("Cannot shift MEASURE")));
+}
+
+// Verifies that `ValidateResolvedContextShift` rejects invalid
+// `shift_predicate` expressions: invisible or correlated column references,
+// non-BOOL type, nested subqueries, inline lambdas, WITH expressions, and
+// other column-creating nodes (such as UPDATE constructors).
+TEST_F(ContextShiftValidatorTest, RejectsInvalidShiftPredicate) {
+  // Invisible column in `shift_predicate`.
+  EXPECT_THAT(ValidateQuery(&agg_fn_,
+                            MakeShift(ColRef(key_), Equal(ColRef(shifted_key_),
+                                                          ColRef(invisible_)))),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("not in the VISIBLE columns")));
+
+  // Correlated column in `shift_predicate`.
+  EXPECT_THAT(ValidateQuery(
+                  &agg_fn_,
+                  MakeShift(ColRef(key_),
+                            Equal(ColRef(shifted_key_),
+                                  ColRef(outer_key_, /*is_correlated=*/true))),
+                  /*with_outer_param=*/true),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("OUTER columns for correlated references")));
+
+  // Correlated column in `shift_predicate` with column visibility checks off,
+  // which leaves `ValidateAggregateScanContextShift` as the only check.
+  ValidatorOptions no_visibility_options;
+  no_visibility_options.validate_column_visibility = false;
+  EXPECT_THAT(
+      ValidateQuery(
+          &agg_fn_,
+          MakeShift(ColRef(key_),
+                    Equal(ColRef(shifted_key_),
+                          ColRef(outer_key_, /*is_correlated=*/true))),
+          /*with_outer_param=*/true, /*opts=*/nullptr, no_visibility_options),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("Correlated column reference is not allowed "
+                         "in context_shift")));
+
+  // Non-BOOL `shift_predicate`.
+  EXPECT_THAT(
+      ValidateQuery(&agg_fn_, MakeShift(ColRef(key_),
+                                        MakeResolvedLiteral(Value::Int64(1)))),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("IsBool()")));
+
+  // Disallowed subquery in `shift_predicate`.
+  ResolvedColumn sub_bool(30, pool_.Make("$sub"), pool_.Make("b"),
+                          types::BoolType());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto subq_pred,
+      ResolvedSubqueryExprBuilder()
+          .set_type(types::BoolType())
+          .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
+          .set_subquery(MakeResolvedProjectScan(
+              {sub_bool},
+              MakeNodeVector(MakeResolvedComputedColumn(
+                  sub_bool, MakeResolvedLiteral(Value::Bool(true)))),
+              MakeResolvedSingleRowScan()))
+          .Build());
+  EXPECT_THAT(
+      ValidateQuery(&agg_fn_, MakeShift(ColRef(key_), std::move(subq_pred))),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("subquery")));
+
+  // Disallowed inline lambda in `shift_predicate`.
+  Function lambda_fn("apply", "test_group", Function::SCALAR);
+  FunctionArgumentType lambda_arg = FunctionArgumentType::Lambda(
+      {FunctionArgumentType(types::Int64Type(), 1)},
+      FunctionArgumentType(types::BoolType(), 1));
+  lambda_arg.set_num_occurrences(1);
+  ResolvedColumn lambda_col(31, pool_.Make("$lambda"), pool_.Make("e"),
+                            types::Int64Type());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto lambda_pred,
+      ResolvedFunctionCallBuilder()
+          .set_type(types::BoolType())
+          .set_function(&lambda_fn)
+          .set_signature(FunctionSignature(
+              FunctionArgumentType(types::BoolType(), 1), {lambda_arg}, -1))
+          .add_generic_argument_list(
+              ResolvedFunctionArgumentBuilder().set_inline_lambda(
+                  ResolvedInlineLambdaBuilder()
+                      .add_argument_list(lambda_col)
+                      .set_body(MakeResolvedLiteral(Value::Bool(true)))))
+          .Build());
+  EXPECT_THAT(
+      ValidateQuery(&agg_fn_, MakeShift(ColRef(key_), std::move(lambda_pred))),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("inline lambda")));
+
+  // Disallowed WITH expression in `shift_predicate`.
+  ResolvedColumn with_col(32, pool_.Make("$with"), pool_.Make("w"),
+                          types::Int64Type());
+  EXPECT_THAT(
+      ValidateQuery(
+          &agg_fn_,
+          MakeShift(ColRef(key_),
+                    MakeResolvedWithExpr(
+                        types::BoolType(),
+                        MakeNodeVector(MakeResolvedComputedColumn(
+                            with_col, MakeResolvedLiteral(Value::Int64(1)))),
+                        MakeResolvedLiteral(Value::Bool(true))))),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("column-creating node ComputedColumn")));
+
+  // Disallowed column-creating node (UPDATE constructor) in `shift_predicate`.
+  const ProtoType* proto_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory_.MakeProtoType(
+      NumericTypeParametersProto::descriptor(), &proto_type));
+  ResolvedColumn update_elem_col(33, pool_.Make("$update_constructor"),
+                                 pool_.Make("elem"), proto_type);
+  Function proto_to_bool_fn("proto_to_bool", "test_group", Function::SCALAR);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto update_pred,
+      ResolvedFunctionCallBuilder()
+          .set_type(types::BoolType())
+          .set_function(&proto_to_bool_fn)
+          .set_signature(
+              FunctionSignature(FunctionArgumentType(types::BoolType(), 1),
+                                {FunctionArgumentType(proto_type, 1)}, -1))
+          .add_argument_list(MakeResolvedUpdateConstructor(
+              proto_type, MakeResolvedLiteral(Value::Null(proto_type)),
+              /*alias=*/"", /*update_field_item_list=*/{}, update_elem_col))
+          .Build());
+  EXPECT_THAT(
+      ValidateQuery(&agg_fn_, MakeShift(ColRef(key_), std::move(update_pred))),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("column-creating node UpdateConstructor")));
+
+  // Disallowed aggregate function call in `shift_predicate`.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto nested_sum,
+                       MakeAggCall(&sum_fn_, ColRef(key_), /*shift=*/nullptr));
+  EXPECT_THAT(ValidateQuery(&agg_fn_, MakeShift(ColRef(key_),
+                                                Equal(ColRef(shifted_key_),
+                                                      std::move(nested_sum)))),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("aggregate function call")));
+
+  // Disallowed analytic function call in `shift_predicate`.
+  FunctionSignature analytic_sig(FunctionArgumentType(types::Int64Type(), 1),
+                                 {}, FN_ROW_NUMBER);
+  Function analytic_fn("row_number", Function::kGoogleSQLFunctionGroupName,
+                       Function::ANALYTIC, {analytic_sig},
+                       FunctionOptions().set_supports_over_clause(true));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto analytic_call, ResolvedAnalyticFunctionCallBuilder()
+                                               .set_type(types::Int64Type())
+                                               .set_function(&analytic_fn)
+                                               .set_signature(analytic_sig)
+                                               .set_window_frame(nullptr)
+                                               .Build());
+  EXPECT_THAT(
+      ValidateQuery(&agg_fn_,
+                    MakeShift(ColRef(key_), Equal(ColRef(shifted_key_),
+                                                  std::move(analytic_call)))),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("analytic function call")));
+
+  // Disallowed estimator function call in `shift_predicate`.
+  Function estimator_fn("custom_count", Function::kGoogleSQLFunctionGroupName,
+                        Function::AGGREGATE);
+  FunctionSignature estimator_sig(FunctionArgumentType(types::Int64Type(), 1),
+                                  {}, -1);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto estimator_call,
+      ResolvedEstimatorFunctionCallBuilder()
+          .set_type(types::Int64Type())
+          .set_function(&estimator_fn)
+          .set_signature(estimator_sig)
+          .set_within_bounds(MakeResolvedWithinBounds(
+              MakeResolvedWithinBoundExpr(
+                  ResolvedWithinBoundExpr::UNBOUNDED_PRECEDING, nullptr),
+              MakeResolvedWithinBoundExpr(
+                  ResolvedWithinBoundExpr::ANCHOR_TIMESTAMP, nullptr)))
+          .Build());
+  EXPECT_THAT(
+      ValidateQuery(&agg_fn_,
+                    MakeShift(ColRef(key_), Equal(ColRef(shifted_key_),
+                                                  std::move(estimator_call)))),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("estimator function call")));
+}
+
+// Verifies standalone expression scoping: non-AGG `AT (...)` calls are allowed
+// in standalone expressions (including siblings and `IN` subquery `in_expr()`)
+// and rejected inside subquery aggregate scans, multi-level
+// `group_by_aggregate_list`, and array aggregates.
+TEST_F(ContextShiftValidatorTest, StandaloneExprScoping) {
+  auto make_top_sum = [&](int id) {
+    return MakeAggCall(&sum_fn_,
+                       MakeResolvedExpressionColumn(types::Int64Type(), "x"),
+                       MakeStandaloneShift(id));
+  };
+
+  // Valid top-level standalone `SUM(x) AT (shifted.year = year)`, gated by
+  // `FEATURE_MEASURE_CONTEXT_SHIFT`.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto top_sum, make_top_sum(1));
+  GOOGLESQL_EXPECT_OK(ValidateStandalone(top_sum.get()));
+
+  LanguageOptions disabled = options_;
+  disabled.DisableLanguageFeature(FEATURE_MEASURE_CONTEXT_SHIFT);
+  EXPECT_THAT(ValidateStandalone(top_sum.get(), &disabled),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("FEATURE_MEASURE_CONTEXT_SHIFT")));
+
+  // Sibling top-level aggregates both see the standalone scope.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto sibling_sum, make_top_sum(2));
+  auto siblings = Equal(std::move(top_sum), std::move(sibling_sum));
+  GOOGLESQL_EXPECT_OK(ValidateStandalone(siblings.get()));
+
+  // `SUM(x) AT (...) IN (SELECT y FROM sub_t)` keeps `in_expr()` top-level.
+  SimpleTable sub_tbl("sub_t", {{"y", types::Int64Type()}});
+  ResolvedColumn y_col(10, pool_.Make("sub_t"), pool_.Make("y"),
+                       types::Int64Type());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto in_sum, make_top_sum(11));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto in_subq,
+                       ResolvedSubqueryExprBuilder()
+                           .set_type(types::BoolType())
+                           .set_subquery_type(ResolvedSubqueryExpr::IN)
+                           .set_in_expr(std::move(in_sum))
+                           .set_subquery(ResolvedTableScanBuilder()
+                                             .set_table(&sub_tbl)
+                                             .add_column_list(y_col)
+                                             .add_column_index_list(0))
+                           .Build());
+  GOOGLESQL_EXPECT_OK(ValidateStandalone(in_subq.get()));
+
+  // Subquery scan leaves top-level standalone scope.
+  ResolvedColumn sub_agg(12, pool_.Make("$agg"), pool_.Make("s"),
+                         types::Int64Type());
+  ResolvedColumn sub_cs(13, pool_.Make("$shifted"), pool_.Make("y"),
+                        types::Int64Type());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto sub_sum,
+      MakeAggCall(&sum_fn_, ColRef(y_col),
+                  MakeShift(ColRef(y_col),
+                            MakeResolvedLiteral(Value::Bool(true)), &sub_cs)));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto scalar_subq,
+      ResolvedSubqueryExprBuilder()
+          .set_type(types::Int64Type())
+          .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
+          .set_subquery(MakeResolvedAggregateScan(
+              {sub_agg},
+              MakeResolvedTableScan({y_col}, &sub_tbl,
+                                    /*for_system_time_expr=*/nullptr),
+              /*group_by_list=*/{},
+              MakeNodeVector(
+                  MakeResolvedComputedColumn(sub_agg, std::move(sub_sum))),
+              /*grouping_set_list=*/{}, /*rollup_column_list=*/{}))
+          .Build());
+  EXPECT_THAT(ValidateStandalone(scalar_subq.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Only the AGG function supports")));
+
+  // Nested aggregate `SUM(MIN(x) AT (...) GROUP BY s)` cannot have a
+  // `context_shift`.
+  ResolvedColumn gb_col(20, pool_.Make("$gb"), pool_.Make("s"),
+                        types::Int64Type());
+  ResolvedColumn inner_col(21, pool_.Make("$agg"), pool_.Make("m"),
+                           types::Int64Type());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto inner_min, MakeAggCall(&min_fn_,
+                                                   MakeResolvedExpressionColumn(
+                                                       types::Int64Type(), "x"),
+                                                   MakeStandaloneShift(22)));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto outer_sum,
+      ResolvedAggregateFunctionCallBuilder()
+          .set_type(types::Int64Type())
+          .set_function(&sum_fn_)
+          .set_signature(FunctionSignature(
+              FunctionArgumentType(types::Int64Type(), 1),
+              {FunctionArgumentType(types::Int64Type(), 1)}, FN_SUM_INT64))
+          .add_argument_list(ColRef(inner_col))
+          .add_group_by_list(MakeResolvedComputedColumn(
+              gb_col, MakeResolvedExpressionColumn(types::Int64Type(), "s")))
+          .add_group_by_aggregate_list(
+              MakeResolvedComputedColumn(inner_col, std::move(inner_min)))
+          .Build());
+  EXPECT_THAT(ValidateStandalone(outer_sum.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("group_by_aggregate_list")));
+
+  // Array aggregate rejects `context_shift` on both non-AGG and AGG calls.
+  ResolvedColumn elem_col(30, pool_.Make("$array_agg"), pool_.Make("e"),
+                          types::Int64Type());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto arr_sum, MakeAggCall(&sum_fn_, ColRef(elem_col),
+                                                 MakeStandaloneShift(31)));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto arr_agg, ResolvedArrayAggregateBuilder()
+                        .set_type(types::Int64Type())
+                        .set_array(MakeResolvedLiteral(values::Int64Array({1})))
+                        .set_element_column(elem_col)
+                        .set_aggregate(std::move(arr_sum))
+                        .Build());
+  EXPECT_THAT(ValidateStandalone(arr_agg.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("ResolvedArrayAggregate cannot have a "
+                                 "context_shift")));
+
+  ResolvedColumn arr_shifted_elem(35, pool_.Make("$shifted"), pool_.Make("e"),
+                                  types::Int64Type());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto arr_measure_agg,
+      MakeAggCall(&agg_fn_, ColRef(elem_col),
+                  MakeShift(ColRef(elem_col),
+                            Equal(ColRef(arr_shifted_elem), ColRef(elem_col)),
+                            &arr_shifted_elem)));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto arr_agg_with_fn_agg,
+      ResolvedArrayAggregateBuilder()
+          .set_type(types::Int64Type())
+          .set_array(MakeResolvedLiteral(values::Int64Array({1})))
+          .set_element_column(elem_col)
+          .set_aggregate(std::move(arr_measure_agg))
+          .Build());
+  EXPECT_THAT(ValidateStandalone(arr_agg_with_fn_agg.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("ResolvedArrayAggregate cannot have a "
+                                 "context_shift")));
+}
+
+// Verifies `ResolvedGetRowField` chains in `original_column`: valid multi-level
+// ROW field chains pass in both queries and standalone expressions, while
+// single-row TABLE bases, ROW-typed final fields, and expression-column bases
+// in queries fail.
+TEST_F(ContextShiftValidatorTest, GetRowFieldOriginalColumn) {
+  SimpleTable inner_table("inner_t", {{"a", types::Int64Type()}});
+  const RowType* inner_col_row_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory_.MakeRowType(&inner_table, inner_table.FullName(),
+                                      &inner_col_row_type));
+  SimpleTable outer_table("outer_t", {{"inner", inner_col_row_type}});
+  const RowType* outer_row_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory_.MakeRowType(&outer_table, outer_table.FullName(),
+                                      &outer_row_type));
+
+  auto make_get_inner = [&](std::unique_ptr<const ResolvedExpr> base)
+      -> absl::StatusOr<std::unique_ptr<const ResolvedGetRowField>> {
+    const RowType* fresh_inner_row_type = nullptr;
+    GOOGLESQL_RETURN_IF_ERROR(type_factory_.MakeRowType(
+        &inner_table, inner_table.FullName(), &fresh_inner_row_type));
+    return MakeResolvedGetRowField(fresh_inner_row_type, std::move(base),
+                                   outer_table.GetColumn(0));
+  };
+
+  // Valid two-level chain `r.inner.a` in a standalone expression.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto get_inner,
+        make_get_inner(MakeResolvedExpressionColumn(outer_row_type, "r")));
+    auto get_a = MakeResolvedGetRowField(
+        types::Int64Type(), std::move(get_inner), inner_table.GetColumn(0));
+    ResolvedColumn shifted_a(40, pool_.Make("$shifted"), pool_.Make("a"),
+                             types::Int64Type());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto agg,
+        MakeAggCall(
+            &sum_fn_, MakeResolvedExpressionColumn(types::Int64Type(), "x"),
+            MakeShift(std::move(get_a), MakeResolvedLiteral(Value::Bool(true)),
+                      &shifted_a)));
+    GOOGLESQL_EXPECT_OK(ValidateStandalone(agg.get()));
+  }
+
+  // Valid two-level chain `outer_col.inner.a` in a query aggregate scan.
+  {
+    ResolvedColumn outer_col(41, pool_.Make("t"), pool_.Make("outer_col"),
+                             outer_row_type);
+    ResolvedColumn shifted_a(42, pool_.Make("$shifted"), pool_.Make("a"),
+                             types::Int64Type());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto get_inner, make_get_inner(ColRef(outer_col)));
+    auto get_a = MakeResolvedGetRowField(
+        types::Int64Type(), std::move(get_inner), inner_table.GetColumn(0));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto agg_call,
+        MakeAggCall(
+            &agg_fn_, ColRef(val_),
+            MakeShift(std::move(get_a), MakeResolvedLiteral(Value::Bool(true)),
+                      &shifted_a)));
+    auto input_scan = MakeResolvedProjectScan(
+        {outer_col, val_},
+        MakeNodeVector(
+            MakeResolvedComputedColumn(
+                outer_col, MakeResolvedLiteral(Value::Null(outer_row_type))),
+            MakeResolvedComputedColumn(val_,
+                                       MakeResolvedLiteral(Value::Int64(2)))),
+        MakeResolvedSingleRowScan());
+    auto agg_scan = MakeResolvedAggregateScan(
+        {agg_}, std::move(input_scan), /*group_by_list=*/{},
+        MakeNodeVector(MakeResolvedComputedColumn(agg_, std::move(agg_call))),
+        /*grouping_set_list=*/{}, /*rollup_column_list=*/{});
+    auto stmt = MakeResolvedQueryStmt(
+        MakeNodeVector(MakeResolvedOutputColumn("x", agg_)),
+        /*is_value_table=*/false, std::move(agg_scan));
+    GOOGLESQL_EXPECT_OK(Validator(options_, ColumnVisibilityValidatorOptions())
+                  .ValidateResolvedStatement(stmt.get()));
+  }
+
+  // Single-row TABLE base (`IsRowLike()` true, `IsRow()` false) is rejected.
+  {
+    SimpleTable parent_table("parent_t", {{"k", types::Int64Type()}});
+    const TableRefType* single_row_table_type = nullptr;
+    GOOGLESQL_ASSERT_OK(type_factory_.MakeTableType(
+        &inner_table, inner_table.FullName(), /*multi_row=*/false,
+        {inner_table.GetColumn(0)}, &parent_table, {parent_table.GetColumn(0)},
+        &single_row_table_type));
+    auto get_a = MakeResolvedGetRowField(
+        types::Int64Type(),
+        MakeResolvedExpressionColumn(single_row_table_type, "t"),
+        inner_table.GetColumn(0));
+    ResolvedColumn shifted_a(43, pool_.Make("$shifted"), pool_.Make("a"),
+                             types::Int64Type());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto agg,
+        MakeAggCall(
+            &sum_fn_, MakeResolvedExpressionColumn(types::Int64Type(), "x"),
+            MakeShift(std::move(get_a), MakeResolvedLiteral(Value::Bool(true)),
+                      &shifted_a)));
+    EXPECT_THAT(ValidateStandalone(agg.get()),
+                StatusIs(absl::StatusCode::kInternal, HasSubstr("IsRow()")));
+  }
+
+  // `ResolvedGetRowField` whose final field is ROW-typed is rejected.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto get_inner,
+        make_get_inner(MakeResolvedExpressionColumn(outer_row_type, "r")));
+    ResolvedColumn shifted_inner(44, pool_.Make("$shifted"),
+                                 pool_.Make("inner"), get_inner->type());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto agg,
+        MakeAggCall(
+            &sum_fn_, MakeResolvedExpressionColumn(types::Int64Type(), "x"),
+            MakeShift(std::move(get_inner),
+                      MakeResolvedLiteral(Value::Bool(true)), &shifted_inner)));
+    EXPECT_THAT(ValidateStandalone(agg.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("Cannot shift ROW or TABLE")));
+  }
+
+  // `ResolvedGetRowField` over a `ResolvedExpressionColumn` fails in a query.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto get_inner,
+        make_get_inner(MakeResolvedExpressionColumn(outer_row_type, "r")));
+    auto get_a = MakeResolvedGetRowField(
+        types::Int64Type(), std::move(get_inner), inner_table.GetColumn(0));
+    EXPECT_THAT(
+        ValidateQuery(&agg_fn_, MakeShift(std::move(get_a))),
+        StatusIs(absl::StatusCode::kInternal, HasSubstr("ResolvedColumnRef")));
+  }
+
+  // Duplicate `ResolvedGetRowField` chains in `shifted_column_list` fail.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto get_inner_1,
+        make_get_inner(MakeResolvedExpressionColumn(outer_row_type, "r")));
+    auto get_a_1 = MakeResolvedGetRowField(
+        types::Int64Type(), std::move(get_inner_1), inner_table.GetColumn(0));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto get_inner_2,
+        make_get_inner(MakeResolvedExpressionColumn(outer_row_type, "r")));
+    auto get_a_2 = MakeResolvedGetRowField(
+        types::Int64Type(), std::move(get_inner_2), inner_table.GetColumn(0));
+    ResolvedColumn s1(45, pool_.Make("$shifted"), pool_.Make("a1"),
+                      types::Int64Type());
+    ResolvedColumn s2(46, pool_.Make("$shifted"), pool_.Make("a2"),
+                      types::Int64Type());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto agg,
+        MakeAggCall(&sum_fn_,
+                    MakeResolvedExpressionColumn(types::Int64Type(), "x"),
+                    MakeResolvedContextShift(
+                        MakeNodeVector(
+                            MakeResolvedShiftedColumn(s1, std::move(get_a_1)),
+                            MakeResolvedShiftedColumn(s2, std::move(get_a_2))),
+                        MakeResolvedLiteral(Value::Bool(true)))));
+    EXPECT_THAT(ValidateStandalone(agg.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("Duplicate original_column")));
+  }
+}
+
+// Verifies that `context_shift` inside a `ResolvedAggregateScan` cannot
+// reference post-grouping `group_by_list` columns in either `original_column`
+// or `shift_predicate`.
+TEST_F(ContextShiftValidatorTest,
+       RejectsPostGroupingColumnRefsInAggregateScan) {
+  ResolvedColumn gb_col(50, pool_.Make("$groupby"), pool_.Make("g"),
+                        types::Int64Type());
+  auto validate_with_group_by =
+      [&](std::unique_ptr<const ResolvedContextShift> shift) -> absl::Status {
+    GOOGLESQL_ASSIGN_OR_RETURN(auto agg_call,
+                     MakeAggCall(&agg_fn_, ColRef(val_), std::move(shift)));
+    auto input_scan = MakeResolvedProjectScan(
+        {key_, val_},
+        MakeNodeVector(MakeResolvedComputedColumn(
+                           key_, MakeResolvedLiteral(Value::Int64(1))),
+                       MakeResolvedComputedColumn(
+                           val_, MakeResolvedLiteral(Value::Int64(2)))),
+        MakeResolvedSingleRowScan());
+    auto agg_scan = MakeResolvedAggregateScan(
+        {gb_col, agg_}, std::move(input_scan),
+        MakeNodeVector(MakeResolvedComputedColumn(gb_col, ColRef(key_))),
+        MakeNodeVector(MakeResolvedComputedColumn(agg_, std::move(agg_call))),
+        /*grouping_set_list=*/{}, /*rollup_column_list=*/{});
+    auto stmt = MakeResolvedQueryStmt(
+        MakeNodeVector(MakeResolvedOutputColumn("x", agg_)),
+        /*is_value_table=*/false, std::move(agg_scan));
+    return Validator(options_, ColumnVisibilityValidatorOptions())
+        .ValidateResolvedStatement(stmt.get());
+  };
+
+  // Post-grouping column as `original_column`.
+  EXPECT_THAT(validate_with_group_by(MakeShift(ColRef(gb_col))),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Incorrect reference to column")));
+
+  // Post-grouping column referenced inside `shift_predicate`.
+  EXPECT_THAT(validate_with_group_by(MakeShift(
+                  ColRef(key_), Equal(ColRef(shifted_key_), ColRef(gb_col)))),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Incorrect reference to column")));
+}
+
+// Verifies that `ValidateResolvedAggregateFunctionCall` rejects `context_shift`
+// on inner aggregates inside `group_by_aggregate_list()`, even for `AGG`.
+TEST_F(ContextShiftValidatorTest, RejectsContextShiftInGroupByAggregateList) {
+  ResolvedColumn gb_col(60, pool_.Make("$groupby"), pool_.Make("g"),
+                        types::Int64Type());
+  ResolvedColumn inner_agg_col(61, pool_.Make("$agg"), pool_.Make("inner"),
+                               types::Int64Type());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto inner_agg,
+                       MakeAggCall(&agg_fn_, ColRef(val_), MakeValidShift()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto outer_sum,
+      ResolvedAggregateFunctionCallBuilder()
+          .set_type(types::Int64Type())
+          .set_function(&sum_fn_)
+          .set_signature(FunctionSignature(
+              FunctionArgumentType(types::Int64Type(), 1),
+              {FunctionArgumentType(types::Int64Type(), 1)}, FN_SUM_INT64))
+          .add_argument_list(ColRef(inner_agg_col))
+          .add_group_by_list(MakeResolvedComputedColumn(gb_col, ColRef(key_)))
+          .add_group_by_aggregate_list(
+              MakeResolvedComputedColumn(inner_agg_col, std::move(inner_agg)))
+          .Build());
+  auto input_scan = MakeResolvedProjectScan(
+      {key_, val_},
+      MakeNodeVector(MakeResolvedComputedColumn(
+                         key_, MakeResolvedLiteral(Value::Int64(1))),
+                     MakeResolvedComputedColumn(
+                         val_, MakeResolvedLiteral(Value::Int64(2)))),
+      MakeResolvedSingleRowScan());
+  auto agg_scan = MakeResolvedAggregateScan(
+      {agg_}, std::move(input_scan), /*group_by_list=*/{},
+      MakeNodeVector(MakeResolvedComputedColumn(agg_, std::move(outer_sum))),
+      /*grouping_set_list=*/{}, /*rollup_column_list=*/{});
+  auto stmt =
+      MakeResolvedQueryStmt(MakeNodeVector(MakeResolvedOutputColumn("x", agg_)),
+                            /*is_value_table=*/false, std::move(agg_scan));
+  EXPECT_THAT(Validator(options_, ColumnVisibilityValidatorOptions())
+                  .ValidateResolvedStatement(stmt.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("group_by_aggregate_list")));
+}
+
+// Verifies that `ValidateResolvedContextShift` registers shifted column IDs via
+// `CheckUniqueColumnId`, catching duplicate IDs across two `AT (...)` clauses
+// inside a templated SQL function body.
+TEST_F(ContextShiftValidatorTest,
+       RejectsDuplicateShiftedColumnIdInTemplatedFunction) {
+  auto make_subq_agg = [&](int key_id, int val_id, int agg_id, int shifted_id)
+      -> absl::StatusOr<std::unique_ptr<const ResolvedSubqueryExpr>> {
+    ResolvedColumn k(key_id, pool_.Make("t"), pool_.Make("k"),
+                     types::Int64Type());
+    ResolvedColumn v(val_id, pool_.Make("t"), pool_.Make("v"),
+                     types::Int64Type());
+    ResolvedColumn a(agg_id, pool_.Make("$agg"), pool_.Make("a"),
+                     types::Int64Type());
+    ResolvedColumn s(shifted_id, pool_.Make("$shifted"), pool_.Make("k"),
+                     types::Int64Type());
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        auto agg_call,
+        MakeAggCall(&agg_fn_, ColRef(v),
+                    MakeShift(ColRef(k), Equal(ColRef(s), ColRef(k)), &s)));
+    auto input_scan = MakeResolvedProjectScan(
+        {k, v},
+        MakeNodeVector(
+            MakeResolvedComputedColumn(k, MakeResolvedLiteral(Value::Int64(1))),
+            MakeResolvedComputedColumn(v,
+                                       MakeResolvedLiteral(Value::Int64(2)))),
+        MakeResolvedSingleRowScan());
+    auto agg_scan = MakeResolvedAggregateScan(
+        {a}, std::move(input_scan), /*group_by_list=*/{},
+        MakeNodeVector(MakeResolvedComputedColumn(a, std::move(agg_call))),
+        /*grouping_set_list=*/{}, /*rollup_column_list=*/{});
+    return ResolvedSubqueryExprBuilder()
+        .set_type(types::Int64Type())
+        .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
+        .set_subquery(MakeResolvedProjectScan({a}, {}, std::move(agg_scan)))
+        .Build();
+  };
+
+  constexpr int kDuplicateShiftedId = 99;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto left_subq,
+                       make_subq_agg(70, 71, 72, kDuplicateShiftedId));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto right_subq,
+                       make_subq_agg(73, 74, 75, kDuplicateShiftedId));
+  auto body = Equal(std::move(left_subq), std::move(right_subq));
+  auto templated_info = std::make_shared<TemplatedSQLFunctionCall>(
+      std::move(body), TemplatedSQLFunctionCall::AggregateExpressionList{});
+  FunctionSignature fn_sig(FunctionArgumentType(types::BoolType(), 1), {}, 1);
+  Function templated_fn("templated_fn", Function::kGoogleSQLFunctionGroupName,
+                        Function::SCALAR, {fn_sig});
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto call,
+                       ResolvedFunctionCallBuilder()
+                           .set_type(types::BoolType())
+                           .set_function(&templated_fn)
+                           .set_signature(fn_sig)
+                           .set_function_call_info(std::move(templated_info))
+                           .Build());
+  EXPECT_THAT(
+      ValidateStandalone(call.get()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("Duplicate column id")));
+}
+
+// Verifies that non-standalone aggregate containers without a normal grouping
+// `input_scan` reject `context_shift` (including on `AGG`).
+TEST_F(ContextShiftValidatorTest, RejectsContextShiftInUnsupportedContainers) {
+  // `ResolvedPivotScan::pivot_expr_list`.
+  {
+    ResolvedColumn pivot_out(80, pool_.Make("$pivot"), pool_.Make("p"),
+                             types::Int64Type());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto pivot_agg,
+                         MakeAggCall(&agg_fn_, ColRef(val_), MakeValidShift()));
+    auto input_scan = MakeResolvedProjectScan(
+        {key_, val_},
+        MakeNodeVector(MakeResolvedComputedColumn(
+                           key_, MakeResolvedLiteral(Value::Int64(1))),
+                       MakeResolvedComputedColumn(
+                           val_, MakeResolvedLiteral(Value::Int64(2)))),
+        MakeResolvedSingleRowScan());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto pivot_scan,
+        ResolvedPivotScanBuilder()
+            .add_column_list(pivot_out)
+            .set_input_scan(std::move(input_scan))
+            .set_for_expr(ColRef(key_))
+            .add_pivot_expr_list(std::move(pivot_agg))
+            .add_pivot_value_list(MakeResolvedLiteral(Value::Int64(1)))
+            .add_pivot_column_list(MakeResolvedPivotColumn(pivot_out, 0, 0))
+            .Build());
+    auto stmt = MakeResolvedQueryStmt(
+        MakeNodeVector(MakeResolvedOutputColumn("p", pivot_out)),
+        /*is_value_table=*/false, std::move(pivot_scan));
+    EXPECT_THAT(Validator(options_, ColumnVisibilityValidatorOptions())
+                    .ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("ResolvedPivotScan cannot have a "
+                                   "context_shift")));
+  }
+
+  // `ResolvedCreateFunctionStmt::aggregate_expression_list`.
+  {
+    ResolvedColumn uda_agg_col(81, pool_.Make("$agg"), pool_.Make("a"),
+                               types::Int64Type());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto uda_agg,
+        MakeAggCall(&agg_fn_, MakeResolvedLiteral(Value::Int64(1)),
+                    MakeStandaloneShift(82)));
+    auto create_fn_stmt = MakeResolvedCreateFunctionStmt(
+        /*name_path=*/{"my_uda"}, ResolvedCreateStatement::CREATE_DEFAULT_SCOPE,
+        ResolvedCreateStatement::CREATE_DEFAULT,
+        /*has_explicit_return_type=*/true, types::Int64Type(),
+        /*argument_name_list=*/{},
+        FunctionSignature(FunctionArgumentType(types::Int64Type(), 1), {},
+                          nullptr),
+        /*is_aggregate=*/true, /*language=*/"SQL", /*code=*/"AGG(1)",
+        MakeNodeVector(
+            MakeResolvedComputedColumn(uda_agg_col, std::move(uda_agg))),
+        ColRef(uda_agg_col), /*option_list=*/{},
+        ResolvedCreateStatement::SQL_SECURITY_UNSPECIFIED,
+        ResolvedCreateStatement::DETERMINISM_UNSPECIFIED,
+        /*is_remote=*/false, /*connection_list=*/nullptr);
+    EXPECT_THAT(Validator(options_, ColumnVisibilityValidatorOptions())
+                    .ValidateResolvedStatement(create_fn_stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("CREATE AGGREGATE FUNCTION cannot have a "
+                                   "context_shift")));
+  }
+
+  // `ResolvedMatchRecognizeScan::measure_group_list`.
+  {
+    LanguageOptions mr_options = options_;
+    mr_options.EnableLanguageFeature(FEATURE_MATCH_RECOGNIZE);
+    ResolvedColumn mr_out(83, pool_.Make("$mr"), pool_.Make("m"),
+                          types::Int64Type());
+    ResolvedColumn mr_match_num(84, pool_.Make("$mr"), pool_.Make("$mn"),
+                                types::Int64Type());
+    ResolvedColumn mr_row_num(85, pool_.Make("$mr"), pool_.Make("$rn"),
+                              types::Int64Type());
+    ResolvedColumn mr_classifier(86, pool_.Make("$mr"), pool_.Make("$cls"),
+                                 types::StringType());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto mr_agg,
+                         MakeAggCall(&agg_fn_, ColRef(val_), MakeValidShift()));
+    auto input_scan = MakeResolvedProjectScan(
+        {key_, val_},
+        MakeNodeVector(MakeResolvedComputedColumn(
+                           key_, MakeResolvedLiteral(Value::Int64(1))),
+                       MakeResolvedComputedColumn(
+                           val_, MakeResolvedLiteral(Value::Int64(2)))),
+        MakeResolvedSingleRowScan());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto mr_scan,
+        ResolvedMatchRecognizeScanBuilder()
+            .set_input_scan(std::move(input_scan))
+            .add_analytic_function_group_list(
+                ResolvedAnalyticFunctionGroupBuilder()
+                    .set_partition_by(nullptr)
+                    .set_order_by(
+                        ResolvedWindowOrderingBuilder().add_order_by_item_list(
+                            ResolvedOrderByItemBuilder().set_column_ref(
+                                ColRef(key_)))))
+            .set_after_match_skip_mode(
+                ResolvedMatchRecognizeScanEnums::END_OF_MATCH)
+            .set_match_number_column(mr_match_num)
+            .set_match_row_number_column(mr_row_num)
+            .set_classifier_column(mr_classifier)
+            .set_pattern(
+                ResolvedMatchRecognizePatternVariableRefBuilder().set_name("A"))
+            .add_pattern_variable_definition_list(
+                ResolvedMatchRecognizeVariableDefinitionBuilder()
+                    .set_name("A")
+                    .set_predicate(MakeResolvedLiteral(Value::Bool(true))))
+            .add_measure_group_list(
+                ResolvedMeasureGroupBuilder().add_aggregate_list(
+                    MakeResolvedComputedColumn(mr_out, std::move(mr_agg))))
+            .add_column_list(mr_out)
+            .Build());
+    auto stmt = MakeResolvedQueryStmt(
+        MakeNodeVector(MakeResolvedOutputColumn("m", mr_out)),
+        /*is_value_table=*/false, std::move(mr_scan));
+    EXPECT_THAT(Validator(mr_options, ColumnVisibilityValidatorOptions())
+                    .ValidateResolvedStatement(stmt.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("MATCH_RECOGNIZE MEASURES cannot have a "
+                                   "context_shift")));
+  }
+
+  // `TemplatedSQLFunctionCall::aggregate_expression_list`.
+  {
+    ResolvedColumn tmpl_agg_col(87, pool_.Make("$agg"), pool_.Make("a"),
+                                types::Int64Type());
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        auto tmpl_agg,
+        MakeAggCall(&agg_fn_, MakeResolvedLiteral(Value::Int64(1)),
+                    MakeStandaloneShift(88)));
+    TemplatedSQLFunctionCall::AggregateExpressionList agg_list;
+    agg_list.push_back(
+        MakeResolvedComputedColumn(tmpl_agg_col, std::move(tmpl_agg)));
+    auto templated_info = std::make_shared<TemplatedSQLFunctionCall>(
+        ColRef(tmpl_agg_col), std::move(agg_list));
+    FunctionSignature tmpl_sig(FunctionArgumentType(types::Int64Type(), 1), {},
+                               1);
+    Function templated_uda("templated_uda",
+                           Function::kGoogleSQLFunctionGroupName,
+                           Function::AGGREGATE, {tmpl_sig});
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto call,
+                         ResolvedAggregateFunctionCallBuilder()
+                             .set_type(types::Int64Type())
+                             .set_function(&templated_uda)
+                             .set_signature(tmpl_sig)
+                             .set_function_call_info(std::move(templated_info))
+                             .Build());
+    EXPECT_THAT(ValidateStandalone(call.get()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("Templated SQL aggregate functions cannot "
+                                   "have a context_shift")));
+  }
+}
+
 TEST(ValidateTest, AggregateFiltering) {
   LanguageOptions language_options;
   IdStringPool pool;
@@ -4255,13 +5328,11 @@ TEST(ValidateTest, AlignScanInvalidDuplicateAlignedTimestampColumnId) {
 
   auto align_scan_builder = CreateAlignScanBuilder(
       pool, col0, Value::Int64(1), col1, Value::Timestamp(absl::UnixEpoch()));
-  align_scan_builder.set_aligned_timestamp_column(
-      ResolvedColumn(1, pool.Make("$align"), pool.Make("$aligned_timestamp"),
-                     types::TimestampType()));
-  align_scan_builder.set_column_list(
-      {col0, col1,
-       ResolvedColumn(1, pool.Make("$align"), pool.Make("$aligned_timestamp"),
-                      types::TimestampType())});
+  ResolvedColumn aligned_ts(1, pool.Make("$align"),
+                            pool.Make("$aligned_timestamp"),
+                            types::TimestampType());
+  align_scan_builder.set_aligned_timestamp_column(aligned_ts);
+  align_scan_builder.set_column_list({aligned_ts});
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto align_scan, std::move(align_scan_builder).Build());
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto query,
@@ -4537,11 +5608,17 @@ TEST_P(AlignScanWithinBoundsExplicitTimestampTest, InvalidWithinClause) {
               MakeResolvedWithinBoundExpr(param.upper_kind,
                                           std::move(estimator_upper_expr))))
           .Build());
-  ResolvedColumn estimator_col(3, pool.Make("t1"), pool.Make("estimator_col"),
-                               types::Int64Type());
+  ResolvedColumn estimator_col(3, pool.Make("$estimator"),
+                               pool.Make("$estimator1"), types::Int64Type());
   auto computed_column = MakeResolvedComputedColumn(
       estimator_col, std::move(estimator_function_call));
   align_scan_builder.add_estimator_function_list(std::move(computed_column));
+  ResolvedColumn metric_col(4, pool.Make("$align"), pool.Make("m1"),
+                            types::Int64Type());
+  align_scan_builder.add_metric_list(MakeResolvedComputedColumn(
+      metric_col, MakeResolvedColumnRef(estimator_col.type(), estimator_col,
+                                        /*is_correlated=*/false)));
+  align_scan_builder.add_column_list(metric_col);
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto align_scan, std::move(align_scan_builder).Build());
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto query,
@@ -4744,11 +5821,17 @@ TEST_P(AlignScanWithinBoundsValidBoundTest, ValidWithinClause) {
               MakeResolvedWithinBoundExpr(param.upper_kind,
                                           std::move(estimator_upper_expr))))
           .Build());
-  ResolvedColumn estimator_col(3, pool.Make("t1"), pool.Make("estimator_col"),
-                               types::Int64Type());
+  ResolvedColumn estimator_col(3, pool.Make("$estimator"),
+                               pool.Make("$estimator1"), types::Int64Type());
   auto computed_column = MakeResolvedComputedColumn(
       estimator_col, std::move(estimator_function_call));
   align_scan_builder.add_estimator_function_list(std::move(computed_column));
+  ResolvedColumn metric_col(4, pool.Make("$align"), pool.Make("m1"),
+                            types::Int64Type());
+  align_scan_builder.add_metric_list(MakeResolvedComputedColumn(
+      metric_col, MakeResolvedColumnRef(estimator_col.type(), estimator_col,
+                                        /*is_correlated=*/false)));
+  align_scan_builder.add_column_list(metric_col);
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto align_scan, std::move(align_scan_builder).Build());
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto query,
@@ -4820,6 +5903,574 @@ INSTANTIATE_TEST_SUITE_P(
                           ResolvedWithinBoundExpr::ANCHOR_TIMESTAMP},
         WithinBoundsParam{ResolvedWithinBoundExpr::TIMESTAMP,
                           ResolvedWithinBoundExpr::TIMESTAMP}));
+
+TEST(ValidateTest, AlignScanUnpartitionedInputColumnInMetric) {
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ALIGN_OPERATOR);
+  Validator validator(language_options, ColumnVisibilityValidatorOptions());
+
+  IdStringPool pool;
+  ResolvedColumn col0(1, pool.Make("t1"), pool.Make("col1"),
+                      types::Int64Type());
+  ResolvedColumn col1(2, pool.Make("t1"), pool.Make("ts1"),
+                      types::TimestampType());
+  auto agg_function = std::make_unique<Function>(
+      "custom_sum", Function::kGoogleSQLFunctionGroupName, Function::AGGREGATE);
+  FunctionSignature agg_sig(FunctionArgumentType(types::Int64Type(), 1), {},
+                            static_cast<int64_t>(-1));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto estimator_call,
+      ResolvedEstimatorFunctionCallBuilder()
+          .set_type(types::Int64Type())
+          .set_function(agg_function.get())
+          .set_signature(agg_sig)
+          .set_within_bounds(MakeResolvedWithinBounds(
+              MakeResolvedWithinBoundExpr(
+                  ResolvedWithinBoundExpr::UNBOUNDED_PRECEDING, nullptr),
+              MakeResolvedWithinBoundExpr(
+                  ResolvedWithinBoundExpr::ANCHOR_TIMESTAMP, nullptr)))
+          .Build());
+  ResolvedColumn estimator_col(3, pool.Make("$estimator"),
+                               pool.Make("$estimator1"), types::Int64Type());
+  ResolvedColumn metric_col(4, pool.Make("$align"), pool.Make("m1"),
+                            types::Int64Type());
+
+  ResolvedAlignScanBuilder align_scan_builder = CreateAlignScanBuilder(
+      pool, col0, Value::Int64(1), col1, Value::Timestamp(absl::UnixEpoch()));
+  align_scan_builder.add_estimator_function_list(
+      MakeResolvedComputedColumn(estimator_col, std::move(estimator_call)));
+  // col0 is NOT in partition_by_list, so metric_list may not reference it.
+  align_scan_builder.add_metric_list(MakeResolvedComputedColumn(
+      metric_col,
+      MakeResolvedColumnRef(col0.type(), col0, /*is_correlated=*/false)));
+  align_scan_builder.add_column_list(metric_col);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto align_scan, std::move(align_scan_builder).Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto query,
+                       MakeAlignScanQuery(pool, std::move(align_scan)));
+
+  EXPECT_THAT(validator.ValidateResolvedStatement(query.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Incorrect reference to column t1.col1#1")));
+}
+
+TEST(ValidateTest, AlignScanMetricReferencesMetric) {
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ALIGN_OPERATOR);
+  Validator validator(language_options, ColumnVisibilityValidatorOptions());
+
+  IdStringPool pool;
+  ResolvedColumn col0(1, pool.Make("t1"), pool.Make("col1"),
+                      types::Int64Type());
+  ResolvedColumn col1(2, pool.Make("t1"), pool.Make("ts1"),
+                      types::TimestampType());
+  auto agg_function = std::make_unique<Function>(
+      "custom_sum", Function::kGoogleSQLFunctionGroupName, Function::AGGREGATE);
+  FunctionSignature agg_sig(FunctionArgumentType(types::Int64Type(), 1), {},
+                            static_cast<int64_t>(-1));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto estimator_call,
+      ResolvedEstimatorFunctionCallBuilder()
+          .set_type(types::Int64Type())
+          .set_function(agg_function.get())
+          .set_signature(agg_sig)
+          .set_within_bounds(MakeResolvedWithinBounds(
+              MakeResolvedWithinBoundExpr(
+                  ResolvedWithinBoundExpr::UNBOUNDED_PRECEDING, nullptr),
+              MakeResolvedWithinBoundExpr(
+                  ResolvedWithinBoundExpr::ANCHOR_TIMESTAMP, nullptr)))
+          .Build());
+  ResolvedColumn estimator_col(3, pool.Make("$estimator"),
+                               pool.Make("$estimator1"), types::Int64Type());
+  ResolvedColumn metric_col1(4, pool.Make("$align"), pool.Make("m1"),
+                             types::Int64Type());
+  ResolvedColumn metric_col2(5, pool.Make("$align"), pool.Make("m2"),
+                             types::Int64Type());
+
+  auto align_scan_builder = CreateAlignScanBuilder(
+      pool, col0, Value::Int64(1), col1, Value::Timestamp(absl::UnixEpoch()));
+  align_scan_builder.add_estimator_function_list(
+      MakeResolvedComputedColumn(estimator_col, std::move(estimator_call)));
+  align_scan_builder.add_metric_list(MakeResolvedComputedColumn(
+      metric_col1, MakeResolvedColumnRef(estimator_col.type(), estimator_col,
+                                         /*is_correlated=*/false)));
+  align_scan_builder.add_metric_list(MakeResolvedComputedColumn(
+      metric_col2, MakeResolvedColumnRef(metric_col1.type(), metric_col1,
+                                         /*is_correlated=*/false)));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto align_scan, std::move(align_scan_builder).Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto query,
+                       MakeAlignScanQuery(pool, std::move(align_scan)));
+
+  EXPECT_THAT(validator.ValidateResolvedStatement(query.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       AllOf(HasSubstr("Column visibility check failed"),
+                             HasSubstr("$align.m1#4"))));
+}
+
+TEST(ValidateTest, AlignScanColumnListContainsEstimatorColumn) {
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ALIGN_OPERATOR);
+  Validator validator(language_options, ColumnVisibilityValidatorOptions());
+
+  IdStringPool pool;
+  ResolvedColumn col0(1, pool.Make("t1"), pool.Make("col1"),
+                      types::Int64Type());
+  ResolvedColumn col1(2, pool.Make("t1"), pool.Make("ts1"),
+                      types::TimestampType());
+  auto agg_function = std::make_unique<Function>(
+      "custom_sum", Function::kGoogleSQLFunctionGroupName, Function::AGGREGATE);
+  FunctionSignature agg_sig(FunctionArgumentType(types::Int64Type(), 1), {},
+                            static_cast<int64_t>(-1));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto estimator_call,
+      ResolvedEstimatorFunctionCallBuilder()
+          .set_type(types::Int64Type())
+          .set_function(agg_function.get())
+          .set_signature(agg_sig)
+          .set_within_bounds(MakeResolvedWithinBounds(
+              MakeResolvedWithinBoundExpr(
+                  ResolvedWithinBoundExpr::UNBOUNDED_PRECEDING, nullptr),
+              MakeResolvedWithinBoundExpr(
+                  ResolvedWithinBoundExpr::ANCHOR_TIMESTAMP, nullptr)))
+          .Build());
+  ResolvedColumn estimator_col(3, pool.Make("$estimator"),
+                               pool.Make("$estimator1"), types::Int64Type());
+  ResolvedColumn metric_col(4, pool.Make("$align"), pool.Make("m1"),
+                            types::Int64Type());
+
+  auto align_scan_builder = CreateAlignScanBuilder(
+      pool, col0, Value::Int64(1), col1, Value::Timestamp(absl::UnixEpoch()));
+  align_scan_builder.add_estimator_function_list(
+      MakeResolvedComputedColumn(estimator_col, std::move(estimator_call)));
+  align_scan_builder.add_metric_list(MakeResolvedComputedColumn(
+      metric_col, MakeResolvedColumnRef(estimator_col.type(), estimator_col,
+                                        /*is_correlated=*/false)));
+  // Internal $estimator column must not appear in column_list.
+  align_scan_builder.add_column_list(estimator_col);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto align_scan, std::move(align_scan_builder).Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto query,
+                       MakeAlignScanQuery(pool, std::move(align_scan)));
+
+  EXPECT_THAT(validator.ValidateResolvedStatement(query.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       AllOf(HasSubstr("Column visibility check failed"),
+                             HasSubstr("$estimator.$estimator1#3"))));
+}
+
+TEST(ValidateTest, AlignScanMetricContainsInlinedEstimatorCall) {
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ALIGN_OPERATOR);
+  Validator validator(language_options, ColumnVisibilityValidatorOptions());
+
+  IdStringPool pool;
+  ResolvedColumn col0(1, pool.Make("t1"), pool.Make("col1"),
+                      types::Int64Type());
+  ResolvedColumn col1(2, pool.Make("t1"), pool.Make("ts1"),
+                      types::TimestampType());
+  Function agg_function("custom_sum", Function::kGoogleSQLFunctionGroupName,
+                        Function::AGGREGATE);
+  FunctionSignature agg_sig(FunctionArgumentType(types::Int64Type(), 1), {},
+                            static_cast<int64_t>(-1));
+  auto make_estimator_call = [&]() {
+    return ResolvedEstimatorFunctionCallBuilder()
+        .set_type(types::Int64Type())
+        .set_function(&agg_function)
+        .set_signature(agg_sig)
+        .set_within_bounds(MakeResolvedWithinBounds(
+            MakeResolvedWithinBoundExpr(
+                ResolvedWithinBoundExpr::UNBOUNDED_PRECEDING, nullptr),
+            MakeResolvedWithinBoundExpr(
+                ResolvedWithinBoundExpr::ANCHOR_TIMESTAMP, nullptr)))
+        .Build();
+  };
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedEstimatorFunctionCall> estimator_call,
+      make_estimator_call());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedEstimatorFunctionCall> inlined_call,
+      make_estimator_call());
+  ResolvedColumn estimator_col(3, pool.Make("$estimator"),
+                               pool.Make("$estimator1"), types::Int64Type());
+  ResolvedColumn metric_col(4, pool.Make("$align"), pool.Make("m1"),
+                            types::Int64Type());
+
+  Function scalar_add("custom_add", Function::kGoogleSQLFunctionGroupName,
+                      Function::SCALAR);
+  FunctionSignature add_sig(FunctionArgumentType(types::Int64Type(), 1),
+                            {FunctionArgumentType(types::Int64Type(), 1),
+                             FunctionArgumentType(types::Int64Type(), 1)},
+                            static_cast<int64_t>(-1));
+
+  ResolvedAlignScanBuilder align_scan_builder = CreateAlignScanBuilder(
+      pool, col0, Value::Int64(1), col1, Value::Timestamp(absl::UnixEpoch()));
+  align_scan_builder.add_estimator_function_list(
+      MakeResolvedComputedColumn(estimator_col, std::move(estimator_call)));
+  align_scan_builder.add_metric_list(MakeResolvedComputedColumn(
+      metric_col, MakeResolvedFunctionCall(
+                      types::Int64Type(), &scalar_add, add_sig,
+                      MakeNodeVector(MakeResolvedColumnRef(
+                                         estimator_col.type(), estimator_col,
+                                         /*is_correlated=*/false),
+                                     std::move(inlined_call)),
+                      ResolvedFunctionCall::DEFAULT_ERROR_MODE)));
+  align_scan_builder.add_column_list(metric_col);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedAlignScan> align_scan,
+                       std::move(align_scan_builder).Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedQueryStmt> query,
+                       MakeAlignScanQuery(pool, std::move(align_scan)));
+
+  EXPECT_THAT(
+      validator.ValidateResolvedStatement(query.get()),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("ALIGN metric expression must not contain an inlined "
+                         "ResolvedEstimatorFunctionCall")));
+}
+
+TEST(ValidateTest, AlignScanMetricSubqueryWithNestedAlignScan) {
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ALIGN_OPERATOR);
+  Validator validator(language_options, ColumnVisibilityValidatorOptions());
+
+  IdStringPool pool;
+  Function agg_function("custom_sum", Function::kGoogleSQLFunctionGroupName,
+                        Function::AGGREGATE);
+  FunctionSignature agg_sig(FunctionArgumentType(types::Int64Type(), 1), {},
+                            static_cast<int64_t>(-1));
+  auto make_estimator_call = [&]() {
+    return ResolvedEstimatorFunctionCallBuilder()
+        .set_type(types::Int64Type())
+        .set_function(&agg_function)
+        .set_signature(agg_sig)
+        .set_within_bounds(MakeResolvedWithinBounds(
+            MakeResolvedWithinBoundExpr(
+                ResolvedWithinBoundExpr::UNBOUNDED_PRECEDING, nullptr),
+            MakeResolvedWithinBoundExpr(
+                ResolvedWithinBoundExpr::ANCHOR_TIMESTAMP, nullptr)))
+        .Build();
+  };
+
+  // Inner ALIGN scan used inside a scalar subquery in the outer metric_list.
+  ResolvedColumn inner_col0(11, pool.Make("t2"), pool.Make("col1"),
+                            types::Int64Type());
+  ResolvedColumn inner_col1(12, pool.Make("t2"), pool.Make("ts1"),
+                            types::TimestampType());
+  ResolvedColumn inner_estimator_col(13, pool.Make("$estimator"),
+                                     pool.Make("$estimator1"),
+                                     types::Int64Type());
+  ResolvedColumn inner_metric_col(14, pool.Make("$align"), pool.Make("m1"),
+                                  types::Int64Type());
+  ResolvedColumn inner_aligned_ts_col(200, pool.Make("$align"),
+                                      pool.Make("$aligned_timestamp"),
+                                      types::TimestampType());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedEstimatorFunctionCall> inner_estimator_call,
+      make_estimator_call());
+  ResolvedAlignScanBuilder inner_align_scan_builder =
+      CreateAlignScanBuilder(pool, inner_col0, Value::Int64(1), inner_col1,
+                             Value::Timestamp(absl::UnixEpoch()));
+  inner_align_scan_builder.set_aligned_timestamp_column(inner_aligned_ts_col);
+  inner_align_scan_builder.add_estimator_function_list(
+      MakeResolvedComputedColumn(inner_estimator_col,
+                                 std::move(inner_estimator_call)));
+  inner_align_scan_builder.add_metric_list(MakeResolvedComputedColumn(
+      inner_metric_col,
+      MakeResolvedColumnRef(inner_estimator_col.type(), inner_estimator_col,
+                            /*is_correlated=*/false)));
+  inner_align_scan_builder.set_column_list({inner_metric_col});
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedAlignScan> inner_align_scan,
+      std::move(inner_align_scan_builder).Build());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedSubqueryExpr> subquery,
+                       ResolvedSubqueryExprBuilder()
+                           .set_type(types::Int64Type())
+                           .set_subquery_type(ResolvedSubqueryExpr::SCALAR)
+                           .set_subquery(std::move(inner_align_scan))
+                           .Build());
+
+  // Outer ALIGN scan whose metric combines its own estimator column with the
+  // scalar subquery containing the nested ALIGN scan.
+  ResolvedColumn col0(1, pool.Make("t1"), pool.Make("col1"),
+                      types::Int64Type());
+  ResolvedColumn col1(2, pool.Make("t1"), pool.Make("ts1"),
+                      types::TimestampType());
+  ResolvedColumn estimator_col(3, pool.Make("$estimator"),
+                               pool.Make("$estimator1"), types::Int64Type());
+  ResolvedColumn metric_col(4, pool.Make("$align"), pool.Make("m1"),
+                            types::Int64Type());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedEstimatorFunctionCall> estimator_call,
+      make_estimator_call());
+
+  Function scalar_add("custom_add", Function::kGoogleSQLFunctionGroupName,
+                      Function::SCALAR);
+  FunctionSignature add_sig(FunctionArgumentType(types::Int64Type(), 1),
+                            {FunctionArgumentType(types::Int64Type(), 1),
+                             FunctionArgumentType(types::Int64Type(), 1)},
+                            static_cast<int64_t>(-1));
+
+  ResolvedAlignScanBuilder align_scan_builder = CreateAlignScanBuilder(
+      pool, col0, Value::Int64(1), col1, Value::Timestamp(absl::UnixEpoch()));
+  align_scan_builder.add_estimator_function_list(
+      MakeResolvedComputedColumn(estimator_col, std::move(estimator_call)));
+  align_scan_builder.add_metric_list(MakeResolvedComputedColumn(
+      metric_col, MakeResolvedFunctionCall(
+                      types::Int64Type(), &scalar_add, add_sig,
+                      MakeNodeVector(MakeResolvedColumnRef(
+                                         estimator_col.type(), estimator_col,
+                                         /*is_correlated=*/false),
+                                     std::move(subquery)),
+                      ResolvedFunctionCall::DEFAULT_ERROR_MODE)));
+  align_scan_builder.add_column_list(metric_col);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedAlignScan> align_scan,
+                       std::move(align_scan_builder).Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedQueryStmt> query,
+                       MakeAlignScanQuery(pool, std::move(align_scan)));
+
+  GOOGLESQL_EXPECT_OK(validator.ValidateResolvedStatement(query.get()));
+}
+
+TEST(ValidateTest, AlignScanColumnListContainsUnpartitionedInputColumn) {
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ALIGN_OPERATOR);
+  Validator validator(language_options, ColumnVisibilityValidatorOptions());
+
+  IdStringPool pool;
+  ResolvedColumn col0(1, pool.Make("t1"), pool.Make("col1"),
+                      types::Int64Type());
+  ResolvedColumn col1(2, pool.Make("t1"), pool.Make("ts1"),
+                      types::TimestampType());
+
+  auto align_scan_builder = CreateAlignScanBuilder(
+      pool, col0, Value::Int64(1), col1, Value::Timestamp(absl::UnixEpoch()));
+  // col0 is not in partition_by_list, so it must not appear in column_list.
+  align_scan_builder.add_column_list(col0);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto align_scan, std::move(align_scan_builder).Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto query,
+                       MakeAlignScanQuery(pool, std::move(align_scan)));
+
+  EXPECT_THAT(validator.ValidateResolvedStatement(query.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Column list contains column t1.col1#1")));
+}
+
+TEST(ValidateTest, AlignScanMetricWithoutEstimator) {
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ALIGN_OPERATOR);
+  Validator validator(language_options, ColumnVisibilityValidatorOptions());
+
+  IdStringPool pool;
+  ResolvedColumn col0(1, pool.Make("t1"), pool.Make("col1"),
+                      types::Int64Type());
+  ResolvedColumn col1(2, pool.Make("t1"), pool.Make("ts1"),
+                      types::TimestampType());
+  ResolvedColumn metric_col(3, pool.Make("$align"), pool.Make("m1"),
+                            types::Int64Type());
+
+  ResolvedAlignScanBuilder align_scan_builder = CreateAlignScanBuilder(
+      pool, col0, Value::Int64(1), col1, Value::Timestamp(absl::UnixEpoch()));
+  align_scan_builder.add_metric_list(MakeResolvedComputedColumn(
+      metric_col, MakeResolvedLiteral(Value::Int64(1))));
+  align_scan_builder.add_column_list(metric_col);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedAlignScan> align_scan,
+                       std::move(align_scan_builder).Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedQueryStmt> query,
+                       MakeAlignScanQuery(pool, std::move(align_scan)));
+
+  EXPECT_THAT(
+      validator.ValidateResolvedStatement(query.get()),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("ALIGN metric expression must reference at least one "
+                         "estimator column")));
+}
+
+TEST(ValidateTest, AlignScanUnreferencedEstimatorWithoutMetrics) {
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ALIGN_OPERATOR);
+  Validator validator(language_options, ColumnVisibilityValidatorOptions());
+
+  IdStringPool pool;
+  ResolvedColumn col0(1, pool.Make("t1"), pool.Make("col1"),
+                      types::Int64Type());
+  ResolvedColumn col1(2, pool.Make("t1"), pool.Make("ts1"),
+                      types::TimestampType());
+  Function agg_function("custom_sum", Function::kGoogleSQLFunctionGroupName,
+                        Function::AGGREGATE);
+  FunctionSignature agg_sig(FunctionArgumentType(types::Int64Type(), 1), {},
+                            static_cast<int64_t>(-1));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedEstimatorFunctionCall> estimator_call,
+      ResolvedEstimatorFunctionCallBuilder()
+          .set_type(types::Int64Type())
+          .set_function(&agg_function)
+          .set_signature(agg_sig)
+          .set_within_bounds(MakeResolvedWithinBounds(
+              MakeResolvedWithinBoundExpr(
+                  ResolvedWithinBoundExpr::UNBOUNDED_PRECEDING, nullptr),
+              MakeResolvedWithinBoundExpr(
+                  ResolvedWithinBoundExpr::ANCHOR_TIMESTAMP, nullptr)))
+          .Build());
+  ResolvedColumn estimator_col(3, pool.Make("$estimator"),
+                               pool.Make("$estimator1"), types::Int64Type());
+
+  ResolvedAlignScanBuilder align_scan_builder = CreateAlignScanBuilder(
+      pool, col0, Value::Int64(1), col1, Value::Timestamp(absl::UnixEpoch()));
+  align_scan_builder.add_estimator_function_list(
+      MakeResolvedComputedColumn(estimator_col, std::move(estimator_call)));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedAlignScan> align_scan,
+                       std::move(align_scan_builder).Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedQueryStmt> query,
+                       MakeAlignScanQuery(pool, std::move(align_scan)));
+
+  EXPECT_THAT(
+      validator.ValidateResolvedStatement(query.get()),
+      StatusIs(absl::StatusCode::kInternal,
+               AllOf(HasSubstr("ALIGN estimator column must be referenced by "
+                               "at least one metric expression"),
+                     HasSubstr("$estimator1#3"))));
+}
+
+TEST(ValidateTest, AlignScanUnreferencedEstimatorWithMetrics) {
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ALIGN_OPERATOR);
+  Validator validator(language_options, ColumnVisibilityValidatorOptions());
+
+  IdStringPool pool;
+  ResolvedColumn col0(1, pool.Make("t1"), pool.Make("col1"),
+                      types::Int64Type());
+  ResolvedColumn col1(2, pool.Make("t1"), pool.Make("ts1"),
+                      types::TimestampType());
+  Function agg_function("custom_sum", Function::kGoogleSQLFunctionGroupName,
+                        Function::AGGREGATE);
+  FunctionSignature agg_sig(FunctionArgumentType(types::Int64Type(), 1), {},
+                            static_cast<int64_t>(-1));
+  auto make_estimator_call = [&]() {
+    return ResolvedEstimatorFunctionCallBuilder()
+        .set_type(types::Int64Type())
+        .set_function(&agg_function)
+        .set_signature(agg_sig)
+        .set_within_bounds(MakeResolvedWithinBounds(
+            MakeResolvedWithinBoundExpr(
+                ResolvedWithinBoundExpr::UNBOUNDED_PRECEDING, nullptr),
+            MakeResolvedWithinBoundExpr(
+                ResolvedWithinBoundExpr::ANCHOR_TIMESTAMP, nullptr)))
+        .Build();
+  };
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedEstimatorFunctionCall> estimator_call1,
+      make_estimator_call());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedEstimatorFunctionCall> estimator_call2,
+      make_estimator_call());
+  ResolvedColumn estimator_col1(3, pool.Make("$estimator"),
+                                pool.Make("$estimator1"), types::Int64Type());
+  ResolvedColumn estimator_col2(4, pool.Make("$estimator"),
+                                pool.Make("$estimator2"), types::Int64Type());
+  ResolvedColumn metric_col(5, pool.Make("$align"), pool.Make("m1"),
+                            types::Int64Type());
+
+  ResolvedAlignScanBuilder align_scan_builder = CreateAlignScanBuilder(
+      pool, col0, Value::Int64(1), col1, Value::Timestamp(absl::UnixEpoch()));
+  align_scan_builder.add_estimator_function_list(
+      MakeResolvedComputedColumn(estimator_col1, std::move(estimator_call1)));
+  align_scan_builder.add_estimator_function_list(
+      MakeResolvedComputedColumn(estimator_col2, std::move(estimator_call2)));
+  align_scan_builder.add_metric_list(MakeResolvedComputedColumn(
+      metric_col, MakeResolvedColumnRef(estimator_col1.type(), estimator_col1,
+                                        /*is_correlated=*/false)));
+  align_scan_builder.add_column_list(metric_col);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedAlignScan> align_scan,
+                       std::move(align_scan_builder).Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedQueryStmt> query,
+                       MakeAlignScanQuery(pool, std::move(align_scan)));
+
+  EXPECT_THAT(
+      validator.ValidateResolvedStatement(query.get()),
+      StatusIs(absl::StatusCode::kInternal,
+               AllOf(HasSubstr("ALIGN estimator column must be referenced by "
+                               "at least one metric expression"),
+                     HasSubstr("$estimator2#4"))));
+}
+
+TEST(ValidateTest, AlignScanMetricReferencesMultipleEstimators) {
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ALIGN_OPERATOR);
+  Validator validator(language_options, ColumnVisibilityValidatorOptions());
+
+  IdStringPool pool;
+  ResolvedColumn col0(1, pool.Make("t1"), pool.Make("col1"),
+                      types::Int64Type());
+  ResolvedColumn col1(2, pool.Make("t1"), pool.Make("ts1"),
+                      types::TimestampType());
+  Function agg_function("custom_sum", Function::kGoogleSQLFunctionGroupName,
+                        Function::AGGREGATE);
+  FunctionSignature agg_sig(FunctionArgumentType(types::Int64Type(), 1), {},
+                            static_cast<int64_t>(-1));
+  auto make_estimator_call = [&]() {
+    return ResolvedEstimatorFunctionCallBuilder()
+        .set_type(types::Int64Type())
+        .set_function(&agg_function)
+        .set_signature(agg_sig)
+        .set_within_bounds(MakeResolvedWithinBounds(
+            MakeResolvedWithinBoundExpr(
+                ResolvedWithinBoundExpr::UNBOUNDED_PRECEDING, nullptr),
+            MakeResolvedWithinBoundExpr(
+                ResolvedWithinBoundExpr::ANCHOR_TIMESTAMP, nullptr)))
+        .Build();
+  };
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedEstimatorFunctionCall> estimator_call1,
+      make_estimator_call());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedEstimatorFunctionCall> estimator_call2,
+      make_estimator_call());
+  ResolvedColumn estimator_col1(3, pool.Make("$estimator"),
+                                pool.Make("$estimator1"), types::Int64Type());
+  ResolvedColumn estimator_col2(4, pool.Make("$estimator"),
+                                pool.Make("$estimator2"), types::Int64Type());
+  ResolvedColumn metric_col(5, pool.Make("$align"), pool.Make("m1"),
+                            types::Int64Type());
+
+  Function scalar_add("custom_add", Function::kGoogleSQLFunctionGroupName,
+                      Function::SCALAR);
+  FunctionSignature add_sig(FunctionArgumentType(types::Int64Type(), 1),
+                            {FunctionArgumentType(types::Int64Type(), 1),
+                             FunctionArgumentType(types::Int64Type(), 1)},
+                            static_cast<int64_t>(-1));
+
+  ResolvedAlignScanBuilder align_scan_builder = CreateAlignScanBuilder(
+      pool, col0, Value::Int64(1), col1, Value::Timestamp(absl::UnixEpoch()));
+  align_scan_builder.add_estimator_function_list(
+      MakeResolvedComputedColumn(estimator_col1, std::move(estimator_call1)));
+  align_scan_builder.add_estimator_function_list(
+      MakeResolvedComputedColumn(estimator_col2, std::move(estimator_call2)));
+  align_scan_builder.add_metric_list(MakeResolvedComputedColumn(
+      metric_col,
+      MakeResolvedFunctionCall(
+          types::Int64Type(), &scalar_add, add_sig,
+          MakeNodeVector(
+              MakeResolvedColumnRef(estimator_col1.type(), estimator_col1,
+                                    /*is_correlated=*/false),
+              MakeResolvedColumnRef(estimator_col2.type(), estimator_col2,
+                                    /*is_correlated=*/false)),
+          ResolvedFunctionCall::DEFAULT_ERROR_MODE)));
+  align_scan_builder.add_column_list(metric_col);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedAlignScan> align_scan,
+                       std::move(align_scan_builder).Build());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const ResolvedQueryStmt> query,
+                       MakeAlignScanQuery(pool, std::move(align_scan)));
+
+  GOOGLESQL_EXPECT_OK(validator.ValidateResolvedStatement(query.get()));
+}
 
 TEST(ValidateTest, MatchRecognizeRequiresTheFlag) {
   LanguageOptions language_options;
@@ -13374,6 +15025,365 @@ TEST(ValidatorTest, GraphInsertScanRejectsUninitializedPathElementAfterEdge) {
   EXPECT_THAT(
       validator.ValidateResolvedStatement(graph_insert_stmt.get()),
       StatusIs(absl::StatusCode::kInternal, HasSubstr("IsInitialized")));
+}
+
+TEST(ValidatorTest, InvalidArraySortExprUninitializedElementColumn) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ARRAY_SORT);
+  // The column visibility check would reject the reference to the
+  // uninitialized column before the node is validated.
+  Validator validator(language_options,
+                      ValidatorOptions{.validate_column_visibility = false});
+
+  const ResolvedColumn element_column;  // Not initialized.
+  std::vector<std::unique_ptr<const ResolvedOrderByItem>> order_by_items;
+  order_by_items.push_back(MakeResolvedOrderByItem(
+      MakeResolvedColumnRef(types::Int64Type(), element_column,
+                            /*is_correlated=*/false),
+      /*collation_name=*/nullptr, /*is_descending=*/false,
+      ResolvedOrderByItemEnums::ORDER_UNSPECIFIED));
+  std::unique_ptr<const ResolvedArraySortExpr> expr = MakeResolvedArraySortExpr(
+      types::Int64ArrayType(), MakeResolvedLiteral(values::Int64Array({2, 1})),
+      element_column, std::move(order_by_items),
+      /*computed_column_list=*/{},
+      ResolvedFunctionCallBase::DEFAULT_ERROR_MODE);
+
+  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(expr.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("element_column().IsInitialized()")));
+}
+
+TEST(ValidatorTest, ArraySortExprComputedColumnCanReferenceEarlierColumn) {
+  IdStringPool pool;
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ARRAY_SORT);
+  Validator validator(language_options);
+
+  const ResolvedColumn element_column(
+      1, pool.Make("$array"), pool.Make("$element"), types::Int64Type());
+  const ResolvedColumn first_col(2, pool.Make("$orderby"), pool.Make("c1"),
+                                 types::Int64Type());
+  const ResolvedColumn second_col(3, pool.Make("$orderby"), pool.Make("c2"),
+                                  types::Int64Type());
+
+  std::vector<std::unique_ptr<const ResolvedComputedColumn>> computed_columns;
+  computed_columns.push_back(MakeResolvedComputedColumn(
+      first_col, MakeResolvedColumnRef(types::Int64Type(), element_column,
+                                       /*is_correlated=*/false)));
+  computed_columns.push_back(MakeResolvedComputedColumn(
+      second_col, MakeResolvedColumnRef(types::Int64Type(), first_col,
+                                        /*is_correlated=*/false)));
+
+  std::vector<std::unique_ptr<const ResolvedOrderByItem>> order_by_items;
+  order_by_items.push_back(MakeResolvedOrderByItem(
+      MakeResolvedColumnRef(types::Int64Type(), second_col,
+                            /*is_correlated=*/false),
+      /*collation_name=*/nullptr, /*is_descending=*/false,
+      ResolvedOrderByItemEnums::ORDER_UNSPECIFIED));
+
+  std::unique_ptr<const ResolvedArraySortExpr> expr = MakeResolvedArraySortExpr(
+      types::Int64ArrayType(), MakeResolvedLiteral(values::Int64Array({2, 1})),
+      element_column, std::move(order_by_items), std::move(computed_columns),
+      ResolvedFunctionCallBase::DEFAULT_ERROR_MODE);
+
+  GOOGLESQL_EXPECT_OK(validator.ValidateStandaloneResolvedExpr(expr.get()));
+}
+
+TEST(ValidatorTest, ArraySortExprComputedColumnCannotReferenceLaterColumn) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ARRAY_SORT);
+  Validator validator(language_options);
+
+  const ResolvedColumn element_column(
+      1, pool.Make("$array"), pool.Make("$element"), types::Int64Type());
+  const ResolvedColumn first_col(2, pool.Make("$orderby"), pool.Make("c1"),
+                                 types::Int64Type());
+  const ResolvedColumn second_col(3, pool.Make("$orderby"), pool.Make("c2"),
+                                  types::Int64Type());
+
+  std::vector<std::unique_ptr<const ResolvedComputedColumn>> computed_columns;
+  computed_columns.push_back(MakeResolvedComputedColumn(
+      first_col, MakeResolvedColumnRef(types::Int64Type(), second_col,
+                                       /*is_correlated=*/false)));
+  computed_columns.push_back(MakeResolvedComputedColumn(
+      second_col, MakeResolvedColumnRef(types::Int64Type(), element_column,
+                                        /*is_correlated=*/false)));
+
+  std::vector<std::unique_ptr<const ResolvedOrderByItem>> order_by_items;
+  order_by_items.push_back(MakeResolvedOrderByItem(
+      MakeResolvedColumnRef(types::Int64Type(), first_col,
+                            /*is_correlated=*/false),
+      /*collation_name=*/nullptr, /*is_descending=*/false,
+      ResolvedOrderByItemEnums::ORDER_UNSPECIFIED));
+
+  std::unique_ptr<const ResolvedArraySortExpr> expr = MakeResolvedArraySortExpr(
+      types::Int64ArrayType(), MakeResolvedLiteral(values::Int64Array({2, 1})),
+      element_column, std::move(order_by_items), std::move(computed_columns),
+      ResolvedFunctionCallBase::DEFAULT_ERROR_MODE);
+
+  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(expr.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Column visibility check failed")));
+}
+
+TEST(ValidatorTest, ArraySortExprRejectsDuplicateComputedColumnId) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ARRAY_SORT);
+  Validator validator(language_options);
+
+  const ResolvedColumn element_column(
+      1, pool.Make("$array"), pool.Make("$element"), types::Int64Type());
+  const ResolvedColumn duplicate_col(1, pool.Make("$orderby"), pool.Make("c1"),
+                                     types::Int64Type());
+
+  std::vector<std::unique_ptr<const ResolvedComputedColumn>> computed_columns;
+  computed_columns.push_back(MakeResolvedComputedColumn(
+      duplicate_col, MakeResolvedLiteral(Value::Int64(0))));
+
+  std::vector<std::unique_ptr<const ResolvedOrderByItem>> order_by_items;
+  order_by_items.push_back(MakeResolvedOrderByItem(
+      MakeResolvedColumnRef(types::Int64Type(), duplicate_col,
+                            /*is_correlated=*/false),
+      /*collation_name=*/nullptr, /*is_descending=*/false,
+      ResolvedOrderByItemEnums::ORDER_UNSPECIFIED));
+
+  std::unique_ptr<const ResolvedArraySortExpr> expr = MakeResolvedArraySortExpr(
+      types::Int64ArrayType(), MakeResolvedLiteral(values::Int64Array({2, 1})),
+      element_column, std::move(order_by_items), std::move(computed_columns),
+      ResolvedFunctionCallBase::DEFAULT_ERROR_MODE);
+
+  EXPECT_THAT(
+      validator.ValidateStandaloneResolvedExpr(expr.get()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("Duplicate column id")));
+}
+
+TEST(ValidatorTest, ArraySortExprRequiresFeatureFlag) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  Validator validator(LanguageOptions{});
+  const ResolvedColumn element_column(
+      1, pool.Make("$array"), pool.Make("$element"), types::Int64Type());
+  std::vector<std::unique_ptr<const ResolvedOrderByItem>> order_by_items;
+  order_by_items.push_back(MakeResolvedOrderByItem(
+      MakeResolvedColumnRef(types::Int64Type(), element_column,
+                            /*is_correlated=*/false),
+      /*collation_name=*/nullptr, /*is_descending=*/false,
+      ResolvedOrderByItemEnums::ORDER_UNSPECIFIED));
+  std::unique_ptr<const ResolvedArraySortExpr> expr = MakeResolvedArraySortExpr(
+      types::Int64ArrayType(), MakeResolvedLiteral(values::Int64Array({2, 1})),
+      element_column, std::move(order_by_items),
+      /*computed_column_list=*/{},
+      ResolvedFunctionCallBase::DEFAULT_ERROR_MODE);
+
+  EXPECT_THAT(
+      validator.ValidateStandaloneResolvedExpr(expr.get()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("FEATURE_ARRAY_SORT")));
+}
+
+TEST(ValidatorTest, ArraySortExprRejectsNonArrayExpr) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ARRAY_SORT);
+  Validator validator(language_options);
+
+  const ResolvedColumn element_column(
+      1, pool.Make("$array"), pool.Make("$element"), types::Int64Type());
+  std::vector<std::unique_ptr<const ResolvedOrderByItem>> order_by_items;
+  order_by_items.push_back(MakeResolvedOrderByItem(
+      MakeResolvedColumnRef(types::Int64Type(), element_column,
+                            /*is_correlated=*/false),
+      /*collation_name=*/nullptr, /*is_descending=*/false,
+      ResolvedOrderByItemEnums::ORDER_UNSPECIFIED));
+  std::unique_ptr<const ResolvedArraySortExpr> expr = MakeResolvedArraySortExpr(
+      types::Int64ArrayType(), MakeResolvedLiteral(Value::Int64(1)),
+      element_column, std::move(order_by_items),
+      /*computed_column_list=*/{},
+      ResolvedFunctionCallBase::DEFAULT_ERROR_MODE);
+
+  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(expr.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("array_expr()->type()->IsArray()")));
+}
+
+TEST(ValidatorTest, ArraySortExprRejectsMismatchedOutputType) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ARRAY_SORT);
+  Validator validator(language_options);
+
+  const ResolvedColumn element_column(
+      1, pool.Make("$array"), pool.Make("$element"), types::Int64Type());
+  std::vector<std::unique_ptr<const ResolvedOrderByItem>> order_by_items;
+  order_by_items.push_back(MakeResolvedOrderByItem(
+      MakeResolvedColumnRef(types::Int64Type(), element_column,
+                            /*is_correlated=*/false),
+      /*collation_name=*/nullptr, /*is_descending=*/false,
+      ResolvedOrderByItemEnums::ORDER_UNSPECIFIED));
+  std::unique_ptr<const ResolvedArraySortExpr> expr = MakeResolvedArraySortExpr(
+      types::StringArrayType(), MakeResolvedLiteral(values::Int64Array({2, 1})),
+      element_column, std::move(order_by_items),
+      /*computed_column_list=*/{},
+      ResolvedFunctionCallBase::DEFAULT_ERROR_MODE);
+
+  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(expr.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("array_sort->type()->Equals")));
+}
+
+TEST(ValidatorTest, ArraySortExprRejectsMismatchedElementColumnType) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ARRAY_SORT);
+  Validator validator(language_options);
+
+  const ResolvedColumn element_column(
+      1, pool.Make("$array"), pool.Make("$element"), types::StringType());
+  std::vector<std::unique_ptr<const ResolvedOrderByItem>> order_by_items;
+  order_by_items.push_back(MakeResolvedOrderByItem(
+      MakeResolvedColumnRef(types::StringType(), element_column,
+                            /*is_correlated=*/false),
+      /*collation_name=*/nullptr, /*is_descending=*/false,
+      ResolvedOrderByItemEnums::ORDER_UNSPECIFIED));
+  std::unique_ptr<const ResolvedArraySortExpr> expr = MakeResolvedArraySortExpr(
+      types::Int64ArrayType(), MakeResolvedLiteral(values::Int64Array({2, 1})),
+      element_column, std::move(order_by_items),
+      /*computed_column_list=*/{},
+      ResolvedFunctionCallBase::DEFAULT_ERROR_MODE);
+
+  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(expr.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("element_column().type()->Equals")));
+}
+
+TEST(ValidatorTest, ArraySortExprRejectsEmptyOrderByList) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ARRAY_SORT);
+  Validator validator(language_options);
+
+  const ResolvedColumn element_column(
+      1, pool.Make("$array"), pool.Make("$element"), types::Int64Type());
+  std::unique_ptr<const ResolvedArraySortExpr> expr = MakeResolvedArraySortExpr(
+      types::Int64ArrayType(), MakeResolvedLiteral(values::Int64Array({2, 1})),
+      element_column, /*order_by_item_list=*/{},
+      /*computed_column_list=*/{},
+      ResolvedFunctionCallBase::DEFAULT_ERROR_MODE);
+
+  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(expr.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("order_by_item_list().empty()")));
+}
+
+TEST(ValidatorTest, ArraySortExprRejectsNullOrderByItem) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ARRAY_SORT);
+  Validator validator(language_options);
+  Validator validator_no_visibility(
+      language_options, ValidatorOptions{.validate_column_visibility = false});
+
+  const ResolvedColumn element_column(
+      1, pool.Make("$array"), pool.Make("$element"), types::Int64Type());
+  std::vector<std::unique_ptr<const ResolvedOrderByItem>> order_by_items;
+  order_by_items.push_back(nullptr);
+  std::unique_ptr<const ResolvedArraySortExpr> expr = MakeResolvedArraySortExpr(
+      types::Int64ArrayType(), MakeResolvedLiteral(values::Int64Array({2, 1})),
+      element_column, std::move(order_by_items),
+      /*computed_column_list=*/{},
+      ResolvedFunctionCallBase::DEFAULT_ERROR_MODE);
+
+  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(expr.get()),
+              StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(
+      validator_no_visibility.ValidateStandaloneResolvedExpr(expr.get()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("item != nullptr")));
+}
+
+TEST(ValidatorTest, ArraySortExprRejectsUnorderableOrderByItem) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  TypeFactory type_factory;
+  IdStringPool pool;
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ARRAY_SORT);
+  language_options.EnableLanguageFeature(FEATURE_JSON_TYPE);
+  Validator validator(language_options);
+
+  const ArrayType* json_array_type = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory.MakeArrayType(types::JsonType(), &json_array_type));
+  const ResolvedColumn element_column(1, pool.Make("$array"),
+                                      pool.Make("$element"), types::JsonType());
+  std::vector<std::unique_ptr<const ResolvedOrderByItem>> order_by_items;
+  order_by_items.push_back(MakeResolvedOrderByItem(
+      MakeResolvedColumnRef(types::JsonType(), element_column,
+                            /*is_correlated=*/false),
+      /*collation_name=*/nullptr, /*is_descending=*/false,
+      ResolvedOrderByItemEnums::ORDER_UNSPECIFIED));
+  std::unique_ptr<const ResolvedArraySortExpr> expr = MakeResolvedArraySortExpr(
+      json_array_type, MakeResolvedLiteral(Value::EmptyArray(json_array_type)),
+      element_column, std::move(order_by_items),
+      /*computed_column_list=*/{},
+      ResolvedFunctionCallBase::DEFAULT_ERROR_MODE);
+
+  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(expr.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("does not support ordering")));
+}
+
+TEST(ValidatorTest, ArraySortExprSafeModeRequiresFeatureSafeFunctionCall) {
+  using ::testing::HasSubstr;
+  using ::absl_testing::StatusIs;
+
+  IdStringPool pool;
+  LanguageOptions language_options;
+  language_options.EnableLanguageFeature(FEATURE_ARRAY_SORT);
+  Validator validator(language_options);
+
+  const ResolvedColumn element_column(
+      1, pool.Make("$array"), pool.Make("$element"), types::Int64Type());
+  std::vector<std::unique_ptr<const ResolvedOrderByItem>> order_by_items;
+  order_by_items.push_back(MakeResolvedOrderByItem(
+      MakeResolvedColumnRef(types::Int64Type(), element_column,
+                            /*is_correlated=*/false),
+      /*collation_name=*/nullptr, /*is_descending=*/false,
+      ResolvedOrderByItemEnums::ORDER_UNSPECIFIED));
+  std::unique_ptr<const ResolvedArraySortExpr> expr = MakeResolvedArraySortExpr(
+      types::Int64ArrayType(), MakeResolvedLiteral(values::Int64Array({2, 1})),
+      element_column, std::move(order_by_items),
+      /*computed_column_list=*/{}, ResolvedFunctionCallBase::SAFE_ERROR_MODE);
+
+  EXPECT_THAT(validator.ValidateStandaloneResolvedExpr(expr.get()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("FEATURE_SAFE_FUNCTION_CALL")));
 }
 
 }  // namespace googlesql

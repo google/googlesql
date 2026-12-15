@@ -81,6 +81,9 @@ absl::StatusOr<bool> IsConstantExpression(const ResolvedExpr* expr) {
       // For subqueries and let expressions, there may be other reasons why
       // these are treated as non-const, but we don't know what they are if so.
     case RESOLVED_WITH_EXPR:
+      // ResolvedArraySortExpr also introduces new column ids (`element_column`
+      // and `computed_column_list`), so it's non-const for the same reason.
+    case RESOLVED_ARRAY_SORT_EXPR:
       return false;
 
     case RESOLVED_FUNCTION_CALL: {

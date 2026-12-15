@@ -611,6 +611,8 @@ class SQLBuilder : public ResolvedASTVisitor {
       const ResolvedReplaceField* node) override;
   absl::Status VisitResolvedFlattenedArg(
       const ResolvedFlattenedArg* node) override;
+  absl::Status VisitResolvedArraySortExpr(
+      const ResolvedArraySortExpr* node) override;
   absl::Status VisitResolvedColumnRef(const ResolvedColumnRef* node) override;
   absl::Status VisitResolvedCast(const ResolvedCast* node) override;
   absl::Status VisitResolvedColumnHolder(

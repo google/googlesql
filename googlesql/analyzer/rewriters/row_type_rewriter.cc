@@ -29,6 +29,7 @@
 #include "googlesql/analyzer/annotation_propagator.h"
 #include "googlesql/analyzer/rewriters/unaggregated_row_measure_eraser.h"
 #include "googlesql/public/analyzer_options.h"
+#include "googlesql/public/builtin_function.pb.h"
 #include "googlesql/public/catalog.h"
 #include "googlesql/public/function_signature.h"
 #include "googlesql/public/options.pb.h"
@@ -53,6 +54,7 @@
 #include "absl/container/linked_hash_set.h"
 #include "googlesql/base/check.h"
 #include "absl/log/log.h"
+#include "absl/memory/memory.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
 #include "absl/status/statusor.h"
@@ -1881,8 +1883,12 @@ RowTypeRewriterVisitor::MapFunctionArgumentType(
   // TODO: Support annotations here.
   GOOGLESQL_ASSIGN_OR_RETURN(AnnotatedType new_type,
                    GetRewriteAnnotatedType(arg_type.type()));
-  return FunctionArgumentType(new_type.type, arg_type.options(),
-                              arg_type.num_occurrences());
+  FunctionArgumentType mapped_arg_type(new_type.type, arg_type.options(),
+                                       arg_type.num_occurrences());
+  if (arg_type.IsConcrete()) {
+    mapped_arg_type.set_original_kind(arg_type.original_kind());
+  }
+  return mapped_arg_type;
 }
 
 absl::StatusOr<std::unique_ptr<const ResolvedNode>>
@@ -1910,8 +1916,9 @@ RowTypeRewriterVisitor::RewriteAnyResolvedFunctionCallBase(
     has_row_type |= arg_type.type()->IsRow();
   }
 
-  // If the function uses a RowType, get the replacement function context_id.
-  int64_t new_context_id = signature.context_id();
+  // If the function uses a RowType, rebuild it using FunctionCallBuilder so
+  // the concrete signature (including original_kind) and annotations are set
+  // consistently.
   if (has_row_type) {
     GOOGLESQL_RET_CHECK(node->node_kind() == RESOLVED_FUNCTION_CALL)
         << "There are no non-ResolvedFunctionCall nodes which allow "
@@ -1923,11 +1930,22 @@ RowTypeRewriterVisitor::RewriteAnyResolvedFunctionCallBase(
         // TODO: Stop producing FN_IS_NULL with RowType from
         // Measure rewriter, and remove this case. This is only included to
         // avoid breaking some tests that depend on this.
-        new_context_id = FN_IS_NULL;
-        break;
-      case FN_IS_NULL_ROW:
-        new_context_id = FN_IS_NULL;
-        break;
+      case FN_IS_NULL_ROW: {
+        auto call_builder = ToBuilder(
+            absl::WrapUnique(node.release()->GetAs<ResolvedFunctionCall>()));
+        std::vector<std::unique_ptr<const ResolvedExpr>> args =
+            call_builder.release_argument_list();
+        GOOGLESQL_RET_CHECK_EQ(args.size(), 1);
+        GOOGLESQL_RET_CHECK(call_builder.generic_argument_list().empty());
+        GOOGLESQL_RET_CHECK_EQ(call_builder.error_mode(),
+                     ResolvedFunctionCall::DEFAULT_ERROR_MODE);
+        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ResolvedFunctionCall> rewritten_call,
+                         function_call_builder_.IsNull(std::move(args[0])));
+        if (!call_builder.hint_list().empty()) {
+          rewritten_call->set_hint_list(call_builder.release_hint_list());
+        }
+        return std::move(rewritten_call);
+      }
       default:
         GOOGLESQL_RET_CHECK_FAIL() << "Unsupported signature context_id: "
                          << signature.context_id();
@@ -1948,8 +1966,8 @@ RowTypeRewriterVisitor::RewriteAnyResolvedFunctionCallBase(
   GOOGLESQL_ASSIGN_OR_RETURN(FunctionArgumentType result_type,
                    MapFunctionArgumentType(signature.result_type()));
 
-  FunctionSignature new_signature(result_type, arguments, new_context_id,
-                                  signature.options());
+  FunctionSignature new_signature(result_type, arguments,
+                                  signature.context_id(), signature.options());
 
   // We can't use a Builder easily because we're working on a superclass node.
   ResolvedFunctionCallBase* mutable_node =

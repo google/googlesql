@@ -218,7 +218,7 @@ class RunModulesTest : public ::testing::Test {
       const std::vector<std::string> proto_file_names = {"test_schema.proto"};
 
       proto_disk_source_tree_.MapPath("", TestSrcDirBase());
-      // TODO: b/455664770 - Remove dependency on canonical name format.
+      // TODO: Remove dependency on canonical name format.
       // Directories for protos imported from Google protobuf code.
       proto_disk_source_tree_.MapPath(
           "", googlesql_base::JoinPath(::testing::SrcDir(), "protobuf+", "src", "google",
@@ -299,7 +299,7 @@ class RunModulesTest : public ::testing::Test {
     if (test_case_options_.GetBool(kProvideGlobalCatalog)) {
       global_catalog = sample_catalog_->catalog();
     }
-    // TODO: b/406079753 - Remove constant_evaluator from ModuleFactoryOptions.
+    // TODO: Remove constant_evaluator from ModuleFactoryOptions.
     auto module_factory = std::make_unique<ModuleFactory>(
         analyzer_options_,
         ModuleFactoryOptions{.constant_evaluator = constant_evaluator_.get()},

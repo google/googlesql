@@ -495,8 +495,9 @@ SCALAR_UPDATE_FIELD_ITEM_OP = EnumScalarType(
 #
 # A vector field provides the union of what its elements provide.
 #
-# A node class can override the default for fields of its type with
-# `provided_columns` (see AddNode() below).
+# A node class (other than ResolvedScan or ResolvedColumnHolder) can override
+# the default for fields of its type with `provided_columns` (see AddNode()
+# below).
 #
 # Referencing a field that can never provide any columns is an error. For
 # example, a scalar `bool` field, or a `ResolvedExpr` field.
@@ -649,10 +650,11 @@ SCALAR_UPDATE_FIELD_ITEM_OP = EnumScalarType(
 #     [INPUT, CREATED] if none does.
 #
 #   provided_columns=[...]
-#     (Non-scans only.) What a field of this node type provides to the parent
-#     node (see "Columns provided by a field"), when that's not just the
-#     node's own created columns. Allowed sources: CREATED, the node's fields,
-#     IF. Inherited by subclasses.
+#     What a field of this node type provides to the parent node (see "Columns
+#     provided by a field"), when that's not just the node's own created
+#     columns. Required on concrete nodes with `use_custom_columns_created=True`
+#     where `provided_columns` applies. Allowed sources: CREATED, the node's
+#     fields, IF. Inherited by subclasses.
 #
 #     For example, ResolvedSubpipeline provides its scan's columns, and
 #     ResolvedReturningClause provides its output_column_list.
@@ -1237,7 +1239,7 @@ def Field(
 
 # You can use `tag_id=GetTempTagId()` until doing the final submit.
 # That will avoid merge conflicts when syncing in other changes.
-NEXT_NODE_TAG_ID = 350
+NEXT_NODE_TAG_ID = 353
 
 
 def GetTempTagId():
@@ -1253,7 +1255,7 @@ def GetTempTagId():
   return tag
 
 
-class TreeGenerator():
+class TreeGenerator:
   """Generates code to define tree objects."""
 
   def __init__(self):
@@ -1319,10 +1321,10 @@ class TreeGenerator():
         scan's `column_list` may contain. See "ResolvedColumn visibility" above.
         Default: the column_list_scope of the nearest ancestor node class that
           sets one, or [INPUT, CREATED] if none does.
-      provided_columns: (Not on ResolvedScans) Scope list for the columns that a
-        field of this node type provides to its parent node. See "ResolvedColumn
-        visibility" above. Default: inherited (`[]` on ResolvedExpr), or the
-        node's own created columns.
+      provided_columns: Scope list for the columns that a field of this node
+        type provides to its parent node. See "ResolvedColumn visibility" above.
+        Default: inherited (`[]` on ResolvedExpr), or the node's own created
+        columns.
       inherited_field_scopes: Overrides the visibility annotations of fields
         inherited from a parent node, for this node and its subclasses. Maps a
         field name to a dict with any of the Field() arguments `scope`,
@@ -1352,8 +1354,12 @@ class TreeGenerator():
     fields = [field.copy() for field in fields]
     extra_enum_decls, extra_enum_defs = self._ResolveImportEnums(name)
 
+    # Only concrete scan classes can create their `column_list` (C++ inherits
+    # `ColumnListIsCreatedColumns()`, whereas visibility codegen checks only
+    # the concrete class).
     if column_list_is_created_columns:
       assert name.endswith('Scan')
+      assert not is_abstract
 
     make_enum_name_re = re.compile(r'([a-z])([A-Z])')
 
@@ -1412,8 +1418,9 @@ class TreeGenerator():
     )
 
     has_visitable_fields = any(
-        field['is_node_ptr'] or field['is_node_vector'] or
-        field['is_visitable_scalar']
+        field['is_node_ptr']
+        or field['is_node_vector']
+        or field['is_visitable_scalar']
         for field in fields
     )
 
@@ -1776,6 +1783,7 @@ class TreeGenerator():
     # hold references to child nodes.
     def IsNodePtr(field_list):
       return [field for field in field_list if field['is_node_ptr']]
+
     def IsNodeVector(field_list):
       return [field for field in field_list if field['is_node_vector']]
 
@@ -1820,6 +1828,7 @@ class TreeGenerator():
           return markupsafe.Markup(
               f'<a href="{prefix}{match.group(1)}">{match.group(1)}</a>'
           )
+
         return Lambda
 
       def LinkNode(match):
@@ -1833,7 +1842,7 @@ class TreeGenerator():
       # Linkify node names, and apply required fixups.
       text = linkify_node_re.sub(LinkNode, text)
       text = fix_linkify_re1.sub(r'\1y', text)  # Suffix "ies" -> "y"
-      text = fix_linkify_re2.sub(r'\1', text)   # Suffix "s" -> ""
+      text = fix_linkify_re2.sub(r'\1', text)  # Suffix "s" -> ""
 
       text = markupsafe.Markup(text)
       return text
@@ -1841,7 +1850,7 @@ class TreeGenerator():
     def Unplural(name):
       # Strip off plural suffixes from a node name.
       name = unplural_re1.sub(r'y', name)  # Suffix "ies" -> "y"
-      name = unplural_re2.sub(r'', name)   # Suffix "s" -> ""
+      name = unplural_re2.sub(r'', name)  # Suffix "s" -> ""
       return name
 
     jinja_env.filters['linkify'] = Linkify
@@ -2619,6 +2628,80 @@ def main(unused_argv):
   )
 
   gen.AddNode(
+      name='ResolvedShiftedColumn',
+      tag_id=350,
+      parent='ResolvedArgument',
+      comment="""
+      Represents one shifted column inside a ResolvedContextShift
+      (context-shifting `AT (...)` clause), enabled by
+      FEATURE_MEASURE_CONTEXT_SHIFT.
+
+      For example, in `AT (shifted.year = year - 1)`, `original_column` refers
+      to `year` and `column` is the new column representing `shifted.year`.
+
+      `column`: A new column created by this node that represents the shifted
+      value of `original_column` inside `ResolvedContextShift.shift_predicate`.
+
+      `original_column`: Non-null expression identifying the column being
+      shifted. Must be a non-correlated ResolvedColumnRef, a
+      ResolvedExpressionColumn (in standalone expressions), or a chain of
+      ResolvedGetRowField nodes over one. Its type equals the type of `column`.
+      """,
+      fields=[
+          Field(
+              'column',
+              SCALAR_RESOLVED_COLUMN,
+              tag_id=2,
+              column_is_created=True,
+          ),
+          Field('original_column', 'ResolvedExpr', tag_id=3),
+      ],
+  )
+
+  gen.AddNode(
+      name='ResolvedContextShift',
+      tag_id=351,
+      parent='ResolvedArgument',
+      provided_columns=[],
+      comment="""
+      Represents a context-shifting clause (`AT (...)`) on an aggregate
+      function call, enabled by FEATURE_MEASURE_CONTEXT_SHIFT. See
+      (broken link).
+
+      Shifts the aggregation context along the columns in `shifted_column_list`
+      according to `shift_predicate`, while keeping unshifted columns fixed.
+      For example, `AGG(revenue) AT (shifted.year = year - 1)` evaluates
+      `revenue` at the previous year while keeping other grouping dimensions
+      unchanged.
+
+      `shifted_column_list`: Non-empty list of columns being shifted. Each entry
+      maps an original column to a new shifted column visible only inside
+      `shift_predicate`.
+
+      `shift_predicate`: Non-null scalar boolean expression defining the shift
+      condition (e.g., `shifted.year = year - 1`). Resolved against the
+      aggregation's pre-grouping input plus `shifted_column_list`. Correlated
+      column references are not allowed.
+      """,
+      fields=[
+          Field(
+              'shifted_column_list',
+              'ResolvedShiftedColumn',
+              tag_id=2,
+              vector=True,
+              outer_scope=[],
+          ),
+          Field(
+              'shift_predicate',
+              'ResolvedExpr',
+              tag_id=3,
+              scope=[INPUT, 'shifted_column_list'],
+              outer_scope=[],
+          ),
+      ],
+  )
+
+  gen.AddNode(
       name='ResolvedAggregateFunctionCall',
       tag_id=9,
       parent='ResolvedNonScalarFunctionCallBase',
@@ -2792,6 +2875,25 @@ def main(unused_argv):
               # grouping columns and the nested aggregates (or correlated
               # columns).
               scope=['group_by_list', 'group_by_aggregate_list'],
+          ),
+          Field(
+              'context_shift',
+              'ResolvedContextShift',
+              tag_id=11,
+              ignorable=IGNORABLE_DEFAULT,
+              is_constructor_arg=False,
+              comment="""
+              The context-shifting clause (`AT (...)`), enabled by
+              FEATURE_MEASURE_CONTEXT_SHIFT. Allowed on:
+                - The builtin AGG function in queries (e.g.,
+                  `AGG(m) AT (shifted.year = year - 1)`).
+                - Aggregate function calls in standalone expressions, such as
+                  catalog measure definitions (e.g.,
+                  `SUM(sales) AT (shifted.year = year - 1)`).
+
+              Resolved against the same pre-grouping scope as `where_expr`.
+              Correlated references are not allowed.
+                      """,
           ),
       ],
   )
@@ -3313,6 +3415,96 @@ def main(unused_argv):
       expr or previous get_field_list entry.
               """,
       fields=[],
+  )
+
+  gen.AddNode(
+      name='ResolvedArraySortExpr',
+      tag_id=352,
+      parent='ResolvedExpr',
+      comment="""
+      An ARRAY_SORT expression with an ORDER BY clause, as in
+      ARRAY_SORT(array_expr [AS alias] ORDER BY ...). ARRAY_SORT calls without
+      an ORDER BY clause are represented as a ResolvedFunctionCall instead.
+
+      Returns the elements of <array_expr> ordered by <order_by_item_list>,
+      which is never empty. The sort is stable: elements with equal sort keys
+      keep their relative order from <array_expr>. If <array_expr> is NULL, the
+      result is NULL. The result has the same type as <array_expr>.
+
+      The input array is evaluated once, in <array_expr>.
+      <order_by_item_list> is evaluated once for each element of <array_expr>,
+      in the scope of <element_column>.
+      <computed_column_list> contains intermediate computed expressions
+      referenced in <order_by_item_list>.
+      <element_column> and the columns in <computed_column_list> are not
+      visible outside this node.
+      <error_mode> indicates whether errors raised while sorting are converted
+      to NULL, as in SAFE.ARRAY_SORT(...).
+      See (broken link).
+      Enabled by LanguageFeature::FEATURE_ARRAY_SORT.
+      """,
+      fields=[
+          Field(
+              'array_expr',
+              'ResolvedExpr',
+              tag_id=2,
+              comment='The input array expression to be sorted.',
+          ),
+          Field(
+              'element_column',
+              SCALAR_RESOLVED_COLUMN,
+              tag_id=3,
+              column_is_created=True,
+              comment=(
+                  'The synthetic column representing an individual element of'
+                  ' array_expr.'
+              ),
+          ),
+          Field(
+              'order_by_item_list',
+              'ResolvedOrderByItem',
+              vector=True,
+              tag_id=4,
+              comment='List of order-by items evaluated on element_column.',
+              # The items reference the element and the computed columns, in
+              # addition to the enclosing scope.
+              scope=[INPUT, 'element_column', 'computed_column_list'],
+          ),
+          Field(
+              'computed_column_list',
+              'ResolvedComputedColumn',
+              vector=True,
+              tag_id=5,
+              comment='Computed expressions referenced in order_by_item_list.',
+              # The computed expressions see the element, in addition to the
+              # enclosing scope, and each one also sees the computed columns
+              # before it.
+              scope=[INPUT, 'element_column'],
+              scope_sequential=True,
+          ),
+          Field(
+              'error_mode',
+              SCALAR_ERROR_MODE,
+              tag_id=6,
+              # Like ResolvedFunctionCallBase.error_mode: engines without SAFE
+              # mode support can ignore the field when it has the default
+              # value, and must reject SAFE_ERROR_MODE otherwise.
+              ignorable=IGNORABLE_DEFAULT,
+              comment="""
+              If error_mode=SAFE_ERROR_MODE, and if evaluating this expression
+              returns a semantic error (based on input data, not transient
+              server problems), return NULL instead of an error. This is used
+              when ARRAY_SORT is called using SAFE, as in
+              SAFE.ARRAY_SORT(array_expr ORDER BY ...).
+
+              Only errors raised while evaluating <computed_column_list>,
+              <order_by_item_list> and the sort itself are converted to NULL.
+              Errors raised while evaluating <array_expr> are not affected,
+              consistent with SAFE function calls, where errors from evaluating
+              the arguments are not suppressed.
+              """,
+          ),
+      ],
   )
 
   gen.AddNode(
@@ -13059,14 +13251,18 @@ ResolvedArgumentRef(y)
       ANCHOR_TIMESTAMP in ResolvedAST.
       """,
       fields=[
-          Field('lower_bound',
-                'ResolvedWithinBoundExpr',
-                tag_id=2,
-                comment="Lower bound expression. Can't be NULL"),
-          Field('upper_bound',
-                'ResolvedWithinBoundExpr',
-                tag_id=3,
-                comment="Upper bound expression. Can't be NULL"),
+          Field(
+              'lower_bound',
+              'ResolvedWithinBoundExpr',
+              tag_id=2,
+              comment="Lower bound expression. Can't be NULL",
+          ),
+          Field(
+              'upper_bound',
+              'ResolvedWithinBoundExpr',
+              tag_id=3,
+              comment="Upper bound expression. Can't be NULL",
+          ),
       ],
   )
 
@@ -13074,13 +13270,23 @@ ResolvedArgumentRef(y)
       name='ResolvedAlignScan',
       tag_id=318,
       parent='ResolvedScan',
+      # Partitioning columns (from the input), aligned_timestamp column and
+      # metrics.
+      column_list_scope=[INPUT, 'aligned_timestamp_column', 'metric_list'],
       comment="""
       A scan produced by the ALIGN Operator for a timeseries. See
       (broken link).
 
       The output column_list includes (a subset of) one column per
       partitioning_expression, one column for the aligned_timestamp and one
-      column per estimator_function.
+      column per metric.
+
+      Invariants:
+      - Every `metric_list` expression references at least one column from
+        `estimator_function_list`, and every `estimator_function_list` column
+        is referenced by at least one `metric_list` expression.
+      - When `metric_list` is non-empty, rows where all `metric_list`
+        expressions evaluate to NULL are pruned.
       """,
       fields=[
           Field(
@@ -13157,8 +13363,7 @@ ResolvedArgumentRef(y)
               column_is_created=True,
               comment="""
               The new column created to store the computed aligned timestamp for
-              each row. This column must appear in the `column_list` of this
-              scan.
+              each row.
               """,
           ),
           Field(
@@ -13168,12 +13373,30 @@ ResolvedArgumentRef(y)
               vector=True,
               comment="""
               The estimator functions computed by this scan for the METRICS
-              clause. This contains a list of ResolvedEstimatorFunctionCalls.
-              Any scalar operations on top of these functions to will be
-              represented by a later ResolvedProjectScan with computed columns.
+              clause. Each entry must be a ResolvedComputedColumn whose
+              expression is a ResolvedEstimatorFunctionCall.
               """,
               # Estimators also see the aligned timestamp.
               scope=[INPUT, 'aligned_timestamp_column'],
+          ),
+          Field(
+              'metric_list',
+              'ResolvedComputedColumn',
+              tag_id=10,
+              vector=True,
+              comment="""
+              The METRICS expressions computed by this scan. Each
+              expression may reference columns from `partition_by_list`,
+              `aligned_timestamp_column`, and `estimator_function_list` (as
+              well as correlated outer columns).
+              """,
+              # Partitioning columns (from the input), aligned_timestamp column
+              # and estimator functions.
+              scope=[
+                  INPUT,
+                  'aligned_timestamp_column',
+                  'estimator_function_list',
+              ],
           ),
       ],
   )
@@ -15892,7 +16115,8 @@ ResolvedArgumentRef(y)
               'property',
               SCALAR_GRAPH_PROPERTY_DECLARATION,
               tag_id=3,
-              ignorable=IGNORABLE_DEFAULT),
+              ignorable=IGNORABLE_DEFAULT,
+          ),
           Field(
               'property_value',
               'ResolvedExpr',

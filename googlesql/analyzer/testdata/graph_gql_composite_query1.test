@@ -2438,7 +2438,6 @@ QueryStmt
               | | | |   +-scan_list=
               | | | |     +-OrderByScan
               | | | |       +-column_list=$graph_table.[a_5#2, a_6#3, a_7#4]
-              | | | |       +-is_ordered=TRUE
               | | | |       +-input_scan=
               | | | |       | +-ProjectScan
               | | | |       |   +-column_list=$graph_table.[a_2#1, a_5#2, a_6#3, a_7#4]

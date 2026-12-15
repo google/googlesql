@@ -133,8 +133,10 @@ class TemplatedSQLFunctionCall : public ResolvedFunctionCallInfo {
   using AggregateExpressionList =
       std::vector<std::unique_ptr<const ResolvedComputedColumnBase>>;
 
-  TemplatedSQLFunctionCall(std::unique_ptr<const ResolvedExpr> expr,
-                           AggregateExpressionList aggregate_expr_list);
+  TemplatedSQLFunctionCall(
+      std::unique_ptr<const ResolvedExpr> expr,
+      AggregateExpressionList aggregate_expr_list,
+      std::vector<std::shared_ptr<const Function>> owned_functions = {});
 
   TemplatedSQLFunctionCall(const TemplatedSQLFunctionCall&) = delete;
   TemplatedSQLFunctionCall& operator=(const TemplatedSQLFunctionCall&) = delete;
@@ -142,9 +144,24 @@ class TemplatedSQLFunctionCall : public ResolvedFunctionCallInfo {
   const ResolvedExpr* expr() const { return expr_.get(); }
   const AggregateExpressionList& aggregate_expression_list() const;
 
+  // Functions synthesized while resolving this templated function body (e.g.,
+  // proxies for function-typed `FUNCTION<...>` parameters referenced by
+  // `expr()` or `aggregate_expression_list()`).
+  //
+  // Exposed read-only so rewriters (such as `templated_function_call_rewriter`)
+  // that construct a new `TemplatedSQLFunctionCall` for a rewritten body can
+  // forward shared ownership of the exact same proxy objects without copying
+  // them.
+  const std::vector<std::shared_ptr<const Function>>& owned_functions() const {
+    return owned_functions_;
+  }
+
   std::string DebugString() const override;
 
  private:
+  // Declared before `expr_` and `aggregate_expression_list_` so the Resolved
+  // AST nodes are destroyed before the proxy `Function` objects they reference.
+  std::vector<std::shared_ptr<const Function>> owned_functions_;
   std::unique_ptr<const ResolvedExpr> expr_;
   AggregateExpressionList aggregate_expression_list_;
 };

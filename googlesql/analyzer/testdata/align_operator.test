@@ -1472,42 +1472,39 @@ QueryStmt
   +-ProjectScan
     +-column_list=$align.[total_requests#8, aligned_timestamp#6]
     +-input_scan=
-      +-ProjectScan
-        +-column_list=[$align.aligned_timestamp#6, $estimator.$estimator1#7, $align.total_requests#8]
-        +-expr_list=
-        | +-total_requests#8 := ColumnRef(type=INT64, column=$estimator.$estimator1#7)
+      +-AlignScan
+        +-column_list=$align.[aligned_timestamp#6, total_requests#8]
         +-input_scan=
-          +-AlignScan
-            +-column_list=[$align.aligned_timestamp#6, $estimator.$estimator1#7]
-            +-input_scan=
-            | +-TableScan(column_list=TimeseriesTable.[ts_col#3, requests#5], table=TimeseriesTable, column_index_list=[2, 4])
-            +-timestamp_column=
-            | +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#3)
-            +-period=
-            | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
-            |   +-Literal(type=INT64, value=1)
-            |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
-            +-origin=
-            | +-FunctionCall(GoogleSQL:timestamp(STRING, optional(0) STRING) -> TIMESTAMP)
-            |   +-Literal(type=STRING, value="2000-01-01")
-            +-output_within=
-            | +-WithinBounds
-            |   +-lower_bound=
-            |   | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
-            |   +-upper_bound=
-            |     +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
-            +-aligned_timestamp_column=$align.aligned_timestamp#6
-            +-estimator_function_list=
-              +-$estimator1#7 :=
-                +-EstimatorFunctionCall(GoogleSQL:sum(INT64) -> INT64)
-                  +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
-                  +-within_bounds=
-                    +-WithinBounds
-                      +-lower_bound=
-                      | +-WithinBoundExpr(within_bound_kind=PERIOD PRECEDING)
-                      |   +-Literal(type=INT64, value=1)
-                      +-upper_bound=
-                        +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        | +-TableScan(column_list=TimeseriesTable.[ts_col#3, requests#5], table=TimeseriesTable, column_index_list=[2, 4])
+        +-timestamp_column=
+        | +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#3)
+        +-period=
+        | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |   +-Literal(type=INT64, value=1)
+        |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+        +-origin=
+        | +-FunctionCall(GoogleSQL:timestamp(STRING, optional(0) STRING) -> TIMESTAMP)
+        |   +-Literal(type=STRING, value="2000-01-01")
+        +-output_within=
+        | +-WithinBounds
+        |   +-lower_bound=
+        |   | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
+        |   +-upper_bound=
+        |     +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        +-aligned_timestamp_column=$align.aligned_timestamp#6
+        +-estimator_function_list=
+        | +-$estimator1#7 :=
+        |   +-EstimatorFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+        |     +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
+        |     +-within_bounds=
+        |       +-WithinBounds
+        |         +-lower_bound=
+        |         | +-WithinBoundExpr(within_bound_kind=PERIOD PRECEDING)
+        |         |   +-Literal(type=INT64, value=1)
+        |         +-upper_bound=
+        |           +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        +-metric_list=
+          +-total_requests#8 := ColumnRef(type=INT64, column=$estimator.$estimator1#7)
 ==
 
 # metrics expressions using timestamp, aligned_timestamp, TIMESTAMP and PARTITION BY aliases
@@ -1539,118 +1536,115 @@ QueryStmt
   +-ProjectScan
     +-column_list=$align.[b#6, task_num#7, t1#10, t2#12, t3#14, t4#17, aligned_timestamp#8]
     +-input_scan=
-      +-ProjectScan
-        +-column_list=[$align.b#6, $align.task_num#7, $align.aligned_timestamp#8, $estimator.$estimator1#9, $estimator.$estimator2#11, $estimator.$estimator3#13, $estimator.$estimator4#15, $estimator.$estimator5#16, $align.t1#10, $align.t2#12, $align.t3#14, $align.t4#17]
-        +-expr_list=
-        | +-t1#10 := ColumnRef(type=DOUBLE, column=$estimator.$estimator1#9)
-        | +-t2#12 :=
-        | | +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-        | |   +-ColumnRef(type=TIMESTAMP, column=$align.aligned_timestamp#8)
-        | |   +-ColumnRef(type=INTERVAL, column=$estimator.$estimator2#11)
-        | +-t3#14 :=
-        | | +-FunctionCall(GoogleSQL:$add(INTERVAL, TIMESTAMP) -> TIMESTAMP)
-        | |   +-ColumnRef(type=INTERVAL, column=$estimator.$estimator3#13)
-        | |   +-ColumnRef(type=TIMESTAMP, column=$align.aligned_timestamp#8)
-        | +-t4#17 :=
-        |   +-FunctionCall(GoogleSQL:$subtract(DOUBLE, DOUBLE) -> DOUBLE)
-        |     +-FunctionCall(GoogleSQL:$add(DOUBLE, DOUBLE) -> DOUBLE)
-        |     | +-Cast(INT64 -> DOUBLE)
-        |     | | +-ColumnRef(type=INT64, column=$align.task_num#7)
-        |     | +-ColumnRef(type=DOUBLE, column=$estimator.$estimator4#15)
-        |     +-Cast(INT64 -> DOUBLE)
-        |       +-ColumnRef(type=INT64, column=$estimator.$estimator5#16)
+      +-AlignScan
+        +-column_list=$align.[b#6, task_num#7, aligned_timestamp#8, t1#10, t2#12, t3#14, t4#17]
         +-input_scan=
-          +-AlignScan
-            +-column_list=[$align.b#6, $align.task_num#7, $align.aligned_timestamp#8, $estimator.$estimator1#9, $estimator.$estimator2#11, $estimator.$estimator3#13, $estimator.$estimator4#15, $estimator.$estimator5#16]
-            +-input_scan=
-            | +-ProjectScan
-            |   +-column_list=[TimeseriesTable.borg_job#1, TimeseriesTable.borg_task_num#2, TimeseriesTable.ts_col#3, TimeseriesTable.requests#5, $align.b#6, $align.task_num#7]
-            |   +-expr_list=
-            |   | +-b#6 := ColumnRef(type=STRING, column=TimeseriesTable.borg_job#1)
-            |   | +-task_num#7 :=
-            |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
-            |   |     +-ColumnRef(type=INT64, column=TimeseriesTable.borg_task_num#2)
-            |   |     +-Literal(type=INT64, value=1)
-            |   +-input_scan=
-            |     +-TableScan(column_list=TimeseriesTable.[borg_job#1, borg_task_num#2, ts_col#3, requests#5], table=TimeseriesTable, column_index_list=[0, 1, 2, 4])
-            +-timestamp_column=
-            | +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#3)
-            +-period=
-            | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
-            |   +-Literal(type=INT64, value=1)
-            |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
-            +-origin=
-            | +-FunctionCall(GoogleSQL:timestamp(STRING, optional(0) STRING) -> TIMESTAMP)
-            |   +-Literal(type=STRING, value="2000-01-01")
-            +-output_within=
-            | +-WithinBounds
-            |   +-lower_bound=
-            |   | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
-            |   +-upper_bound=
-            |     +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
-            +-partition_by_list=
-            | +-ColumnRef(type=STRING, column=$align.b#6)
-            | +-ColumnRef(type=INT64, column=$align.task_num#7)
-            +-aligned_timestamp_column=$align.aligned_timestamp#8
-            +-estimator_function_list=
-              +-$estimator1#9 :=
-              | +-EstimatorFunctionCall(GoogleSQL:avg(INT64) -> DOUBLE)
-              |   +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
-              |   +-within_bounds=
-              |     +-WithinBounds
-              |       +-lower_bound=
-              |       | +-WithinBoundExpr(within_bound_kind=PERIOD PRECEDING)
-              |       |   +-Literal(type=INT64, value=1)
-              |       +-upper_bound=
-              |         +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
-              +-$estimator2#11 :=
-              | +-EstimatorFunctionCall(GoogleSQL:sum(INTERVAL) -> INTERVAL)
-              |   +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, TIMESTAMP) -> INTERVAL)
-              |   | +-ColumnRef(type=TIMESTAMP, column=$align.aligned_timestamp#8)
-              |   | +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#3)
-              |   +-within_bounds=
-              |     +-WithinBounds
-              |       +-lower_bound=
-              |       | +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
-              |       +-upper_bound=
-              |         +-WithinBoundExpr(within_bound_kind=PERIOD FOLLOWING)
-              |           +-Literal(type=INT64, value=1)
-              +-$estimator3#13 :=
-              | +-EstimatorFunctionCall(GoogleSQL:sum(INTERVAL) -> INTERVAL)
-              |   +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, TIMESTAMP) -> INTERVAL)
-              |   | +-ColumnRef(type=TIMESTAMP, column=$align.aligned_timestamp#8)
-              |   | +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#3)
-              |   +-within_bounds=
-              |     +-WithinBounds
-              |       +-lower_bound=
-              |       | +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
-              |       +-upper_bound=
-              |         +-WithinBoundExpr(within_bound_kind=PERIOD FOLLOWING)
-              |           +-Literal(type=INT64, value=1)
-              +-$estimator4#15 :=
-              | +-EstimatorFunctionCall(GoogleSQL:avg(INT64) -> DOUBLE)
-              |   +-ColumnRef(type=INT64, column=$align.task_num#7)
-              |   +-within_bounds=
-              |     +-WithinBounds
-              |       +-lower_bound=
-              |       | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
-              |       +-upper_bound=
-              |         +-WithinBoundExpr(within_bound_kind=UNBOUNDED FOLLOWING)
-              +-$estimator5#16 :=
-                +-EstimatorFunctionCall(GoogleSQL:sum(INT64) -> INT64)
-                  +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
-                  +-within_bounds=
-                    +-WithinBounds
-                      +-lower_bound=
-                      | +-WithinBoundExpr(within_bound_kind=INTERVAL PRECEDING)
-                      |   +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
-                      |     +-Literal(type=INT64, value=5)
-                      |     +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
-                      +-upper_bound=
-                        +-WithinBoundExpr(within_bound_kind=INTERVAL FOLLOWING)
-                          +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
-                            +-Literal(type=INT64, value=1)
-                            +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+        | +-ProjectScan
+        |   +-column_list=[TimeseriesTable.borg_job#1, TimeseriesTable.borg_task_num#2, TimeseriesTable.ts_col#3, TimeseriesTable.requests#5, $align.b#6, $align.task_num#7]
+        |   +-expr_list=
+        |   | +-b#6 := ColumnRef(type=STRING, column=TimeseriesTable.borg_job#1)
+        |   | +-task_num#7 :=
+        |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |   |     +-ColumnRef(type=INT64, column=TimeseriesTable.borg_task_num#2)
+        |   |     +-Literal(type=INT64, value=1)
+        |   +-input_scan=
+        |     +-TableScan(column_list=TimeseriesTable.[borg_job#1, borg_task_num#2, ts_col#3, requests#5], table=TimeseriesTable, column_index_list=[0, 1, 2, 4])
+        +-timestamp_column=
+        | +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#3)
+        +-period=
+        | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |   +-Literal(type=INT64, value=1)
+        |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+        +-origin=
+        | +-FunctionCall(GoogleSQL:timestamp(STRING, optional(0) STRING) -> TIMESTAMP)
+        |   +-Literal(type=STRING, value="2000-01-01")
+        +-output_within=
+        | +-WithinBounds
+        |   +-lower_bound=
+        |   | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
+        |   +-upper_bound=
+        |     +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        +-partition_by_list=
+        | +-ColumnRef(type=STRING, column=$align.b#6)
+        | +-ColumnRef(type=INT64, column=$align.task_num#7)
+        +-aligned_timestamp_column=$align.aligned_timestamp#8
+        +-estimator_function_list=
+        | +-$estimator1#9 :=
+        | | +-EstimatorFunctionCall(GoogleSQL:avg(INT64) -> DOUBLE)
+        | |   +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
+        | |   +-within_bounds=
+        | |     +-WithinBounds
+        | |       +-lower_bound=
+        | |       | +-WithinBoundExpr(within_bound_kind=PERIOD PRECEDING)
+        | |       |   +-Literal(type=INT64, value=1)
+        | |       +-upper_bound=
+        | |         +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        | +-$estimator2#11 :=
+        | | +-EstimatorFunctionCall(GoogleSQL:sum(INTERVAL) -> INTERVAL)
+        | |   +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, TIMESTAMP) -> INTERVAL)
+        | |   | +-ColumnRef(type=TIMESTAMP, column=$align.aligned_timestamp#8)
+        | |   | +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#3)
+        | |   +-within_bounds=
+        | |     +-WithinBounds
+        | |       +-lower_bound=
+        | |       | +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        | |       +-upper_bound=
+        | |         +-WithinBoundExpr(within_bound_kind=PERIOD FOLLOWING)
+        | |           +-Literal(type=INT64, value=1)
+        | +-$estimator3#13 :=
+        | | +-EstimatorFunctionCall(GoogleSQL:sum(INTERVAL) -> INTERVAL)
+        | |   +-FunctionCall(GoogleSQL:$subtract(TIMESTAMP, TIMESTAMP) -> INTERVAL)
+        | |   | +-ColumnRef(type=TIMESTAMP, column=$align.aligned_timestamp#8)
+        | |   | +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#3)
+        | |   +-within_bounds=
+        | |     +-WithinBounds
+        | |       +-lower_bound=
+        | |       | +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        | |       +-upper_bound=
+        | |         +-WithinBoundExpr(within_bound_kind=PERIOD FOLLOWING)
+        | |           +-Literal(type=INT64, value=1)
+        | +-$estimator4#15 :=
+        | | +-EstimatorFunctionCall(GoogleSQL:avg(INT64) -> DOUBLE)
+        | |   +-ColumnRef(type=INT64, column=$align.task_num#7)
+        | |   +-within_bounds=
+        | |     +-WithinBounds
+        | |       +-lower_bound=
+        | |       | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
+        | |       +-upper_bound=
+        | |         +-WithinBoundExpr(within_bound_kind=UNBOUNDED FOLLOWING)
+        | +-$estimator5#16 :=
+        |   +-EstimatorFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+        |     +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
+        |     +-within_bounds=
+        |       +-WithinBounds
+        |         +-lower_bound=
+        |         | +-WithinBoundExpr(within_bound_kind=INTERVAL PRECEDING)
+        |         |   +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |         |     +-Literal(type=INT64, value=5)
+        |         |     +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+        |         +-upper_bound=
+        |           +-WithinBoundExpr(within_bound_kind=INTERVAL FOLLOWING)
+        |             +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |               +-Literal(type=INT64, value=1)
+        |               +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+        +-metric_list=
+          +-t1#10 := ColumnRef(type=DOUBLE, column=$estimator.$estimator1#9)
+          +-t2#12 :=
+          | +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+          |   +-ColumnRef(type=TIMESTAMP, column=$align.aligned_timestamp#8)
+          |   +-ColumnRef(type=INTERVAL, column=$estimator.$estimator2#11)
+          +-t3#14 :=
+          | +-FunctionCall(GoogleSQL:$add(INTERVAL, TIMESTAMP) -> TIMESTAMP)
+          |   +-ColumnRef(type=INTERVAL, column=$estimator.$estimator3#13)
+          |   +-ColumnRef(type=TIMESTAMP, column=$align.aligned_timestamp#8)
+          +-t4#17 :=
+            +-FunctionCall(GoogleSQL:$subtract(DOUBLE, DOUBLE) -> DOUBLE)
+              +-FunctionCall(GoogleSQL:$add(DOUBLE, DOUBLE) -> DOUBLE)
+              | +-Cast(INT64 -> DOUBLE)
+              | | +-ColumnRef(type=INT64, column=$align.task_num#7)
+              | +-ColumnRef(type=DOUBLE, column=$estimator.$estimator4#15)
+              +-Cast(INT64 -> DOUBLE)
+                +-ColumnRef(type=INT64, column=$estimator.$estimator5#16)
 ==
 
 # Using the identifier `timestamp` in an estimator expression to refer to the
@@ -1750,84 +1744,81 @@ QueryStmt
               +-ProjectScan
                 +-column_list=$align.[b#9, t#10, borg_job#11, task_num#12, m1#15, m2#17, aligned_timestamp#13]
                 +-input_scan=
-                  +-ProjectScan
-                    +-column_list=[$align.b#9, $align.t#10, $align.borg_job#11, $align.task_num#12, $align.aligned_timestamp#13, $estimator.$estimator1#14, $estimator.$estimator2#16, $align.m1#15, $align.m2#17]
-                    +-expr_list=
-                    | +-m1#15 :=
-                    | | +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                    | |   +-ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
-                    | |   +-ColumnRef(type=INTERVAL, column=$estimator.$estimator1#14)
-                    | +-m2#17 :=
-                    |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
-                    |     +-FunctionCall(GoogleSQL:length(STRING) -> INT64)
-                    |     | +-FunctionCall(GoogleSQL:format_timestamp(STRING, TIMESTAMP, optional(0) STRING) -> STRING)
-                    |     |   +-Literal(type=STRING, value="%b %Y")
-                    |     |   +-ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
-                    |     +-ColumnRef(type=INT64, column=$estimator.$estimator2#16)
+                  +-AlignScan
+                    +-column_list=$align.[b#9, t#10, borg_job#11, task_num#12, aligned_timestamp#13, m1#15, m2#17]
                     +-input_scan=
-                      +-AlignScan
-                        +-column_list=[$align.b#9, $align.t#10, $align.borg_job#11, $align.task_num#12, $align.aligned_timestamp#13, $estimator.$estimator1#14, $estimator.$estimator2#16]
-                        +-input_scan=
-                        | +-ProjectScan
-                        |   +-column_list=[TimeseriesTable.borg_job#4, TimeseriesTable.borg_task_num#5, TimeseriesTable.ts_col#6, TimeseriesTable.requests#8, $align.b#9, $align.t#10, $align.borg_job#11, $align.task_num#12]
-                        |   +-expr_list=
-                        |   | +-b#9 := ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
-                        |   | +-t#10 :=
-                        |   | | +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                        |   | |   +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#6)
-                        |   | |   +-ColumnRef(type=INTERVAL, column=$subquery1.a_col#1, is_correlated=TRUE)
-                        |   | +-borg_job#11 := ColumnRef(type=STRING, column=TimeseriesTable.borg_job#4)
-                        |   | +-task_num#12 :=
-                        |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
-                        |   |     +-ColumnRef(type=INT64, column=TimeseriesTable.borg_task_num#5)
-                        |   |     +-Literal(type=INT64, value=1)
-                        |   +-input_scan=
-                        |     +-TableScan(column_list=TimeseriesTable.[borg_job#4, borg_task_num#5, ts_col#6, requests#8], table=TimeseriesTable, column_index_list=[0, 1, 2, 4])
-                        +-timestamp_column=
-                        | +-ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
-                        +-period=
-                        | +-ColumnRef(type=INTERVAL, column=$subquery1.a_col#1, is_correlated=TRUE)
-                        +-origin=
-                        | +-ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
-                        +-output_within=
-                        | +-WithinBounds
-                        |   +-lower_bound=
-                        |   | +-WithinBoundExpr(within_bound_kind=INTERVAL PRECEDING)
-                        |   |   +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
-                        |   |     +-ColumnRef(type=INT64, column=$subquery1.c_col#3, is_correlated=TRUE)
-                        |   |     +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
-                        |   +-upper_bound=
-                        |     +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
-                        +-partition_by_list=
-                        | +-ColumnRef(type=TIMESTAMP, column=$align.b#9)
-                        | +-ColumnRef(type=TIMESTAMP, column=$align.t#10)
-                        | +-ColumnRef(type=STRING, column=$align.borg_job#11)
-                        | +-ColumnRef(type=INT64, column=$align.task_num#12)
-                        +-aligned_timestamp_column=$align.aligned_timestamp#13
-                        +-estimator_function_list=
-                          +-$estimator1#14 :=
-                          | +-EstimatorFunctionCall(GoogleSQL:sum(INTERVAL) -> INTERVAL)
-                          |   +-ColumnRef(type=INTERVAL, column=$subquery1.a_col#1, is_correlated=TRUE)
-                          |   +-within_bounds=
-                          |     +-WithinBounds
-                          |       +-lower_bound=
-                          |       | +-WithinBoundExpr(within_bound_kind=INTERVAL PRECEDING)
-                          |       |   +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
-                          |       |     +-ColumnRef(type=INT64, column=$subquery1.c_col#3, is_correlated=TRUE)
-                          |       |     +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
-                          |       +-upper_bound=
-                          |         +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
-                          +-$estimator2#16 :=
-                            +-EstimatorFunctionCall(GoogleSQL:sum(INT64) -> INT64)
-                              +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
-                              | +-ColumnRef(type=INT64, column=$subquery1.c_col#3, is_correlated=TRUE)
-                              | +-ColumnRef(type=INT64, column=TimeseriesTable.requests#8)
-                              +-within_bounds=
-                                +-WithinBounds
-                                  +-lower_bound=
-                                  | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
-                                  +-upper_bound=
-                                    +-WithinBoundExpr(within_bound_kind=UNBOUNDED FOLLOWING)
+                    | +-ProjectScan
+                    |   +-column_list=[TimeseriesTable.borg_job#4, TimeseriesTable.borg_task_num#5, TimeseriesTable.ts_col#6, TimeseriesTable.requests#8, $align.b#9, $align.t#10, $align.borg_job#11, $align.task_num#12]
+                    |   +-expr_list=
+                    |   | +-b#9 := ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
+                    |   | +-t#10 :=
+                    |   | | +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                    |   | |   +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#6)
+                    |   | |   +-ColumnRef(type=INTERVAL, column=$subquery1.a_col#1, is_correlated=TRUE)
+                    |   | +-borg_job#11 := ColumnRef(type=STRING, column=TimeseriesTable.borg_job#4)
+                    |   | +-task_num#12 :=
+                    |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                    |   |     +-ColumnRef(type=INT64, column=TimeseriesTable.borg_task_num#5)
+                    |   |     +-Literal(type=INT64, value=1)
+                    |   +-input_scan=
+                    |     +-TableScan(column_list=TimeseriesTable.[borg_job#4, borg_task_num#5, ts_col#6, requests#8], table=TimeseriesTable, column_index_list=[0, 1, 2, 4])
+                    +-timestamp_column=
+                    | +-ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
+                    +-period=
+                    | +-ColumnRef(type=INTERVAL, column=$subquery1.a_col#1, is_correlated=TRUE)
+                    +-origin=
+                    | +-ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
+                    +-output_within=
+                    | +-WithinBounds
+                    |   +-lower_bound=
+                    |   | +-WithinBoundExpr(within_bound_kind=INTERVAL PRECEDING)
+                    |   |   +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+                    |   |     +-ColumnRef(type=INT64, column=$subquery1.c_col#3, is_correlated=TRUE)
+                    |   |     +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+                    |   +-upper_bound=
+                    |     +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+                    +-partition_by_list=
+                    | +-ColumnRef(type=TIMESTAMP, column=$align.b#9)
+                    | +-ColumnRef(type=TIMESTAMP, column=$align.t#10)
+                    | +-ColumnRef(type=STRING, column=$align.borg_job#11)
+                    | +-ColumnRef(type=INT64, column=$align.task_num#12)
+                    +-aligned_timestamp_column=$align.aligned_timestamp#13
+                    +-estimator_function_list=
+                    | +-$estimator1#14 :=
+                    | | +-EstimatorFunctionCall(GoogleSQL:sum(INTERVAL) -> INTERVAL)
+                    | |   +-ColumnRef(type=INTERVAL, column=$subquery1.a_col#1, is_correlated=TRUE)
+                    | |   +-within_bounds=
+                    | |     +-WithinBounds
+                    | |       +-lower_bound=
+                    | |       | +-WithinBoundExpr(within_bound_kind=INTERVAL PRECEDING)
+                    | |       |   +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+                    | |       |     +-ColumnRef(type=INT64, column=$subquery1.c_col#3, is_correlated=TRUE)
+                    | |       |     +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+                    | |       +-upper_bound=
+                    | |         +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+                    | +-$estimator2#16 :=
+                    |   +-EstimatorFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                    |     +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                    |     | +-ColumnRef(type=INT64, column=$subquery1.c_col#3, is_correlated=TRUE)
+                    |     | +-ColumnRef(type=INT64, column=TimeseriesTable.requests#8)
+                    |     +-within_bounds=
+                    |       +-WithinBounds
+                    |         +-lower_bound=
+                    |         | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
+                    |         +-upper_bound=
+                    |           +-WithinBoundExpr(within_bound_kind=UNBOUNDED FOLLOWING)
+                    +-metric_list=
+                      +-m1#15 :=
+                      | +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                      |   +-ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
+                      |   +-ColumnRef(type=INTERVAL, column=$estimator.$estimator1#14)
+                      +-m2#17 :=
+                        +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                          +-FunctionCall(GoogleSQL:length(STRING) -> INT64)
+                          | +-FunctionCall(GoogleSQL:format_timestamp(STRING, TIMESTAMP, optional(0) STRING) -> STRING)
+                          |   +-Literal(type=STRING, value="%b %Y")
+                          |   +-ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
+                          +-ColumnRef(type=INT64, column=$estimator.$estimator2#16)
 --
 ALTERNATION GROUP: ts_col + a_col
 --
@@ -1868,88 +1859,85 @@ QueryStmt
               +-ProjectScan
                 +-column_list=$align.[b#10, t#11, borg_job#12, task_num#13, m1#16, m2#18, aligned_timestamp#14]
                 +-input_scan=
-                  +-ProjectScan
-                    +-column_list=[$align.b#10, $align.t#11, $align.borg_job#12, $align.task_num#13, $align.aligned_timestamp#14, $estimator.$estimator1#15, $estimator.$estimator2#17, $align.m1#16, $align.m2#18]
-                    +-expr_list=
-                    | +-m1#16 :=
-                    | | +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                    | |   +-ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
-                    | |   +-ColumnRef(type=INTERVAL, column=$estimator.$estimator1#15)
-                    | +-m2#18 :=
-                    |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
-                    |     +-FunctionCall(GoogleSQL:length(STRING) -> INT64)
-                    |     | +-FunctionCall(GoogleSQL:format_timestamp(STRING, TIMESTAMP, optional(0) STRING) -> STRING)
-                    |     |   +-Literal(type=STRING, value="%b %Y")
-                    |     |   +-ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
-                    |     +-ColumnRef(type=INT64, column=$estimator.$estimator2#17)
+                  +-AlignScan
+                    +-column_list=$align.[b#10, t#11, borg_job#12, task_num#13, aligned_timestamp#14, m1#16, m2#18]
                     +-input_scan=
-                      +-AlignScan
-                        +-column_list=[$align.b#10, $align.t#11, $align.borg_job#12, $align.task_num#13, $align.aligned_timestamp#14, $estimator.$estimator1#15, $estimator.$estimator2#17]
-                        +-input_scan=
-                        | +-ProjectScan
-                        |   +-column_list=[TimeseriesTable.borg_job#4, TimeseriesTable.borg_task_num#5, TimeseriesTable.ts_col#6, TimeseriesTable.requests#8, $align.timestamp#9, $align.b#10, $align.t#11, $align.borg_job#12, $align.task_num#13]
-                        |   +-expr_list=
-                        |   | +-timestamp#9 :=
-                        |   | | +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                        |   | |   +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#6)
-                        |   | |   +-ColumnRef(type=INTERVAL, column=$subquery1.a_col#1, is_correlated=TRUE)
-                        |   | +-b#10 := ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
-                        |   | +-t#11 :=
-                        |   | | +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
-                        |   | |   +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#6)
-                        |   | |   +-ColumnRef(type=INTERVAL, column=$subquery1.a_col#1, is_correlated=TRUE)
-                        |   | +-borg_job#12 := ColumnRef(type=STRING, column=TimeseriesTable.borg_job#4)
-                        |   | +-task_num#13 :=
-                        |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
-                        |   |     +-ColumnRef(type=INT64, column=TimeseriesTable.borg_task_num#5)
-                        |   |     +-Literal(type=INT64, value=1)
-                        |   +-input_scan=
-                        |     +-TableScan(column_list=TimeseriesTable.[borg_job#4, borg_task_num#5, ts_col#6, requests#8], table=TimeseriesTable, column_index_list=[0, 1, 2, 4])
-                        +-timestamp_column=
-                        | +-ColumnRef(type=TIMESTAMP, column=$align.timestamp#9)
-                        +-period=
-                        | +-ColumnRef(type=INTERVAL, column=$subquery1.a_col#1, is_correlated=TRUE)
-                        +-origin=
-                        | +-ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
-                        +-output_within=
-                        | +-WithinBounds
-                        |   +-lower_bound=
-                        |   | +-WithinBoundExpr(within_bound_kind=INTERVAL PRECEDING)
-                        |   |   +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
-                        |   |     +-ColumnRef(type=INT64, column=$subquery1.c_col#3, is_correlated=TRUE)
-                        |   |     +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
-                        |   +-upper_bound=
-                        |     +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
-                        +-partition_by_list=
-                        | +-ColumnRef(type=TIMESTAMP, column=$align.b#10)
-                        | +-ColumnRef(type=TIMESTAMP, column=$align.t#11)
-                        | +-ColumnRef(type=STRING, column=$align.borg_job#12)
-                        | +-ColumnRef(type=INT64, column=$align.task_num#13)
-                        +-aligned_timestamp_column=$align.aligned_timestamp#14
-                        +-estimator_function_list=
-                          +-$estimator1#15 :=
-                          | +-EstimatorFunctionCall(GoogleSQL:sum(INTERVAL) -> INTERVAL)
-                          |   +-ColumnRef(type=INTERVAL, column=$subquery1.a_col#1, is_correlated=TRUE)
-                          |   +-within_bounds=
-                          |     +-WithinBounds
-                          |       +-lower_bound=
-                          |       | +-WithinBoundExpr(within_bound_kind=INTERVAL PRECEDING)
-                          |       |   +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
-                          |       |     +-ColumnRef(type=INT64, column=$subquery1.c_col#3, is_correlated=TRUE)
-                          |       |     +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
-                          |       +-upper_bound=
-                          |         +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
-                          +-$estimator2#17 :=
-                            +-EstimatorFunctionCall(GoogleSQL:sum(INT64) -> INT64)
-                              +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
-                              | +-ColumnRef(type=INT64, column=$subquery1.c_col#3, is_correlated=TRUE)
-                              | +-ColumnRef(type=INT64, column=TimeseriesTable.requests#8)
-                              +-within_bounds=
-                                +-WithinBounds
-                                  +-lower_bound=
-                                  | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
-                                  +-upper_bound=
-                                    +-WithinBoundExpr(within_bound_kind=UNBOUNDED FOLLOWING)
+                    | +-ProjectScan
+                    |   +-column_list=[TimeseriesTable.borg_job#4, TimeseriesTable.borg_task_num#5, TimeseriesTable.ts_col#6, TimeseriesTable.requests#8, $align.timestamp#9, $align.b#10, $align.t#11, $align.borg_job#12, $align.task_num#13]
+                    |   +-expr_list=
+                    |   | +-timestamp#9 :=
+                    |   | | +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                    |   | |   +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#6)
+                    |   | |   +-ColumnRef(type=INTERVAL, column=$subquery1.a_col#1, is_correlated=TRUE)
+                    |   | +-b#10 := ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
+                    |   | +-t#11 :=
+                    |   | | +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                    |   | |   +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#6)
+                    |   | |   +-ColumnRef(type=INTERVAL, column=$subquery1.a_col#1, is_correlated=TRUE)
+                    |   | +-borg_job#12 := ColumnRef(type=STRING, column=TimeseriesTable.borg_job#4)
+                    |   | +-task_num#13 :=
+                    |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                    |   |     +-ColumnRef(type=INT64, column=TimeseriesTable.borg_task_num#5)
+                    |   |     +-Literal(type=INT64, value=1)
+                    |   +-input_scan=
+                    |     +-TableScan(column_list=TimeseriesTable.[borg_job#4, borg_task_num#5, ts_col#6, requests#8], table=TimeseriesTable, column_index_list=[0, 1, 2, 4])
+                    +-timestamp_column=
+                    | +-ColumnRef(type=TIMESTAMP, column=$align.timestamp#9)
+                    +-period=
+                    | +-ColumnRef(type=INTERVAL, column=$subquery1.a_col#1, is_correlated=TRUE)
+                    +-origin=
+                    | +-ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
+                    +-output_within=
+                    | +-WithinBounds
+                    |   +-lower_bound=
+                    |   | +-WithinBoundExpr(within_bound_kind=INTERVAL PRECEDING)
+                    |   |   +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+                    |   |     +-ColumnRef(type=INT64, column=$subquery1.c_col#3, is_correlated=TRUE)
+                    |   |     +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+                    |   +-upper_bound=
+                    |     +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+                    +-partition_by_list=
+                    | +-ColumnRef(type=TIMESTAMP, column=$align.b#10)
+                    | +-ColumnRef(type=TIMESTAMP, column=$align.t#11)
+                    | +-ColumnRef(type=STRING, column=$align.borg_job#12)
+                    | +-ColumnRef(type=INT64, column=$align.task_num#13)
+                    +-aligned_timestamp_column=$align.aligned_timestamp#14
+                    +-estimator_function_list=
+                    | +-$estimator1#15 :=
+                    | | +-EstimatorFunctionCall(GoogleSQL:sum(INTERVAL) -> INTERVAL)
+                    | |   +-ColumnRef(type=INTERVAL, column=$subquery1.a_col#1, is_correlated=TRUE)
+                    | |   +-within_bounds=
+                    | |     +-WithinBounds
+                    | |       +-lower_bound=
+                    | |       | +-WithinBoundExpr(within_bound_kind=INTERVAL PRECEDING)
+                    | |       |   +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+                    | |       |     +-ColumnRef(type=INT64, column=$subquery1.c_col#3, is_correlated=TRUE)
+                    | |       |     +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+                    | |       +-upper_bound=
+                    | |         +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+                    | +-$estimator2#17 :=
+                    |   +-EstimatorFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                    |     +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                    |     | +-ColumnRef(type=INT64, column=$subquery1.c_col#3, is_correlated=TRUE)
+                    |     | +-ColumnRef(type=INT64, column=TimeseriesTable.requests#8)
+                    |     +-within_bounds=
+                    |       +-WithinBounds
+                    |         +-lower_bound=
+                    |         | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
+                    |         +-upper_bound=
+                    |           +-WithinBoundExpr(within_bound_kind=UNBOUNDED FOLLOWING)
+                    +-metric_list=
+                      +-m1#16 :=
+                      | +-FunctionCall(GoogleSQL:$add(TIMESTAMP, INTERVAL) -> TIMESTAMP)
+                      |   +-ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
+                      |   +-ColumnRef(type=INTERVAL, column=$estimator.$estimator1#15)
+                      +-m2#18 :=
+                        +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+                          +-FunctionCall(GoogleSQL:length(STRING) -> INT64)
+                          | +-FunctionCall(GoogleSQL:format_timestamp(STRING, TIMESTAMP, optional(0) STRING) -> STRING)
+                          |   +-Literal(type=STRING, value="%b %Y")
+                          |   +-ColumnRef(type=TIMESTAMP, column=$subquery1.b_col#2, is_correlated=TRUE)
+                          +-ColumnRef(type=INT64, column=$estimator.$estimator2#17)
 ==
 
 # ALIGN operator cannot be combined with other postfix operators or itself
@@ -2654,57 +2642,309 @@ QueryStmt
   +-ProjectScan
     +-column_list=$align.[b#6, fv#9, lv#11, aligned_timestamp#7]
     +-input_scan=
-      +-ProjectScan
-        +-column_list=[$align.b#6, $align.aligned_timestamp#7, $estimator.$estimator1#8, $estimator.$estimator2#10, $align.fv#9, $align.lv#11]
-        +-expr_list=
-        | +-fv#9 := ColumnRef(type=INT64, column=$estimator.$estimator1#8)
-        | +-lv#11 := ColumnRef(type=INT64, column=$estimator.$estimator2#10)
+      +-AlignScan
+        +-column_list=$align.[b#6, aligned_timestamp#7, fv#9, lv#11]
         +-input_scan=
-          +-AlignScan
-            +-column_list=[$align.b#6, $align.aligned_timestamp#7, $estimator.$estimator1#8, $estimator.$estimator2#10]
-            +-input_scan=
-            | +-ProjectScan
-            |   +-column_list=[TimeseriesTable.borg_job#1, TimeseriesTable.ts_col#3, TimeseriesTable.requests#5, $align.b#6]
-            |   +-expr_list=
-            |   | +-b#6 := ColumnRef(type=STRING, column=TimeseriesTable.borg_job#1)
-            |   +-input_scan=
-            |     +-TableScan(column_list=TimeseriesTable.[borg_job#1, ts_col#3, requests#5], table=TimeseriesTable, column_index_list=[0, 2, 4])
-            +-timestamp_column=
-            | +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#3)
-            +-period=
-            | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
-            |   +-Literal(type=INT64, value=1)
-            |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
-            +-origin=
-            | +-FunctionCall(GoogleSQL:timestamp(STRING, optional(0) STRING) -> TIMESTAMP)
-            |   +-Literal(type=STRING, value="2000-01-01")
-            +-output_within=
-            | +-WithinBounds
-            |   +-lower_bound=
-            |   | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
-            |   +-upper_bound=
-            |     +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
-            +-partition_by_list=
-            | +-ColumnRef(type=STRING, column=$align.b#6)
-            +-aligned_timestamp_column=$align.aligned_timestamp#7
-            +-estimator_function_list=
-              +-$estimator1#8 :=
-              | +-EstimatorFunctionCall(GoogleSQL:first_value(INT64) -> INT64)
-              |   +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
-              |   +-within_bounds=
-              |     +-WithinBounds
-              |       +-lower_bound=
-              |       | +-WithinBoundExpr(within_bound_kind=PERIOD PRECEDING)
-              |       |   +-Literal(type=INT64, value=1)
-              |       +-upper_bound=
-              |         +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
-              +-$estimator2#10 :=
-                +-EstimatorFunctionCall(GoogleSQL:last_value(INT64) -> INT64)
-                  +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
-                  +-within_bounds=
-                    +-WithinBounds
-                      +-lower_bound=
-                      | +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
-                      +-upper_bound=
-                        +-WithinBoundExpr(within_bound_kind=PERIOD FOLLOWING)
-                          +-Literal(type=INT64, value=1)
+        | +-ProjectScan
+        |   +-column_list=[TimeseriesTable.borg_job#1, TimeseriesTable.ts_col#3, TimeseriesTable.requests#5, $align.b#6]
+        |   +-expr_list=
+        |   | +-b#6 := ColumnRef(type=STRING, column=TimeseriesTable.borg_job#1)
+        |   +-input_scan=
+        |     +-TableScan(column_list=TimeseriesTable.[borg_job#1, ts_col#3, requests#5], table=TimeseriesTable, column_index_list=[0, 2, 4])
+        +-timestamp_column=
+        | +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#3)
+        +-period=
+        | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |   +-Literal(type=INT64, value=1)
+        |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+        +-origin=
+        | +-FunctionCall(GoogleSQL:timestamp(STRING, optional(0) STRING) -> TIMESTAMP)
+        |   +-Literal(type=STRING, value="2000-01-01")
+        +-output_within=
+        | +-WithinBounds
+        |   +-lower_bound=
+        |   | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
+        |   +-upper_bound=
+        |     +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        +-partition_by_list=
+        | +-ColumnRef(type=STRING, column=$align.b#6)
+        +-aligned_timestamp_column=$align.aligned_timestamp#7
+        +-estimator_function_list=
+        | +-$estimator1#8 :=
+        | | +-EstimatorFunctionCall(GoogleSQL:first_value(INT64) -> INT64)
+        | |   +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
+        | |   +-within_bounds=
+        | |     +-WithinBounds
+        | |       +-lower_bound=
+        | |       | +-WithinBoundExpr(within_bound_kind=PERIOD PRECEDING)
+        | |       |   +-Literal(type=INT64, value=1)
+        | |       +-upper_bound=
+        | |         +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        | +-$estimator2#10 :=
+        |   +-EstimatorFunctionCall(GoogleSQL:last_value(INT64) -> INT64)
+        |     +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
+        |     +-within_bounds=
+        |       +-WithinBounds
+        |         +-lower_bound=
+        |         | +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        |         +-upper_bound=
+        |           +-WithinBoundExpr(within_bound_kind=PERIOD FOLLOWING)
+        |             +-Literal(type=INT64, value=1)
+        +-metric_list=
+          +-fv#9 := ColumnRef(type=INT64, column=$estimator.$estimator1#8)
+          +-lv#11 := ColumnRef(type=INT64, column=$estimator.$estimator2#10)
+==
+
+# Outer SELECT omits m2: column pruning removes m2 from AlignScan.column_list
+# while preserving both metrics in metric_list and estimator_function_list so
+# row pruning still evaluates every metric.
+[prune_unused_columns]
+[show_sqlbuilder_output]
+SELECT m1, ts_col FROM TimeseriesTable ALIGN (
+  TIMESTAMP ts_col
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  METRICS
+    NULLIF(SUM(requests) WITHIN (1 PERIOD PRECEDING), 10) AS m1,
+    NULLIF(SUM(requests) WITHIN (2 PERIOD PRECEDING), 10) AS m2
+)
+--
+QueryStmt
++-output_column_list=
+| +-$align.m1#8 AS m1 [INT64]
+| +-$align.aligned_timestamp#6 AS ts_col [TIMESTAMP]
++-query=
+  +-ProjectScan
+    +-column_list=$align.[m1#8, aligned_timestamp#6]
+    +-input_scan=
+      +-AlignScan
+        +-column_list=$align.[aligned_timestamp#6, m1#8]
+        +-input_scan=
+        | +-TableScan(column_list=TimeseriesTable.[ts_col#3, requests#5], table=TimeseriesTable, column_index_list=[2, 4])
+        +-timestamp_column=
+        | +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#3)
+        +-period=
+        | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |   +-Literal(type=INT64, value=1)
+        |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+        +-origin=
+        | +-Literal(type=TIMESTAMP, value=1970-01-01 00:00:00+00, has_explicit_type=TRUE, preserve_in_literal_remover=TRUE)
+        +-output_within=
+        | +-WithinBounds
+        |   +-lower_bound=
+        |   | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
+        |   +-upper_bound=
+        |     +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        +-aligned_timestamp_column=$align.aligned_timestamp#6
+        +-estimator_function_list=
+        | +-$estimator1#7 :=
+        | | +-EstimatorFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+        | |   +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
+        | |   +-within_bounds=
+        | |     +-WithinBounds
+        | |       +-lower_bound=
+        | |       | +-WithinBoundExpr(within_bound_kind=PERIOD PRECEDING)
+        | |       |   +-Literal(type=INT64, value=1)
+        | |       +-upper_bound=
+        | |         +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        | +-$estimator2#9 :=
+        |   +-EstimatorFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+        |     +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
+        |     +-within_bounds=
+        |       +-WithinBounds
+        |         +-lower_bound=
+        |         | +-WithinBoundExpr(within_bound_kind=PERIOD PRECEDING)
+        |         |   +-Literal(type=INT64, value=2)
+        |         +-upper_bound=
+        |           +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        +-metric_list=
+          +-m1#8 :=
+          | +-FunctionCall(GoogleSQL:nullif(INT64, INT64) -> INT64)
+          |   +-ColumnRef(type=INT64, column=$estimator.$estimator1#7)
+          |   +-Literal(type=INT64, value=10)
+          +-m2#10 :=
+            +-FunctionCall(GoogleSQL:nullif(INT64, INT64) -> INT64)
+              +-ColumnRef(type=INT64, column=$estimator.$estimator2#9)
+              +-Literal(type=INT64, value=10)
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  alignscan_6.a_4 AS m1,
+  alignscan_6.a_1 AS ts_col
+FROM
+  (
+    SELECT
+      TimeseriesTable.ts_col AS a_1,
+      TimeseriesTable.requests AS a_2
+    FROM
+      TimeseriesTable
+  ) AS timeseriestable_3 ALIGN (
+    TIMESTAMP timeseriestable_3.a_1
+    PERIOD INTERVAL 1 MINUTE
+    ORIGIN TIMESTAMP "1970-01-01 00:00:00+00"
+    OUTPUT WITHIN RANGE FROM UNBOUNDED PRECEDING
+    METRICS NULLIF(SUM(timeseriestable_3.a_2) WITHIN (RANGE FROM 1 PERIOD PRECEDING), 10) AS a_4,
+      NULLIF(SUM(timeseriestable_3.a_2) WITHIN (RANGE FROM 2 PERIOD PRECEDING),
+        10) AS a_5)
+  AS alignscan_6;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+FROM
+  TimeseriesTable
+|> SELECT
+     TimeseriesTable.ts_col AS a_1,
+     TimeseriesTable.requests AS a_2
+|> AS timeseriestable_3
+|> ALIGN (
+     TIMESTAMP timeseriestable_3.a_1
+     PERIOD INTERVAL 1 MINUTE
+     ORIGIN TIMESTAMP "1970-01-01 00:00:00+00"
+     OUTPUT WITHIN RANGE FROM UNBOUNDED PRECEDING
+     METRICS NULLIF(SUM(timeseriestable_3.a_2) WITHIN (RANGE FROM 1 PERIOD PRECEDING), 10) AS a_4,
+       NULLIF(SUM(timeseriestable_3.a_2) WITHIN (RANGE FROM 2 PERIOD PRECEDING),
+         10) AS a_5)
+   AS alignscan_6
+|> SELECT
+     alignscan_6.a_4 AS m1,
+     alignscan_6.a_1 AS ts_col;
+==
+
+# Outer SELECT omits all METRICS columns: column pruning removes all metrics
+# from AlignScan.column_list while preserving metric_list and
+# estimator_function_list for all-NULL row pruning.
+[prune_unused_columns]
+SELECT ts_col FROM TimeseriesTable ALIGN (
+  TIMESTAMP ts_col
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  METRICS
+    NULLIF(SUM(requests) WITHIN (1 PERIOD PRECEDING), 10) AS m1,
+    NULLIF(SUM(requests) WITHIN (2 PERIOD PRECEDING), 10) AS m2
+)
+--
+QueryStmt
++-output_column_list=
+| +-$align.aligned_timestamp#6 AS ts_col [TIMESTAMP]
++-query=
+  +-ProjectScan
+    +-column_list=[$align.aligned_timestamp#6]
+    +-input_scan=
+      +-AlignScan
+        +-column_list=[$align.aligned_timestamp#6]
+        +-input_scan=
+        | +-TableScan(column_list=TimeseriesTable.[ts_col#3, requests#5], table=TimeseriesTable, column_index_list=[2, 4])
+        +-timestamp_column=
+        | +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#3)
+        +-period=
+        | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |   +-Literal(type=INT64, value=1)
+        |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+        +-origin=
+        | +-Literal(type=TIMESTAMP, value=1970-01-01 00:00:00+00, has_explicit_type=TRUE, preserve_in_literal_remover=TRUE)
+        +-output_within=
+        | +-WithinBounds
+        |   +-lower_bound=
+        |   | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
+        |   +-upper_bound=
+        |     +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        +-aligned_timestamp_column=$align.aligned_timestamp#6
+        +-estimator_function_list=
+        | +-$estimator1#7 :=
+        | | +-EstimatorFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+        | |   +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
+        | |   +-within_bounds=
+        | |     +-WithinBounds
+        | |       +-lower_bound=
+        | |       | +-WithinBoundExpr(within_bound_kind=PERIOD PRECEDING)
+        | |       |   +-Literal(type=INT64, value=1)
+        | |       +-upper_bound=
+        | |         +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        | +-$estimator2#9 :=
+        |   +-EstimatorFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+        |     +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
+        |     +-within_bounds=
+        |       +-WithinBounds
+        |         +-lower_bound=
+        |         | +-WithinBoundExpr(within_bound_kind=PERIOD PRECEDING)
+        |         |   +-Literal(type=INT64, value=2)
+        |         +-upper_bound=
+        |           +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        +-metric_list=
+          +-m1#8 :=
+          | +-FunctionCall(GoogleSQL:nullif(INT64, INT64) -> INT64)
+          |   +-ColumnRef(type=INT64, column=$estimator.$estimator1#7)
+          |   +-Literal(type=INT64, value=10)
+          +-m2#10 :=
+            +-FunctionCall(GoogleSQL:nullif(INT64, INT64) -> INT64)
+              +-ColumnRef(type=INT64, column=$estimator.$estimator2#9)
+              +-Literal(type=INT64, value=10)
+==
+
+# PARTITION BY with a METRICS expression referencing the partition key to
+# conditionally evaluate to NULL.
+[prune_unused_columns]
+SELECT * FROM TimeseriesTable ALIGN (
+  TIMESTAMP ts_col
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN EPOCH
+  PARTITION BY borg_job
+  METRICS
+    IF(borg_job = 'job_A', NULL, SUM(requests) WITHIN (1 PERIOD PRECEDING)) AS m
+)
+--
+QueryStmt
++-output_column_list=
+| +-$align.borg_job#6 AS borg_job [STRING]
+| +-$align.m#9 AS m [INT64]
+| +-$align.aligned_timestamp#7 AS ts_col [TIMESTAMP]
++-query=
+  +-ProjectScan
+    +-column_list=$align.[borg_job#6, m#9, aligned_timestamp#7]
+    +-input_scan=
+      +-AlignScan
+        +-column_list=$align.[borg_job#6, aligned_timestamp#7, m#9]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[TimeseriesTable.borg_job#1, TimeseriesTable.ts_col#3, TimeseriesTable.requests#5, $align.borg_job#6]
+        |   +-expr_list=
+        |   | +-borg_job#6 := ColumnRef(type=STRING, column=TimeseriesTable.borg_job#1)
+        |   +-input_scan=
+        |     +-TableScan(column_list=TimeseriesTable.[borg_job#1, ts_col#3, requests#5], table=TimeseriesTable, column_index_list=[0, 2, 4])
+        +-timestamp_column=
+        | +-ColumnRef(type=TIMESTAMP, column=TimeseriesTable.ts_col#3)
+        +-period=
+        | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+        |   +-Literal(type=INT64, value=1)
+        |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+        +-origin=
+        | +-Literal(type=TIMESTAMP, value=1970-01-01 00:00:00+00, has_explicit_type=TRUE, preserve_in_literal_remover=TRUE)
+        +-output_within=
+        | +-WithinBounds
+        |   +-lower_bound=
+        |   | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
+        |   +-upper_bound=
+        |     +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        +-partition_by_list=
+        | +-ColumnRef(type=STRING, column=$align.borg_job#6)
+        +-aligned_timestamp_column=$align.aligned_timestamp#7
+        +-estimator_function_list=
+        | +-$estimator1#8 :=
+        |   +-EstimatorFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+        |     +-ColumnRef(type=INT64, column=TimeseriesTable.requests#5)
+        |     +-within_bounds=
+        |       +-WithinBounds
+        |         +-lower_bound=
+        |         | +-WithinBoundExpr(within_bound_kind=PERIOD PRECEDING)
+        |         |   +-Literal(type=INT64, value=1)
+        |         +-upper_bound=
+        |           +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+        +-metric_list=
+          +-m#9 :=
+            +-FunctionCall(GoogleSQL:if(BOOL, INT64, INT64) -> INT64)
+              +-FunctionCall(GoogleSQL:$equal(STRING, STRING) -> BOOL)
+              | +-ColumnRef(type=STRING, column=$align.borg_job#6)
+              | +-Literal(type=STRING, value="job_A")
+              +-Literal(type=INT64, value=NULL)
+              +-ColumnRef(type=INT64, column=$estimator.$estimator1#8)

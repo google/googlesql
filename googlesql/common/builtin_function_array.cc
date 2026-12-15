@@ -33,6 +33,7 @@
 #include "googlesql/public/language_options.h"
 #include "googlesql/public/options.pb.h"
 #include "googlesql/public/types/annotation.h"
+#include "googlesql/public/types/enum_type.h"
 #include "googlesql/public/types/struct_type.h"
 #include "googlesql/public/types/type.h"
 #include "googlesql/public/types/type_factory.h"
@@ -44,11 +45,90 @@
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "googlesql/base/ret_check.h"
 
 namespace googlesql {
+
+// Returns true if `arg` can match an enum argument of `enum_type` during
+// ARRAY_SORT signature matching.
+//
+// ARRAY_SORT has two 2-argument signatures, one taking SORT_ORDER and one
+// taking NULL_ORDER, so string literals, untyped NULLs, and untyped or
+// non-enum query parameters cannot be disambiguated by type alone:
+// - If `arg` already has `enum_type` (any expression, column, CAST, named
+//   constant, or typed query parameter), it matches.
+// - If `arg` is a string literal, it must name a valid enum value. Case and
+//   surrounding whitespace are ignored here, because the literal coercion that
+//   follows is exact and produces a "Did you mean '...'?" error for wrong case
+//   or whitespace.
+// - Untyped NULL and untyped/undeclared query parameters are allowed only when
+//   `allow_untyped` is true (the 3-argument signature, where the argument
+//   types are unambiguous).
+// - All other arguments (including STRING/INT64 query parameters, integer
+//   literals, non-literal STRINGs, and unrelated types) return false.
+static bool IsValidEnumArgument(const InputArgumentType& arg,
+                                const EnumType* enum_type, bool allow_untyped) {
+  if (arg.is_untyped_null() || arg.is_untyped_query_parameter()) {
+    return allow_untyped;
+  }
+  if (arg.type() == nullptr) {
+    return false;
+  }
+  if (arg.type()->IsEnum()) {
+    return arg.type()->Equivalent(enum_type);
+  }
+  if (arg.is_literal() && arg.type()->IsString()) {
+    if (arg.literal_value() == nullptr || arg.literal_value()->is_null()) {
+      return false;
+    }
+    std::string val =
+        absl::AsciiStrToUpper(arg.literal_value()->string_value());
+    absl::StripAsciiWhitespace(&val);
+    int number = 0;
+    return enum_type->FindNumber(val, &number);
+  }
+  return false;
+}
+
+// Signature constraint for the ARRAY_SORT signatures with a sort order
+// argument, optionally followed by a null order argument. Returns an empty
+// string if the enum arguments are valid, and an error message otherwise.
+static std::string CheckArraySortWithSortOrderArguments(
+    const EnumType* sort_order_type, const EnumType* null_order_type,
+    const FunctionSignature& matched_signature,
+    const std::vector<InputArgumentType>& arguments) {
+  const bool allow_untyped = matched_signature.context_id() ==
+                             FN_ARRAY_SORT_WITH_SORT_ORDER_AND_NULL_ORDER;
+  if (arguments.size() > 1 &&
+      !IsValidEnumArgument(arguments[1], sort_order_type, allow_untyped)) {
+    return "Argument 2 to ARRAY_SORT must be a valid SORT_ORDER ('ASC' or "
+           "'DESC')";
+  }
+  if (arguments.size() > 2 &&
+      !IsValidEnumArgument(arguments[2], null_order_type, allow_untyped)) {
+    return "Argument 3 to ARRAY_SORT must be a valid NULL_ORDER ('NULLS_FIRST' "
+           "or 'NULLS_LAST')";
+  }
+  return "";
+}
+
+// Signature constraint for the ARRAY_SORT signature with only a null order
+// argument. Returns an empty string if the argument is valid, and an error
+// message otherwise.
+static std::string CheckArraySortWithNullOrderArguments(
+    const EnumType* null_order_type, const FunctionSignature& matched_signature,
+    const std::vector<InputArgumentType>& arguments) {
+  if (arguments.size() > 1 &&
+      !IsValidEnumArgument(arguments[1], null_order_type,
+                           /*allow_untyped=*/false)) {
+    return "Argument 2 to ARRAY_SORT must be a valid NULL_ORDER ('NULLS_FIRST' "
+           "or 'NULLS_LAST')";
+  }
+  return "";
+}
 
 // Create a `FunctionSignatureOptions` that configures a SQL definition that
 // will be inlined by `REWRITE_BUILTIN_FUNCTION_INLINER`.
@@ -1368,6 +1448,92 @@ void GetArrayIncludesFunctions(TypeFactory* type_factory,
                  FunctionOptions().set_supports_safe_error_mode(
                      options.language_options.LanguageFeatureEnabled(
                          FEATURE_SAFE_FUNCTION_CALL_WITH_LAMBDA_ARGS)));
+}
+
+// Adds the ARRAY_SORT function, which requires FEATURE_ARRAY_SORT. It has four
+// signatures:
+// - FN_ARRAY_SORT: ARRAY_SORT(array_expression [AS alias] [ORDER BY ...])
+// - FN_ARRAY_SORT_WITH_SORT_ORDER: ARRAY_SORT(array_expression, sort_order)
+// - FN_ARRAY_SORT_WITH_NULL_ORDER: ARRAY_SORT(array_expression, null_order)
+// - FN_ARRAY_SORT_WITH_SORT_ORDER_AND_NULL_ORDER:
+//   ARRAY_SORT(array_expression, sort_order, null_order)
+// The ORDER BY clause is a modifier of the call, not an argument, so the ORDER
+// BY form also matches FN_ARRAY_SORT. The resolver then turns it into a
+// ResolvedArraySortExpr (see Resolver::ResolveArraySortWithOrderBy()).
+absl::Status GetArraySortFunctions(
+    TypeFactory* type_factory, const GoogleSQLBuiltinFunctionOptions& options,
+    NameToFunctionMap* functions) {
+  GOOGLESQL_ASSIGN_OR_RETURN(const EnumType* sort_order_type, types::SortOrderEnumType());
+  GOOGLESQL_ASSIGN_OR_RETURN(const EnumType* null_order_type, types::NullOrderEnumType());
+
+  FunctionArgumentType output_array_arg(
+      ARG_KIND_EXPR_ARRAY_ANY_1,
+      FunctionArgumentTypeOptions().set_uses_array_element_for_collation());
+  FunctionArgumentType input_array_with_ordering_arg(
+      ARG_KIND_EXPR_ARRAY_ANY_1,
+      FunctionArgumentTypeOptions()
+          .set_uses_array_element_for_collation()
+          .set_array_element_must_support_ordering()
+          .set_argument_name("input_array", kPositionalOnly));
+
+  // Any expression of type SORT_ORDER or NULL_ORDER is accepted (including
+  // columns, query parameters, CASTs, and conditional expressions), as well as
+  // string literals naming valid enum values. The signature constraints below
+  // disambiguate the two 2-argument signatures and reject non-enum literals
+  // such as integers.
+  FunctionArgumentType sort_order_arg(
+      sort_order_type, FunctionArgumentTypeOptions().set_argument_name(
+                           "sort_order", kPositionalOnly));
+  FunctionArgumentType null_order_arg(
+      null_order_type, FunctionArgumentTypeOptions().set_argument_name(
+                           "null_order", kPositionalOnly));
+
+  InsertFunction(
+      functions, options, "array_sort", Function::SCALAR,
+      {// Unlike the input array of the other signatures, this argument:
+       // - Is ARGUMENT_ALIASED, so that the ORDER BY form can name the array
+       //   element with `AS alias`. Without ORDER BY, the resolver rejects an
+       //   explicit alias and moves the argument to `argument_list`.
+       // - Doesn't require an element type that supports ordering, because the
+       //   ORDER BY form sorts by the ORDER BY expressions instead. Without
+       //   ORDER BY, the resolver checks the element type.
+       {output_array_arg,
+        {FunctionArgumentType(
+            ARG_KIND_EXPR_ARRAY_ANY_1,
+            FunctionArgumentTypeOptions()
+                .set_uses_array_element_for_collation()
+                .set_argument_name("input_array", kPositionalOnly)
+                .set_argument_alias_kind(FunctionEnums::ARGUMENT_ALIASED))},
+        FN_ARRAY_SORT,
+        FunctionSignatureOptions().set_uses_operation_collation()},
+       // This signature and FN_ARRAY_SORT_WITH_NULL_ORDER both take two
+       // arguments. A string literal such as 'DESC' matches at most one of
+       // them, because SORT_ORDER and NULL_ORDER have no value names in common.
+       {output_array_arg,
+        {input_array_with_ordering_arg, sort_order_arg},
+        FN_ARRAY_SORT_WITH_SORT_ORDER,
+        FunctionSignatureOptions()
+            .set_uses_operation_collation()
+            .set_constraints(
+                absl::bind_front(&CheckArraySortWithSortOrderArguments,
+                                 sort_order_type, null_order_type))},
+       {output_array_arg,
+        {input_array_with_ordering_arg, sort_order_arg, null_order_arg},
+        FN_ARRAY_SORT_WITH_SORT_ORDER_AND_NULL_ORDER,
+        FunctionSignatureOptions()
+            .set_uses_operation_collation()
+            .set_constraints(
+                absl::bind_front(&CheckArraySortWithSortOrderArguments,
+                                 sort_order_type, null_order_type))},
+       {output_array_arg,
+        {input_array_with_ordering_arg, null_order_arg},
+        FN_ARRAY_SORT_WITH_NULL_ORDER,
+        FunctionSignatureOptions()
+            .set_uses_operation_collation()
+            .set_constraints(absl::bind_front(
+                &CheckArraySortWithNullOrderArguments, null_order_type))}},
+      FunctionOptions().AddRequiredLanguageFeature(FEATURE_ARRAY_SORT));
+  return absl::OkStatus();
 }
 
 // TODO: Add signatures as we implement ARRAY_ZIP.

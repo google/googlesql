@@ -194,6 +194,7 @@ STATIC_IDSTRING(kSafeOffset, "SAFE_OFFSET");
 STATIC_IDSTRING(kSafeOrdinal, "SAFE_ORDINAL");
 STATIC_IDSTRING(kGraphTableId, "$graph_table");
 STATIC_IDSTRING(kHorizontalAggregateId, "$horizontal_aggregate");
+STATIC_IDSTRING(kElementId, "$element");
 
 namespace {
 
@@ -6716,10 +6717,10 @@ Resolver::ResolveGroupingItem(const ASTGroupingItem* group_by_modifier,
         ResolveUnpackExpressionColumnNames(unpack_expr, expr_resolution_info));
     for (const IdString& column_name : column_names) {
       GOOGLESQL_ASSIGN_OR_RETURN(
-          ResolvedColumn column,
-          LookupUnpackColumn(column_name, unpack_expr->expression(),
-                             expr_resolution_info));
-      resolved_group_by_exprs.push_back(MakeColumnRef(column));
+          std::unique_ptr<const ResolvedExpr> resolved_group_by_expr,
+          ResolveUnpackColumn(column_name, unpack_expr->expression(),
+                              expr_resolution_info));
+      resolved_group_by_exprs.push_back(std::move(resolved_group_by_expr));
     }
   } else {
     std::unique_ptr<const ResolvedExpr> resolved_group_by_expr;
@@ -7261,8 +7262,15 @@ absl::Status Resolver::ResolveFunctionCall(
   GOOGLESQL_RETURN_IF_ERROR(
       MakeSqlErrorIfPresent(ast_function->clamped_between_modifier()))
       << "CLAMPED BETWEEN is not supported on scalar functions";
-  GOOGLESQL_RETURN_IF_ERROR(MakeSqlErrorIfPresent(ast_function->order_by()))
-      << "ORDER BY in arguments is not supported on scalar functions";
+
+  // ARRAY_SORT is the only scalar function that accepts an ORDER BY modifier.
+  // No signature is matched yet, so IsArraySortFunction() can't be used here.
+  if (ast_function->order_by() != nullptr &&
+      !(function->IsGoogleSQLBuiltin(FN_ARRAY_SORT) &&
+        language().LanguageFeatureEnabled(FEATURE_ARRAY_SORT))) {
+    return MakeSqlErrorAt(ast_function->order_by())
+           << "ORDER BY in arguments is not supported on scalar functions";
+  }
   GOOGLESQL_RETURN_IF_ERROR(MakeSqlErrorIfPresent(ast_function->limit_offset()))
       << "LIMIT in arguments is not supported on scalar functions";
   GOOGLESQL_RETURN_IF_ERROR(MakeSqlErrorIfPresent(ast_function->group_by()))
@@ -10847,10 +10855,14 @@ absl::Status Resolver::ResolveAggregateFunctionOrderByModifiers(
         ast_function_call, expr_resolution_info, multi_level_aggregate_info,
         [&](ExprResolutionInfo* new_expr_resolution_info) {
           absl::Status status;
+          // `multi_level_aggregate_info` holds the GROUP BY modifiers of the
+          // aggregate, so an ordering expression can match one of them.
           status = ResolveOrderingExprs(
               order_by_arguments->ordering_expressions(),
               new_expr_resolution_info,
-              /*allow_ordinals=*/true, "ORDER BY in aggregate", &order_by_info);
+              /*allow_ordinals=*/true,
+              /*allow_group_by_expr_equivalence_fallback=*/true,
+              "ORDER BY in aggregate", &order_by_info);
           if (multi_level_aggregate_info.HasGroupingCall()) {
             status =
                 MakeSqlErrorAt(order_by_arguments)
@@ -10860,9 +10872,14 @@ absl::Status Resolver::ResolveAggregateFunctionOrderByModifiers(
           return status;
         }));
   } else {
+    // The arguments of a non-multi-level aggregate are resolved against
+    // `aggregate_name_scope`, the scope the GROUP BY fallback would retry in,
+    // so the fallback could not resolve anything new.
     GOOGLESQL_RETURN_IF_ERROR(ResolveOrderingExprs(
         order_by_arguments->ordering_expressions(), expr_resolution_info,
-        /*allow_ordinals=*/true, "ORDER BY in aggregate", &order_by_info));
+        /*allow_ordinals=*/true,
+        /*allow_group_by_expr_equivalence_fallback=*/false,
+        "ORDER BY in aggregate", &order_by_info));
   }
 
   // Checks if there is any order by index.
@@ -10983,6 +11000,111 @@ absl::Status Resolver::ResolveAggregateFunctionOrderByModifiers(
   return ResolveOrderByItems(/*name_list=*/{}, {order_by_info},
                              /*is_pipe_order_by=*/false,
                              resolved_order_by_items);
+}
+
+absl::StatusOr<std::unique_ptr<ResolvedExpr>>
+Resolver::ResolveArraySortWithOrderBy(
+    const ASTFunctionCall* ast_function_call,
+    std::unique_ptr<ResolvedFunctionCall> resolved_function_call,
+    ExprResolutionInfo* expr_resolution_info) {
+  RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
+  const ASTOrderBy* order_by_arguments = ast_function_call->order_by();
+  GOOGLESQL_RET_CHECK(order_by_arguments != nullptr);
+
+  // ResolvedArraySortExpr has no place for hints, so they are rejected rather
+  // than silently dropped.
+  if (order_by_arguments->hint() != nullptr) {
+    return MakeSqlErrorAt(order_by_arguments->hint())
+           << "Hints are not supported on ORDER BY in ARRAY_SORT";
+  }
+  if (ast_function_call->hint() != nullptr) {
+    return MakeSqlErrorAt(ast_function_call->hint())
+           << "Hints are not supported on ARRAY_SORT with ORDER BY";
+  }
+
+  // The input array argument of the FN_ARRAY_SORT signature is
+  // ARGUMENT_ALIASED, so the call always uses `generic_argument_list`. The
+  // argument alias is the explicit alias, or the alias inferred from the array
+  // expression (e.g. the last name of a path expression), or empty if there is
+  // neither.
+  std::vector<std::unique_ptr<const ResolvedFunctionArgument>> generic_args =
+      resolved_function_call->release_generic_argument_list();
+  GOOGLESQL_RET_CHECK_EQ(generic_args.size(), 1);
+  const IdString primary_name =
+      generic_args[0]->argument_alias().empty()
+          ? kElementId
+          : MakeIdString(generic_args[0]->argument_alias());
+  std::unique_ptr<const ResolvedExpr> processed_array_arg =
+      ToBuilder(std::move(generic_args[0])).release_expr();
+  GOOGLESQL_RET_CHECK_NE(processed_array_arg, nullptr);
+  GOOGLESQL_RET_CHECK(processed_array_arg->type()->IsArray());
+
+  const ArrayType* array_type = processed_array_arg->type()->AsArray();
+  const Type* element_type = array_type->element_type();
+
+  const AnnotationMap* element_annotation = nullptr;
+  if (processed_array_arg->type_annotation_map() != nullptr) {
+    const StructAnnotationMap* array_annotation =
+        processed_array_arg->type_annotation_map()->AsStructMap();
+    if (array_annotation != nullptr) {
+      element_annotation = array_annotation->field(0);
+    }
+  }
+
+  // Set up the scope for the ORDER BY expressions.
+  std::shared_ptr<NameList> name_list = std::make_shared<NameList>();
+  ResolvedColumn elem_col(AllocateColumnId(), /*table_name=*/kArrayId,
+                          primary_name,
+                          AnnotatedType(element_type, element_annotation));
+
+  GOOGLESQL_RETURN_IF_ERROR(name_list->AddValueTableColumn(primary_name, elem_col,
+                                                 order_by_arguments));
+
+  NameScope element_scope(expr_resolution_info->name_scope, name_list);
+  ExprResolutionInfo element_expr_resolution_info(
+      expr_resolution_info, ExprResolutionInfoOptions{
+                                .name_scope = &element_scope,
+                                .allow_new_scopes = true,
+                                .allows_aggregation = false,
+                                .allows_analytic = false,
+                                .allows_estimator_function = false,
+                                .clause_name = "ARRAY_SORT ORDER BY",
+                            });
+
+  // The element alias must shadow outer names, so an ordering expression that
+  // fails to resolve is not retried against the pre-GROUP BY scope of the
+  // enclosing query.
+  std::vector<OrderByItemInfo> order_by_info;
+  GOOGLESQL_RETURN_IF_ERROR(ResolveOrderingExprs(
+      order_by_arguments->ordering_expressions(), &element_expr_resolution_info,
+      /*allow_ordinals=*/false,
+      /*allow_group_by_expr_equivalence_fallback=*/false, "ARRAY_SORT ORDER BY",
+      &order_by_info));
+  // An unpack expression like `**COLUMNS([])` can expand to no items, but
+  // ResolvedArraySortExpr requires at least one.
+  if (order_by_info.empty()) {
+    return MakeSqlErrorAt(order_by_arguments)
+           << "ORDER BY in ARRAY_SORT would expand to zero columns";
+  }
+
+  std::vector<std::unique_ptr<const ResolvedComputedColumn>> computed_columns;
+  GOOGLESQL_RETURN_IF_ERROR(
+      AddColumnsForOrderByExprs(kOrderById, &order_by_info, &computed_columns));
+
+  std::vector<std::unique_ptr<const ResolvedOrderByItem>>
+      resolved_order_by_items;
+  GOOGLESQL_RETURN_IF_ERROR(ResolveOrderByItems(/*name_list=*/{}, {order_by_info},
+                                      /*is_pipe_order_by=*/false,
+                                      &resolved_order_by_items));
+
+  std::unique_ptr<ResolvedArraySortExpr> array_sort_expr =
+      MakeResolvedArraySortExpr(array_type, std::move(processed_array_arg),
+                                elem_col, std::move(resolved_order_by_items),
+                                std::move(computed_columns),
+                                resolved_function_call->error_mode());
+  array_sort_expr->set_type_annotation_map(
+      array_sort_expr->array_expr()->type_annotation_map());
+  return array_sort_expr;
 }
 
 absl::Status Resolver::ResolveAggregateFunctionLimitModifier(
@@ -11847,6 +11969,19 @@ bool IsRegexpExtractGroupsFunction(
           function_signature.context_id() == FN_REGEXP_EXTRACT_GROUPS_BYTES);
 }
 
+// Returns true if `function_signature` is one of the builtin ARRAY_SORT
+// signatures. The signature id is checked before the function group, so that
+// the common case (any other function) is a few integer comparisons.
+bool IsArraySortFunction(const Function* function,
+                         const FunctionSignature& function_signature) {
+  const int64_t context_id = function_signature.context_id();
+  return (context_id == FN_ARRAY_SORT ||
+          context_id == FN_ARRAY_SORT_WITH_SORT_ORDER ||
+          context_id == FN_ARRAY_SORT_WITH_NULL_ORDER ||
+          context_id == FN_ARRAY_SORT_WITH_SORT_ORDER_AND_NULL_ORDER) &&
+         function->IsGoogleSQLBuiltin();
+}
+
 }  // namespace
 
 absl::StatusOr<std::unique_ptr<const ResolvedExpr>>
@@ -12262,6 +12397,55 @@ absl::Status Resolver::ResolveFunctionCallWithResolvedArguments(
       ast_location, resolved_function_call->signature(),
       function->QualifiedSQLName(/*capitalize_qualifier=*/true),
       /*is_tvf=*/false));
+
+  if (IsArraySortFunction(function, resolved_function_call->signature())) {
+    // ARRAY_SORT with ORDER BY resolves to a ResolvedArraySortExpr (only
+    // allowed with the 1-argument FN_ARRAY_SORT signature).
+    if (ast_function != nullptr && ast_function->order_by() != nullptr) {
+      if (resolved_function_call->signature().context_id() != FN_ARRAY_SORT) {
+        return MakeSqlErrorAt(ast_function->order_by())
+               << "ORDER BY is not supported when sort order or null order "
+                  "argument is specified";
+      }
+      GOOGLESQL_ASSIGN_OR_RETURN(*resolved_expr_out,
+                       ResolveArraySortWithOrderBy(
+                           ast_function, std::move(resolved_function_call),
+                           expr_resolution_info));
+      return absl::OkStatus();
+    }
+
+    // Without ORDER BY, argument aliases are disallowed, and the argument is
+    // moved from `generic_argument_list` to `argument_list` so that all
+    // non-ORDER BY calls have the same shape.
+    if (ast_function != nullptr) {
+      GOOGLESQL_RETURN_IF_ERROR(
+          ValidateASTFunctionCallWithoutArgumentAlias(ast_function));
+    }
+    if (resolved_function_call->generic_argument_list_size() > 0) {
+      std::vector<std::unique_ptr<const ResolvedFunctionArgument>>
+          generic_args =
+              resolved_function_call->release_generic_argument_list();
+      GOOGLESQL_RET_CHECK_EQ(generic_args.size(), 1);
+      GOOGLESQL_RET_CHECK(generic_args[0]->expr() != nullptr);
+      std::vector<std::unique_ptr<const ResolvedExpr>> args;
+      args.push_back(ToBuilder(std::move(generic_args[0])).release_expr());
+      resolved_function_call->set_argument_list(std::move(args));
+    }
+    // Natural sort without ORDER BY clause requires the element type to
+    // support ordering. This is the same error as for the
+    // `array_element_must_support_ordering` constraint on the input array of
+    // the signatures with enum arguments.
+    GOOGLESQL_RET_CHECK(resolved_function_call->type()->IsArray());
+    const ArrayType* array_type = resolved_function_call->type()->AsArray();
+    if (!array_type->element_type()->SupportsOrdering(
+            language(), /*type_description=*/nullptr)) {
+      return MakeSqlErrorAt(ast_location)
+             << "ARRAY_SORT cannot be used on argument of type "
+             << array_type->ShortTypeName(product_mode())
+             << " because the array's element type does not support "
+                "ordering";
+    }
+  }
 
   // If the function call resolved to an aggregate function, then do the
   // extra processing required for aggregates.

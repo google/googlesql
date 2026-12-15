@@ -437,7 +437,6 @@ QueryStmt
     +-input_scan=
     | +-OrderByScan
     |   +-column_list=[$subquery1.x#1]
-    |   +-is_ordered=TRUE
     |   +-input_scan=
     |   | +-ProjectScan
     |   |   +-column_list=[$subquery1.x#1]

@@ -261,7 +261,7 @@ class Evaluator {
 
   absl::Status Prepare(const AnalyzerOptions& options, Catalog* catalog)
       ABSL_LOCKS_EXCLUDED(mutex_) {
-    absl::MutexLock l(&mutex_);
+    absl::MutexLock l(mutex_);
     return PrepareLocked(options, catalog);
   }
 
@@ -450,12 +450,12 @@ class Evaluator {
   }
 
   void IncrementNumLiveIterators() const {
-    absl::MutexLock l(&num_live_iterators_mutex_);
+    absl::MutexLock l(num_live_iterators_mutex_);
     ++num_live_iterators_;
   }
 
   void DecrementNumLiveIterators() const {
-    absl::MutexLock l(&num_live_iterators_mutex_);
+    absl::MutexLock l(num_live_iterators_mutex_);
     --num_live_iterators_;
   }
 
@@ -847,7 +847,7 @@ absl::Status Evaluator::Execute(
     ExpressionOptions options, Value* expression_output_value,
     std::unique_ptr<EvaluatorTableIterator>* query_output_iterator) {
   {
-    absl::MutexLock l(&mutex_);
+    absl::MutexLock l(mutex_);
     GOOGLESQL_RETURN_IF_ERROR(PrepareIfUnpreparedLocked(options));
   }
 
@@ -857,7 +857,7 @@ absl::Status Evaluator::Execute(
 
 absl::StatusOr<StmtResults> Evaluator::ExecuteMulti(ExpressionOptions options) {
   {
-    absl::MutexLock l(&mutex_);
+    absl::MutexLock l(mutex_);
     GOOGLESQL_RETURN_IF_ERROR(PrepareIfUnpreparedLocked(options));
   }
 
@@ -1054,7 +1054,7 @@ class TupleIteratorAdaptor : public EvaluatorTableIterator {
   const Type* GetColumnType(int i) const override { return columns_[i].second; }
 
   bool NextRow() override {
-    absl::MutexLock l(&mutex_);
+    absl::MutexLock l(mutex_);
     current_ = iter_->Next();
     return current_ != nullptr;
   }
@@ -1068,7 +1068,7 @@ class TupleIteratorAdaptor : public EvaluatorTableIterator {
   }
 
   absl::Status Cancel() override {
-    absl::MutexLock l(&mutex_);
+    absl::MutexLock l(mutex_);
     return context_->CancelStatement();
   }
 

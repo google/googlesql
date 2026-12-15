@@ -59,6 +59,7 @@
 #include "googlesql/public/strings.h"
 #include "googlesql/public/timestamp_picos_value.h"
 #include "googlesql/public/type.pb.h"
+#include "googlesql/public/types/declarative_type.h"
 #include "googlesql/public/types/graph_element_type.h"
 #include "googlesql/public/types/graph_path_type.h"
 #include "googlesql/public/types/proto_type.h"
@@ -541,6 +542,10 @@ bool IsTypeCastableToVariant(const Type* from_type,
     case TYPE_MEASURE:
     case TYPE_ROW:
       return false;
+    case TYPE_DECLARATIVE:
+      return IsTypeCastableToVariant(
+          from_type->AsDeclarativeType()->descriptor().backing_type(),
+          language_options);
     default:
       return absl::c_all_of(
           from_type->ComponentTypes(), [&](const Type* component_type) {

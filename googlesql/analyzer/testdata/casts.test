@@ -6188,10 +6188,9 @@ QueryStmt
       +-TableScan(column_list=TestTable.[TestEnum#2, KitchenSink#3], table=TestTable, column_index_list=[1, 2])
 ==
 
-# Implicit coercion to VARIANT. VARIANT is not a supertype of any type except
-# itself. Literals, query parameters, untyped NULL and untyped [] coerce to a
-# VARIANT expression. Other expressions need an explicit CAST, or an explicit
-# ARRAY<VARIANT> constructor type.
+# Implicit coercion and supertyping to VARIANT: supertype(VARIANT, VARIANT) is
+# VARIANT, and supertype(VARIANT, T) is VARIANT for any supported non-VARIANT
+# type T when at least one input is VARIANT.
 # TODO: Remove [no_run_sqlbuilder], [no_run_deserializer] and [no_java] once VARIANT support is implemented in SQLBuilder, serializer and Java.
 [language_features=NONE,+VARIANT_TYPE]
 [no_run_sqlbuilder]
@@ -6255,88 +6254,207 @@ QueryStmt
       +-TableScan(column_list=[SimpleTypes.int64#2], table=SimpleTypes, column_index_list=[1])
 ==
 
-# A non-literal, including a literal with an explicit type, does not coerce to
-# VARIANT in a common supertype context.
+# Non-literals, explicitly typed literals, and complex types coerce to VARIANT
+# in common supertype contexts (IF, CASE, COALESCE, IFNULL, array construction,
+# and STRUCT field supertyping).
 # TODO: Remove [no_run_sqlbuilder], [no_run_deserializer] and [no_java] once VARIANT support is implemented in SQLBuilder, serializer and Java.
 [language_features=NONE,+VARIANT_TYPE]
 [no_run_sqlbuilder]
 [no_run_deserializer]
 [no_java]
+[no_enable_literal_replacement]
 select if(true, cast(1 as VARIANT), {{`int64`|cast(null as INT64)|cast(2 as INT64)|DATE '2020-01-01'|STRUCT(1 as a)}})
 from SimpleTypes
 --
 ALTERNATION GROUP: `int64`
 --
-ERROR: No matching signature for function IF
-  Argument types: BOOL, VARIANT, INT64
-  Signature: IF(BOOL, T1, T1)
-    Unable to find common supertype for templated argument <T1>
-      Input types for <T1>: {INT64, VARIANT} [at 1:8]
-select if(true, cast(1 as VARIANT), `int64`)
-       ^
+QueryStmt
++-output_column_list=
+| +-$query.$col1#20 AS `$col1` [VARIANT]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#20]
+    +-expr_list=
+    | +-$col1#20 :=
+    |   +-FunctionCall(GoogleSQL:if(BOOL, VARIANT, VARIANT) -> VARIANT)
+    |     +-Literal(type=BOOL, value=true)
+    |     +-Literal(type=VARIANT, value=1, has_explicit_type=TRUE)
+    |     +-Cast(INT64 -> VARIANT)
+    |       +-ColumnRef(type=INT64, column=SimpleTypes.int64#2)
+    +-input_scan=
+      +-TableScan(column_list=[SimpleTypes.int64#2], table=SimpleTypes, column_index_list=[1])
 --
 ALTERNATION GROUP: cast(null as INT64)
 --
-ERROR: No matching signature for function IF
-  Argument types: BOOL, VARIANT, INT64
-  Signature: IF(BOOL, T1, T1)
-    Unable to find common supertype for templated argument <T1>
-      Input types for <T1>: {INT64, VARIANT} [at 1:8]
-select if(true, cast(1 as VARIANT), cast(null as INT64))
-       ^
+QueryStmt
++-output_column_list=
+| +-$query.$col1#20 AS `$col1` [VARIANT]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#20]
+    +-expr_list=
+    | +-$col1#20 :=
+    |   +-FunctionCall(GoogleSQL:if(BOOL, VARIANT, VARIANT) -> VARIANT)
+    |     +-Literal(type=BOOL, value=true)
+    |     +-Literal(type=VARIANT, value=1, has_explicit_type=TRUE)
+    |     +-Literal(type=VARIANT, value=NULL, has_explicit_type=TRUE)
+    +-input_scan=
+      +-TableScan(table=SimpleTypes)
 --
 ALTERNATION GROUP: cast(2 as INT64)
 --
-ERROR: No matching signature for function IF
-  Argument types: BOOL, VARIANT, INT64
-  Signature: IF(BOOL, T1, T1)
-    Unable to find common supertype for templated argument <T1>
-      Input types for <T1>: {INT64, VARIANT} [at 1:8]
-select if(true, cast(1 as VARIANT), cast(2 as INT64))
-       ^
+QueryStmt
++-output_column_list=
+| +-$query.$col1#20 AS `$col1` [VARIANT]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#20]
+    +-expr_list=
+    | +-$col1#20 :=
+    |   +-FunctionCall(GoogleSQL:if(BOOL, VARIANT, VARIANT) -> VARIANT)
+    |     +-Literal(type=BOOL, value=true)
+    |     +-Literal(type=VARIANT, value=1, has_explicit_type=TRUE)
+    |     +-Literal(type=VARIANT, value=2, has_explicit_type=TRUE)
+    +-input_scan=
+      +-TableScan(table=SimpleTypes)
 --
 ALTERNATION GROUP: DATE '2020-01-01'
 --
-ERROR: No matching signature for function IF
-  Argument types: BOOL, VARIANT, DATE
-  Signature: IF(BOOL, T1, T1)
-    Unable to find common supertype for templated argument <T1>
-      Input types for <T1>: {DATE, VARIANT} [at 1:8]
-select if(true, cast(1 as VARIANT), DATE '2020-01-01')
-       ^
+QueryStmt
++-output_column_list=
+| +-$query.$col1#20 AS `$col1` [VARIANT]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#20]
+    +-expr_list=
+    | +-$col1#20 :=
+    |   +-FunctionCall(GoogleSQL:if(BOOL, VARIANT, VARIANT) -> VARIANT)
+    |     +-Literal(type=BOOL, value=true)
+    |     +-Literal(type=VARIANT, value=1, has_explicit_type=TRUE)
+    |     +-Literal(type=VARIANT, value=2020-01-01, has_explicit_type=TRUE)
+    +-input_scan=
+      +-TableScan(table=SimpleTypes)
 --
 ALTERNATION GROUP: STRUCT(1 as a)
 --
-ERROR: No matching signature for function IF
-  Argument types: BOOL, VARIANT, STRUCT<a INT64>
-  Signature: IF(BOOL, T1, T1)
-    Unable to find common supertype for templated argument <T1>
-      Input types for <T1>: {STRUCT<a INT64>, VARIANT} [at 1:8]
-select if(true, cast(1 as VARIANT), STRUCT(1 as a))
-       ^
+QueryStmt
++-output_column_list=
+| +-$query.$col1#20 AS `$col1` [VARIANT]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#20]
+    +-expr_list=
+    | +-$col1#20 :=
+    |   +-FunctionCall(GoogleSQL:if(BOOL, VARIANT, VARIANT) -> VARIANT)
+    |     +-Literal(type=BOOL, value=true)
+    |     +-Literal(type=VARIANT, value=1, has_explicit_type=TRUE)
+    |     +-Literal(type=VARIANT, value={"a": 1})
+    +-input_scan=
+      +-TableScan(table=SimpleTypes)
 ==
 
-# CAST an array with homogeneous types to VARIANT. Both the cases here fail
-# because there is no common supertype.
+# Array construction with VARIANT and non-literal / STRUCT elements supertypes
+# to ARRAY<VARIANT>.
 # TODO: Remove [no_run_sqlbuilder], [no_run_deserializer] and [no_java] once VARIANT support is implemented in SQLBuilder, serializer and Java.
 [language_features=NONE,+VARIANT_TYPE]
 [no_run_sqlbuilder]
 [no_run_deserializer]
 [no_java]
+[no_enable_literal_replacement]
 select [cast(1 as VARIANT), 'abc', {{`int64`|STRUCT(1 as a)}}]
 from SimpleTypes
-
 --
 ALTERNATION GROUP: `int64`
 --
-ERROR: Array elements of types {INT64, STRING, VARIANT} do not have a common supertype [at 1:8]
-select [cast(1 as VARIANT), 'abc', `int64`]
-       ^
+QueryStmt
++-output_column_list=
+| +-$query.$col1#20 AS `$col1` [ARRAY<VARIANT>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#20]
+    +-expr_list=
+    | +-$col1#20 :=
+    |   +-FunctionCall(GoogleSQL:$make_array(repeated(3) VARIANT) -> ARRAY<VARIANT>)
+    |     +-Literal(type=VARIANT, value=1, has_explicit_type=TRUE)
+    |     +-Literal(type=VARIANT, value="abc")
+    |     +-Cast(INT64 -> VARIANT)
+    |       +-ColumnRef(type=INT64, column=SimpleTypes.int64#2)
+    +-input_scan=
+      +-TableScan(column_list=[SimpleTypes.int64#2], table=SimpleTypes, column_index_list=[1])
 --
 ALTERNATION GROUP: STRUCT(1 as a)
 --
-ERROR: Array elements of types {STRING, STRUCT<a INT64>, VARIANT} do not have a common supertype [at 1:8]
-select [cast(1 as VARIANT), 'abc', STRUCT(1 as a)]
+QueryStmt
++-output_column_list=
+| +-$query.$col1#20 AS `$col1` [ARRAY<VARIANT>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#20]
+    +-expr_list=
+    | +-$col1#20 := Literal(type=ARRAY<VARIANT>, value=[1, "abc", {"a": 1}], has_explicit_type=TRUE)
+    +-input_scan=
+      +-TableScan(table=SimpleTypes)
+==
+
+# Unrelated types without a VARIANT input still fail to find a common supertype.
+[language_features=NONE,+VARIANT_TYPE]
+[no_java]
+select if(true, s.`int64`, s.`string`)
+from SimpleTypes as s;
+--
+ERROR: No matching signature for function IF
+  Argument types: BOOL, INT64, STRING
+  Signature: IF(BOOL, T1, T1)
+    Unable to find common supertype for templated argument <T1>
+      Input types for <T1>: {INT64, STRING} [at 1:8]
+select if(true, s.`int64`, s.`string`)
+       ^
+==
+
+# MEASURE arguments are rejected by the AGG-only check before supertyping runs.
+[language_features=NONE,+VARIANT_TYPE,+ENABLE_MEASURES]
+[no_java]
+select if(true, v.variant_col, m.measure_sum_quantity)
+from VariantTable as v, MeasureTable_SingleKey as m;
+--
+ERROR: MEASURE-typed arguments are only permitted in the AGG function [at 1:32]
+select if(true, v.variant_col, m.measure_sum_quantity)
+                               ^
+==
+
+# Simple CASE (CASE expr WHEN ...) fails because VARIANT does not support
+# equality.
+[language_features=NONE,+VARIANT_TYPE]
+[no_java]
+select case v.variant_col when 1 then 'a' end
+from VariantTable as v;
+--
+ERROR: Argument 1 to CASE must support equality; Type VARIANT does not [at 1:13]
+select case v.variant_col when 1 then 'a' end
+            ^
+==
+
+[language_features=NONE,+VARIANT_TYPE]
+[no_java]
+select case s.`int64` when v.variant_col then 'a' end
+from SimpleTypes as s, VariantTable as v;
+--
+ERROR: Argument 1 to CASE must support equality; Type VARIANT does not [at 1:13]
+select case s.`int64` when v.variant_col then 'a' end
+            ^
+==
+
+# FEATURE_VARIANT_TYPE disabled rejects non-VARIANT supertyping to VARIANT.
+[language_features=NONE]
+select if(true, variant_col, `int64`)
+from VariantTable, SimpleTypes;
+--
+ERROR: No matching signature for function IF
+  Argument types: BOOL, VARIANT, INT64
+  Signature: IF(BOOL, T1, T1)
+    Unable to find common supertype for templated argument <T1>
+      Input types for <T1>: {INT64, VARIANT} [at 1:8]
+select if(true, variant_col, `int64`)
        ^
 ==
 
@@ -6398,3 +6516,110 @@ QueryStmt
     | +-$col1#1 := Literal(type=VARIANT, value=NULL, has_explicit_type=TRUE)
     +-input_scan=
       +-SingleRowScan
+==
+
+# ROW cannot cast, coerce, or supertype to/from VARIANT.
+[language_features=NONE,+VARIANT_TYPE,+ROW_TYPE]
+[no_java]
+select {{cast(kv as VARIANT)|if(true, v.variant_col, kv)}}
+from VariantTable as v, KeyValueLazy as kv;
+--
+ALTERNATION GROUP: cast(kv as VARIANT)
+--
+ERROR: Invalid cast from ROW<KeyValueLazy> to VARIANT [at 1:13]
+select cast(kv as VARIANT)
+            ^
+--
+ALTERNATION GROUP: if(true, v.variant_col, kv)
+--
+ERROR: No matching signature for function IF
+  Argument types: BOOL, VARIANT, ROW<KeyValueLazy>
+  Signature: IF(BOOL, T1, T1)
+    Argument 3: expected T1, found ROW<KeyValueLazy>: which is not allowed for ANY arguments [at 1:8]
+select if(true, v.variant_col, kv)
+       ^
+==
+
+[language_features=NONE,+VARIANT_TYPE,+ROW_TYPE]
+[no_java]
+select {{[v.variant_col, kv]|fn_with_rowtype(v.variant_col)}}
+from VariantTable as v, KeyValueLazy as kv;
+--
+ALTERNATION GROUP: [v.variant_col, kv]
+--
+ERROR: Array elements of types {ROW<KeyValueLazy>, VARIANT} do not have a common supertype [at 1:8]
+select [v.variant_col, kv]
+       ^
+--
+ALTERNATION GROUP: fn_with_rowtype(v.variant_col)
+--
+ERROR: No matching signature for function SAMPLE_FUNCTIONS:FN_WITH_ROWTYPE
+  Argument types: VARIANT
+  Signature: FN_WITH_ROWTYPE(ROW<T>)
+    Argument 1: expected ROW<T> but found VARIANT [at 1:8]
+select fn_with_rowtype(v.variant_col)
+       ^
+==
+
+[language_features=NONE,+VARIANT_TYPE,+ROW_TYPE]
+[no_java]
+select v.variant_col from VariantTable as v
+union all
+select kv from KeyValueLazy as kv;
+--
+ERROR: Column 1 in UNION ALL has incompatible types: VARIANT, ROW<KeyValueLazy> [at 3:1]
+select kv from KeyValueLazy as kv;
+^
+==
+
+# Non-expression TVF arguments (TABLE, MODEL, CONNECTION) are rejected by the
+# argument-kind check before supertyping runs.
+[language_features=MAXIMUM,+VARIANT_TYPE,+TABLE_VALUED_FUNCTIONS]
+[no_java]
+select *
+from tvf_repeating_any_one_type_args(
+  cast(1 as VARIANT),
+  {{TABLE KeyValue|MODEL onedoublemodel|CONNECTION connection1}});
+--
+ALTERNATION GROUP: TABLE KeyValue
+--
+ERROR: No matching signature for tvf_repeating_any_one_type_args
+  Argument types: VARIANT, TABLE<Key INT64, Value STRING>
+  Signature: TVF_REPEATING_ANY_ONE_TYPE_ARGS([T1, ...])
+    Argument 2: expected T1, found TABLE<Key INT64, Value STRING> [at 2:6]
+from tvf_repeating_any_one_type_args(
+     ^
+--
+ALTERNATION GROUP: MODEL onedoublemodel
+--
+ERROR: No matching signature for tvf_repeating_any_one_type_args
+  Argument types: VARIANT, MODEL
+  Signature: TVF_REPEATING_ANY_ONE_TYPE_ARGS([T1, ...])
+    Argument 2: expected T1, found MODEL [at 2:6]
+from tvf_repeating_any_one_type_args(
+     ^
+--
+ALTERNATION GROUP: CONNECTION connection1
+--
+ERROR: No matching signature for tvf_repeating_any_one_type_args
+  Argument types: VARIANT, CONNECTION
+  Signature: TVF_REPEATING_ANY_ONE_TYPE_ARGS([T1, ...])
+    Argument 2: expected T1, found CONNECTION [at 2:6]
+from tvf_repeating_any_one_type_args(
+     ^
+==
+
+# DESCRIPTOR reaches CoercesToVariant during supertyping and is rejected by its
+# non-expression guard.
+[language_features=MAXIMUM,+VARIANT_TYPE,+TABLE_VALUED_FUNCTIONS]
+[no_java]
+select *
+from tvf_repeating_any_one_type_args(cast(1 as VARIANT), DESCRIPTOR(x));
+--
+ERROR: No matching signature for tvf_repeating_any_one_type_args
+  Argument types: VARIANT, INT64
+  Signature: TVF_REPEATING_ANY_ONE_TYPE_ARGS([T1, ...])
+    Unable to find common supertype for templated argument <T1>
+  Input types for <T1>: {INT64, VARIANT} [at 2:6]
+from tvf_repeating_any_one_type_args(cast(1 as VARIANT), DESCRIPTOR(x));
+     ^

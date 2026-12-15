@@ -819,18 +819,31 @@ SELECT **COLUMNS(['a', 'b']) FROM TestStructValueTable
 --
 QueryStmt
 +-output_column_list=
-| +-TestStructValueTable.value#1 AS a [STRUCT<a INT32, b STRING>]
-| +-TestStructValueTable.value#1 AS b [STRUCT<a INT32, b STRING>]
+| +-$query.a#2 AS a [INT32]
+| +-$query.b#3 AS b [STRING]
 +-query=
   +-ProjectScan
-    +-column_list=TestStructValueTable.[value#1, value#1]
+    +-column_list=$query.[a#2, b#3]
+    +-expr_list=
+    | +-a#2 :=
+    | | +-GetStructField
+    | |   +-type=INT32
+    | |   +-expr=
+    | |   | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    | |   +-field_idx=0
+    | +-b#3 :=
+    |   +-GetStructField
+    |     +-type=STRING
+    |     +-expr=
+    |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    |     +-field_idx=1
     +-input_scan=
       +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
 
 [SQLBUILDER_OUTPUT]
 SELECT
-  teststructvaluetable_2.a_1 AS a,
-  teststructvaluetable_2.a_1 AS b
+  teststructvaluetable_2.a_1.a AS a,
+  teststructvaluetable_2.a_1.b AS b
 FROM
   (
     SELECT
@@ -845,11 +858,24 @@ FROM TestStructValueTable |> SELECT **COLUMNS(['a', 'b'])
 --
 QueryStmt
 +-output_column_list=
-| +-TestStructValueTable.value#1 AS a [STRUCT<a INT32, b STRING>]
-| +-TestStructValueTable.value#1 AS b [STRUCT<a INT32, b STRING>]
+| +-$pipe_select.a#2 AS a [INT32]
+| +-$pipe_select.b#3 AS b [STRING]
 +-query=
   +-ProjectScan
-    +-column_list=TestStructValueTable.[value#1, value#1]
+    +-column_list=$pipe_select.[a#2, b#3]
+    +-expr_list=
+    | +-a#2 :=
+    | | +-GetStructField
+    | |   +-type=INT32
+    | |   +-expr=
+    | |   | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    | |   +-field_idx=0
+    | +-b#3 :=
+    |   +-GetStructField
+    |     +-type=STRING
+    |     +-expr=
+    |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    |     +-field_idx=1
     +-input_scan=
       +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
 
@@ -860,8 +886,8 @@ FROM
      TestStructValueTable AS a_1
 |> AS teststructvaluetable_2
 |> SELECT
-     teststructvaluetable_2.a_1 AS a,
-     teststructvaluetable_2.a_1 AS b;
+     teststructvaluetable_2.a_1.a AS a,
+     teststructvaluetable_2.a_1.b AS b;
 ==
 
 # Unpack fields - alias needed
@@ -869,18 +895,31 @@ SELECT **COLUMNS(['a', 'b']) FROM TestStructValueTable v
 --
 QueryStmt
 +-output_column_list=
-| +-TestStructValueTable.value#1 AS a [STRUCT<a INT32, b STRING>]
-| +-TestStructValueTable.value#1 AS b [STRUCT<a INT32, b STRING>]
+| +-$query.a#2 AS a [INT32]
+| +-$query.b#3 AS b [STRING]
 +-query=
   +-ProjectScan
-    +-column_list=TestStructValueTable.[value#1, value#1]
+    +-column_list=$query.[a#2, b#3]
+    +-expr_list=
+    | +-a#2 :=
+    | | +-GetStructField
+    | |   +-type=INT32
+    | |   +-expr=
+    | |   | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    | |   +-field_idx=0
+    | +-b#3 :=
+    |   +-GetStructField
+    |     +-type=STRING
+    |     +-expr=
+    |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    |     +-field_idx=1
     +-input_scan=
       +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0], alias="v")
 
 [SQLBUILDER_OUTPUT]
 SELECT
-  teststructvaluetable_2.a_1 AS a,
-  teststructvaluetable_2.a_1 AS b
+  teststructvaluetable_2.a_1.a AS a,
+  teststructvaluetable_2.a_1.b AS b
 FROM
   (
     SELECT
@@ -895,11 +934,24 @@ FROM TestStructValueTable AS v |> SELECT **COLUMNS(['a', 'b'])
 --
 QueryStmt
 +-output_column_list=
-| +-TestStructValueTable.value#1 AS a [STRUCT<a INT32, b STRING>]
-| +-TestStructValueTable.value#1 AS b [STRUCT<a INT32, b STRING>]
+| +-$pipe_select.a#2 AS a [INT32]
+| +-$pipe_select.b#3 AS b [STRING]
 +-query=
   +-ProjectScan
-    +-column_list=TestStructValueTable.[value#1, value#1]
+    +-column_list=$pipe_select.[a#2, b#3]
+    +-expr_list=
+    | +-a#2 :=
+    | | +-GetStructField
+    | |   +-type=INT32
+    | |   +-expr=
+    | |   | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    | |   +-field_idx=0
+    | +-b#3 :=
+    |   +-GetStructField
+    |     +-type=STRING
+    |     +-expr=
+    |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    |     +-field_idx=1
     +-input_scan=
       +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0], alias="v")
 
@@ -910,8 +962,282 @@ FROM
      TestStructValueTable AS a_1
 |> AS teststructvaluetable_2
 |> SELECT
-     teststructvaluetable_2.a_1 AS a,
-     teststructvaluetable_2.a_1 AS b;
+     teststructvaluetable_2.a_1.a AS a,
+     teststructvaluetable_2.a_1.b AS b;
+==
+
+# Proto value table field.
+SELECT **COLUMNS(['int32_val1', 'str_value']) FROM TestExtraValueTable
+--
+QueryStmt
++-output_column_list=
+| +-$query.int32_val1#4 AS int32_val1 [INT32]
+| +-$query.str_value#5 AS str_value [ARRAY<STRING>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[int32_val1#4, str_value#5]
+    +-expr_list=
+    | +-int32_val1#4 :=
+    | | +-GetProtoField
+    | |   +-type=INT32
+    | |   +-expr=
+    | |   | +-ColumnRef(type=PROTO<googlesql_test.TestExtraPB>, column=TestExtraValueTable.value#1)
+    | |   +-field_descriptor=int32_val1
+    | |   +-default_value=0
+    | +-str_value#5 :=
+    |   +-GetProtoField
+    |     +-type=ARRAY<STRING>
+    |     +-expr=
+    |     | +-ColumnRef(type=PROTO<googlesql_test.TestExtraPB>, column=TestExtraValueTable.value#1)
+    |     +-field_descriptor=str_value
+    |     +-default_value=[]
+    +-input_scan=
+      +-TableScan(column_list=[TestExtraValueTable.value#1], table=TestExtraValueTable, column_index_list=[0])
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  testextravaluetable_2.a_1.int32_val1 AS int32_val1,
+  testextravaluetable_2.a_1.str_value AS str_value
+FROM
+  (
+    SELECT
+      TestExtraValueTable AS a_1
+    FROM
+      TestExtraValueTable
+  ) AS testextravaluetable_2;
+==
+
+# Proto pseudo-fields are visible to explicit references but not to `SELECT *`,
+# so `**` rejects them too.
+SELECT **COLUMNS(['has_int32_val1']) FROM TestExtraValueTable
+--
+ERROR: Name has_int32_val1 provided to ** refers to a pseudo-field, which ** cannot expand [at 1:10]
+SELECT **COLUMNS(['has_int32_val1']) FROM TestExtraValueTable
+         ^
+==
+
+# ROW-typed table scans expose their columns as fields of the row.
+# ROW types cannot be serialized yet, as in row_type.test.
+[language_features=MAXIMUM,+COLUMN_LIST_SPEC,+ROW_TYPE]
+[no_run_deserializer]
+[no_java]
+SELECT **COLUMNS(['Key']) FROM KeyValueLazy
+--
+QueryStmt
++-output_column_list=
+| +-$query.Key#2 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.Key#2]
+    +-expr_list=
+    | +-Key#2 :=
+    |   +-GetRowField
+    |     +-type=INT64
+    |     +-expr=
+    |     | +-ColumnRef(type=ROW<KeyValueLazy>, column=KeyValueLazy.$row#1)
+    |     +-column=KeyValueLazy.Key
+    +-input_scan=
+      +-TableScan(column_list=[KeyValueLazy.$row#1], table=KeyValueLazy, read_as_row_type=TRUE)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  keyvaluelazy_2.a_1.Key AS Key
+FROM
+  (
+    SELECT
+      KeyValueLazy AS a_1
+    FROM
+      KeyValueLazy
+  ) AS keyvaluelazy_2;
+==
+
+# Pseudo-columns of a ROW-typed table scan are visible to explicit references
+# but not to `SELECT *`, so `**` rejects them like proto pseudo-fields.
+[language_features=MAXIMUM,+COLUMN_LIST_SPEC,+ROW_TYPE]
+[no_run_deserializer]
+[no_java]
+SELECT **COLUMNS(['{{Key|_FILE_NAME}}']) FROM KeyValueLazyWithPseudoColumn
+--
+ALTERNATION GROUP: Key
+--
+QueryStmt
++-output_column_list=
+| +-$query.Key#2 AS Key [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.Key#2]
+    +-expr_list=
+    | +-Key#2 :=
+    |   +-GetRowField
+    |     +-type=INT64
+    |     +-expr=
+    |     | +-ColumnRef(type=ROW<KeyValueLazyWithPseudoColumn>, column=KeyValueLazyWithPseudoColumn.$row#1)
+    |     +-column=KeyValueLazyWithPseudoColumn.Key
+    +-input_scan=
+      +-TableScan(column_list=[KeyValueLazyWithPseudoColumn.$row#1], table=KeyValueLazyWithPseudoColumn, read_as_row_type=TRUE)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  keyvaluelazywithpseudocolumn_2.a_1.Key AS Key
+FROM
+  (
+    SELECT
+      KeyValueLazyWithPseudoColumn AS a_1
+    FROM
+      KeyValueLazyWithPseudoColumn
+  ) AS keyvaluelazywithpseudocolumn_2;
+--
+ALTERNATION GROUP: _FILE_NAME
+--
+ERROR: Name _FILE_NAME provided to ** refers to a pseudo-field, which ** cannot expand [at 1:10]
+SELECT **COLUMNS(['_FILE_NAME']) FROM KeyValueLazyWithPseudoColumn
+         ^
+==
+
+# Graph element value table from UNNEST.
+SELECT **COLUMNS(['name'])
+FROM GRAPH_TABLE(aml MATCH p=(n:Person)-[]->() COLUMNS(NODES(p) AS ns)),
+     UNNEST(ns) AS node
+--
+QueryStmt
++-output_column_list=
+| +-$query.name#7 AS name [STRING]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.name#7]
+    +-expr_list=
+    | +-name#7 :=
+    |   +-GraphGetElementProperty
+    |     +-type=STRING
+    |     +-expr=
+    |     | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, balance UINT64, birthday DATE, data BYTES, id INT64, name STRING, syndicateData ARRAY<INT64>, syndicateId INT64, syndicateName STRING>, column=$array.node#6)
+    |     +-property=name(STRING)
+    |     +-property_name=
+    |       +-Literal(type=STRING, value="name", has_explicit_type=TRUE)
+    +-input_scan=
+      +-ArrayScan
+        +-column_list=[$graph_table.ns#5, $array.node#6]
+        +-input_scan=
+        | +-GraphTableScan
+        |   +-column_list=[$graph_table.ns#5]
+        |   +-property_graph=aml
+        |   +-input_scan=
+        |   | +-GraphScan
+        |   |   +-column_list=[$element_table.n#1, $element_table.$element1#2, $element_table.$element2#3, $graph_table.p#4]
+        |   |   +-input_scan_list=
+        |   |     +-GraphPathScan
+        |   |       +-column_list=[$element_table.n#1, $element_table.$element1#2, $element_table.$element2#3, $graph_table.p#4]
+        |   |       +-input_scan_list=
+        |   |       | +-GraphNodeScan
+        |   |       | | +-column_list=[$element_table.n#1]
+        |   |       | | +-label_expr=
+        |   |       | | | +-GraphLabel
+        |   |       | | |   +-parse_location=59-65
+        |   |       | | |   +-label=aml.Person
+        |   |       | | |   +-label_name=
+        |   |       | | |     +-Literal(type=STRING, value="Person", has_explicit_type=TRUE)
+        |   |       | | +-target_element_table_list=[aml.Person]
+        |   |       | +-GraphEdgeScan
+        |   |       | | +-column_list=[$element_table.$element1#2]
+        |   |       | | +-label_expr=
+        |   |       | | | +-GraphLabelNaryExpr
+        |   |       | | |   +-op=OR
+        |   |       | | |   +-operand_list=
+        |   |       | | |     +-GraphWildCardLabel
+        |   |       | | |     +-GraphLabelNaryExpr
+        |   |       | | |       +-op=NOT
+        |   |       | | |       +-operand_list=
+        |   |       | | |         +-GraphWildCardLabel
+        |   |       | | +-target_element_table_list=[aml.PersonOwnAccount,aml.Transfer]
+        |   |       | | +-orientation=RIGHT
+        |   |       | +-GraphNodeScan
+        |   |       |   +-column_list=[$element_table.$element2#3]
+        |   |       |   +-label_expr=
+        |   |       |   | +-GraphLabelNaryExpr
+        |   |       |   |   +-op=OR
+        |   |       |   |   +-operand_list=
+        |   |       |   |     +-GraphWildCardLabel
+        |   |       |   |     +-GraphLabelNaryExpr
+        |   |       |   |       +-op=NOT
+        |   |       |   |       +-operand_list=
+        |   |       |   |         +-GraphWildCardLabel
+        |   |       |   +-target_element_table_list=[aml.Account,aml.Person,aml.Syndicate]
+        |   |       +-path=
+        |   |       | +-ColumnHolder(column=$graph_table.p#4)
+        |   |       +-head=$element_table.n#1
+        |   |       +-tail=$element_table.$element2#3
+        |   +-shape_expr_list=
+        |     +-ns#5 :=
+        |       +-FunctionCall(GoogleSQL:nodes(PATH<node: GRAPH_NODE(aml)<age UINT32, balance UINT64, birthday DATE, data BYTES, id INT64, name STRING, syndicateData ARRAY<INT64>, syndicateId INT64, syndicateName STRING>, edge: GRAPH_EDGE(aml)<accountId INT64, amount UINT64, personId INT64, targetAccountId INT64>>) -> ARRAY<GRAPH_NODE(aml)<age UINT32, balance UINT64, birthday DATE, data BYTES, id INT64, name STRING, syndicateData ARRAY<INT64>, syndicateId INT64, syndicateName STRING>>)
+        |         +-ColumnRef(type=PATH<node: GRAPH_NODE(aml)<age UINT32, balance UINT64, birthday DATE, data BYTES, id INT64, name STRING, syndicateData ARRAY<INT64>, syndicateId INT64, syndicateName STRING>, edge: GRAPH_EDGE(aml)<accountId INT64, amount UINT64, personId INT64, targetAccountId INT64>>, column=$graph_table.p#4)
+        +-array_expr_list=
+        | +-ColumnRef(type=ARRAY<GRAPH_NODE(aml)<age UINT32, balance UINT64, birthday DATE, data BYTES, id INT64, name STRING, syndicateData ARRAY<INT64>, syndicateId INT64, syndicateName STRING>>, column=$graph_table.ns#5)
+        +-element_column_list=[$array.node#6]
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  a_8.name AS name
+FROM
+  (
+    SELECT
+      aml_1.a_6 AS a_6
+    FROM
+      GRAPH_TABLE(
+        aml
+        MATCH
+          a_2 = (a_3 IS Person)
+          -[a_4 IS (% | ! %)]->
+          (a_5 IS (% | ! %))
+        COLUMNS(
+          NODES(a_2) AS a_6
+        )
+      ) AS aml_1
+  ) AS graphtablescan_7
+  JOIN
+  UNNEST(graphtablescan_7.a_6 AS a_8);
+==
+
+# Like `SELECT *`, an expanded field is matched to a GROUP BY item by name...
+SELECT **COLUMNS(['a']) FROM TestStructValueTable GROUP BY a
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.a#2 AS a [INT32]
++-query=
+  +-ProjectScan
+    +-column_list=[$groupby.a#2]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$groupby.a#2]
+        +-input_scan=
+        | +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
+        +-group_by_list=
+          +-a#2 :=
+            +-GetStructField
+              +-type=INT32
+              +-expr=
+              | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+              +-field_idx=0
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  teststructvaluetable_2.a_1.a AS a
+FROM
+  (
+    SELECT
+      TestStructValueTable AS a_1
+    FROM
+      TestStructValueTable
+  ) AS teststructvaluetable_2
+GROUP BY 1;
+==
+
+# ...and is an error when it is not grouped.
+SELECT **COLUMNS(['a']), COUNT(*) FROM TestStructValueTable
+--
+ERROR: SELECT list expression references column a which is neither grouped nor aggregated [at 1:8]
+SELECT **COLUMNS(['a']), COUNT(*) FROM TestStructValueTable
+       ^
 ==
 
 # Unpack the value column itself
@@ -1806,15 +2132,6 @@ SELECT
   Int64ValueTable AS Int64ValueTable
 FROM
   Int64ValueTable;
-==
-
-# A value table with fields exposes its fields, not the container, as in
-# SELECT *.
-SELECT **COLUMNS(['v']) FROM TestStructValueTable v
---
-ERROR: Name v provided to ** does not refer to a column or field [at 1:10]
-SELECT **COLUMNS(['v']) FROM TestStructValueTable v
-         ^
 ==
 
 # CREATE MODEL TRANSFORM list

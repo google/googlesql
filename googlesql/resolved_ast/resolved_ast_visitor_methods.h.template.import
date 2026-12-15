@@ -1,0 +1,128 @@
+//
+// Copyright 2019 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+{# This template is not standalone. It is meant to be included using the
+import directive:
+  {% from './resolved_ast_visitor_methods.h.template.import' import visitor_methods %}
+#}
+
+{# Generates the shared public visitor methods for ResolvedASTVisitor
+ (with_data=False) and ResolvedASTDataVisitor<DataT> (with_data=True). #}
+{% macro visitor_methods(nodes, with_data) %}
+{% set data_param = ', DataT& data' if with_data else '' %}
+{% set data_arg = ', data' if with_data else '' %}
+  // This is the default visit method called for any node that doesn't have an
+  // override for the node specific Visit... method.
+  // Users may want to override this to change traversal order, give errors on
+  // unhandled nodes or stop traversing after errors.
+  //
+  // The default implementation just visits the child nodes recursively.
+  // Children of a node are visited in an undefined order.
+  virtual absl::Status DefaultVisit(const ResolvedNode* node{{data_param}}) {
+ # if with_data
+    return ChildrenAccept(node, data);
+ # else
+    return node->ChildrenAccept(this);
+ # endif
+  }
+
+  virtual absl::Status DefaultVisit(
+      const ResolvedColumn& column{{data_param}}) {
+    return VisitResolvedColumn(column{{data_arg}});
+  }
+
+  virtual absl::Status DefaultVisit(const Type* type{{data_param}}) {
+    return VisitType(type{{data_arg}});
+  }
+
+  virtual absl::Status VisitResolvedColumn(
+      const ResolvedColumn& column{{data_param}}) {
+    return absl::OkStatus();
+  }
+
+  virtual absl::Status VisitType(const Type* type{{data_param}}) {
+    return absl::OkStatus();
+  }
+
+ # for node in nodes
+  # if not with_data or not node.is_abstract
+  virtual absl::Status Visit{{node.name}}(
+      const {{node.name}}* node{{data_param}}) {
+    return DefaultVisit(node{{data_arg}});
+  }
+  # endif
+ # endfor
+
+  // Returns the current nesting depth of active correlation scopes (0 outside
+  // any correlation boundary, 1 inside the outermost boundary, etc.).
+  // Incremented before EnterCorrelationScope() and decremented after
+  // ExitCorrelationScope() (including on error).
+ # if with_data
+  int correlation_scope_depth() const {
+    return adapter_.correlation_scope_depth();
+  }
+ # else
+  int correlation_scope_depth() const { return correlation_scope_depth_; }
+ # endif
+
+  // Called by ChildrenAccept() when entering and exiting a correlation-scope
+  // boundary (e.g., ResolvedSubqueryExpr::subquery, ResolvedInlineLambda::body,
+  // lateral ResolvedJoinScan::right_scan, or ResolvedGraphCallScan::subquery).
+  // Both hooks receive a read-only view of the boundary node's `parameter_list`
+  // (accessed untracked so field-access tracking is unaffected). Sibling fields
+  // outside the correlation boundary (e.g., parameter_list, in_expr, hint_list,
+  // left_scan, join_expr, non-lateral right_scan, and input_scan) are visited
+  // in the enclosing scope in field-declaration order without triggering these
+  // hooks (unlike ResolvedASTRewriteVisitor, which defers `parameter_list`
+  // visitation until after ExitCorrelationScope()).
+  //
+  // Note: If a subclass overrides Visit...() (or DefaultVisit()) without
+  // calling DefaultVisit() or ChildrenAccept(), ChildrenAccept() will not run
+  // and these hooks will not be triggered. ExitCorrelationScope() is not called
+  // if EnterCorrelationScope() or visiting the inner child returns non-OK.
+ # if with_data
+  //
+  // Returning `nullptr` from EnterCorrelationScope (the default) reuses
+  // `parent_data` with no allocation; returning a non-null `unique_ptr` pushes
+  // a new `local_data` layer for the inner child that is handed back to
+  // ExitCorrelationScope() (or destroyed when the default ExitCorrelationScope
+  // returns, or on unwind on error).
+  virtual absl::StatusOr<std::unique_ptr<DataT>> EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>>
+          parameter_list,
+      DataT& parent_data) {
+    return nullptr;
+  }
+
+  virtual absl::Status ExitCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>>
+          parameter_list,
+      DataT& parent_data, std::unique_ptr<DataT> local_data) {
+    return absl::OkStatus();
+  }
+ # else
+  virtual absl::Status EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>>
+          parameter_list) {
+    return absl::OkStatus();
+  }
+  virtual absl::Status ExitCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>>
+          parameter_list) {
+    return absl::OkStatus();
+  }
+ # endif
+{% endmacro %}

@@ -1,0 +1,1752 @@
+# AGG aggregate filter `AGG(m WHERE f)` tests.
+#
+# TODO: Java support requires the ability to serialize and
+# deserialize the measure expression, which is currently stored as string in the
+# ExpressionAttributesProto on columns. The Java serialization/deserialization
+# code needs to be updated to be aware of this field.
+[default no_java]
+[default language_features=MAXIMUM,+ENABLE_MEASURES,+MULTILEVEL_AGGREGATION,+GROUP_BY_STRUCT,+AGGREGATE_FILTERING,+CREATE_TABLE_FUNCTION,+PIPES,+HAVING_IN_AGGREGATE,+MEASURE_FILTER]
+[default enabled_ast_rewrites=DEFAULTS,+MEASURE_TYPE]
+[default sql_builder_target_syntax_mode=standard]
+[default show_sqlbuilder_output]
+
+# AGG(MEASURE<T>) -> T
+SELECT
+  key,
+  AGG(measure_sum_quantity WHERE key != 0)
+FROM MeasureTable_SingleKey GROUP BY key;
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.key#16 AS key [INT64]
+| +-$aggregate.$agg1#15 AS `$col2` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$groupby.key#16, $aggregate.$agg1#15]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$groupby.key#16, $aggregate.$agg1#15]
+        +-input_scan=
+        | +-TableScan(column_list=MeasureTable_SingleKey.[key#1, measure_sum_quantity#9], table=MeasureTable_SingleKey, column_index_list=[0, 8])
+        +-group_by_list=
+        | +-key#16 := ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#1)
+        +-aggregate_list=
+          +-$agg1#15 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_sum_quantity#9)
+              +-where_expr=
+                +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+                  +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#1)
+                  +-Literal(type=INT64, value=0)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  measuretable_singlekey_3.a_1 AS key,
+  AGG(measuretable_singlekey_3.a_2
+    WHERE
+      (measuretable_singlekey_3.a_1) != 0) AS a_5
+FROM
+  (
+    SELECT
+      MeasureTable_SingleKey.key AS a_1,
+      MeasureTable_SingleKey.measure_sum_quantity AS a_2
+    FROM
+      MeasureTable_SingleKey
+  ) AS measuretable_singlekey_3
+GROUP BY 1;
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$groupby.key#16 AS key [INT64]
+| +-$aggregate.$agg1#15 AS `$col2` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$groupby.key#16, $aggregate.$agg1#15]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$groupby.key#16, $aggregate.$agg1#15]
+        +-expr_list=
+        | +-$agg1#15 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#20)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$groupby.key#16, $aggregate.constituent_aggregate_1#20]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[MeasureTable_SingleKey.key#1, MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#18, $aggregate.agg_filter#19]
+            |   +-expr_list=
+            |   | +-agg_filter#19 :=
+            |   |   +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+            |   |     +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#1)
+            |   |     +-Literal(type=INT64, value=0)
+            |   +-input_scan=
+            |     +-ProjectScan
+            |       +-column_list=MeasureTable_SingleKey.[key#1, struct_for_measures_from_table_MeasureTable_SingleKey#18]
+            |       +-expr_list=
+            |       | +-struct_for_measures_from_table_MeasureTable_SingleKey#18 :=
+            |       |   +-MakeStruct
+            |       |     +-type=STRUCT<referenced_columns STRUCT<quantity INT64>, key_columns STRUCT<key INT64>>
+            |       |     +-field_list=
+            |       |       +-MakeStruct
+            |       |       | +-type=STRUCT<quantity INT64>
+            |       |       | +-field_list=
+            |       |       |   +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.quantity#17)
+            |       |       +-MakeStruct
+            |       |         +-type=STRUCT<key INT64>
+            |       |         +-field_list=
+            |       |           +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#1)
+            |       +-input_scan=
+            |         +-TableScan(column_list=MeasureTable_SingleKey.[key#1, quantity#17], table=MeasureTable_SingleKey, column_index_list=[0, 2])
+            +-group_by_list=
+            | +-key#16 := ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#1)
+            +-aggregate_list=
+              +-constituent_aggregate_1#20 :=
+                +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                  +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#21)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$and(BOOL, repeated(1) BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   | +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<quantity INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |   |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#18)
+                  |   +-ColumnRef(type=BOOL, column=$aggregate.agg_filter#19)
+                  +-group_by_list=
+                  | +-grain_lock_key_0#22 :=
+                  |   +-GetStructField
+                  |     +-type=INT64
+                  |     +-expr=
+                  |     | +-GetStructField
+                  |     |   +-type=STRUCT<key INT64>
+                  |     |   +-expr=
+                  |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#18)
+                  |     |   +-field_idx=1
+                  |     +-field_idx=0
+                  +-group_by_aggregate_list=
+                    +-$any_value_grain_lock_0#21 :=
+                      +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                        +-GetStructField
+                          +-type=INT64
+                          +-expr=
+                          | +-GetStructField
+                          |   +-type=STRUCT<quantity INT64>
+                          |   +-expr=
+                          |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#18)
+                          |   +-field_idx=0
+                          +-field_idx=0
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  aggregatescan_10.a_8 AS key,
+  aggregatescan_10.a_9 AS a_11
+FROM
+  (
+    SELECT
+      projectscan_7.a_1 AS a_8,
+      SUM(ANY_VALUE(projectscan_7.a_4.referenced_columns.quantity)
+        WHERE
+          (NOT((projectscan_7.a_4) IS NULL)) AND (projectscan_7.a_6)
+        GROUP BY projectscan_7.a_4.key_columns.key) AS a_9
+    FROM
+      (
+        SELECT
+          projectscan_5.a_1 AS a_1,
+          projectscan_5.a_4 AS a_4,
+          (projectscan_5.a_1) != 0 AS a_6
+        FROM
+          (
+            SELECT
+              measuretable_singlekey_3.a_1 AS a_1,
+              STRUCT< referenced_columns STRUCT< quantity INT64 >, key_columns STRUCT< key INT64 > > (STRUCT< quantity INT64 >
+                (measuretable_singlekey_3.a_2), STRUCT< key INT64 > (measuretable_singlekey_3.a_1)) AS a_4
+            FROM
+              (
+                SELECT
+                  MeasureTable_SingleKey.key AS a_1,
+                  MeasureTable_SingleKey.quantity AS a_2
+                FROM
+                  MeasureTable_SingleKey
+              ) AS measuretable_singlekey_3
+          ) AS projectscan_5
+      ) AS projectscan_7
+    GROUP BY 1
+  ) AS aggregatescan_10;
+==
+
+[language_features=MAXIMUM,-MEASURE_FILTER]
+
+SELECT
+  AGG(measure_sum_quantity WHERE key != 0)
+FROM MeasureTable_SingleKey;
+--
+ERROR: AGG Function does not support WHERE modifier [at 2:28]
+  AGG(measure_sum_quantity WHERE key != 0)
+                           ^
+==
+
+[language_features=MAXIMUM,+MEASURE_FILTER,-AGGREGATE_FILTERING]
+
+SELECT
+  AGG(measure_sum_quantity WHERE key != 0)
+FROM MeasureTable_SingleKey;
+--
+ERROR: WHERE modifier is not supported in function calls [at 2:28]
+  AGG(measure_sum_quantity WHERE key != 0)
+                           ^
+==
+
+SELECT
+  AGG(measure_uda_sum_max_price_per_country WHERE price > 10)
+FROM MeasureTable_WithUdas;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#8 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#8]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#8]
+        +-input_scan=
+        | +-TableScan(column_list=MeasureTable_WithUdas.[price#4, measure_uda_sum_max_price_per_country#7], table=MeasureTable_WithUdas, column_index_list=[3, 6])
+        +-aggregate_list=
+          +-$agg1#8 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_WithUdas.measure_uda_sum_max_price_per_country#7)
+              +-where_expr=
+                +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+                  +-ColumnRef(type=INT64, column=MeasureTable_WithUdas.price#4)
+                  +-Literal(type=INT64, value=10)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  AGG(measuretable_withudas_3.a_2
+    WHERE
+      (measuretable_withudas_3.a_1) > 10) AS a_4
+FROM
+  (
+    SELECT
+      MeasureTable_WithUdas.price AS a_1,
+      MeasureTable_WithUdas.measure_uda_sum_max_price_per_country AS a_2
+    FROM
+      MeasureTable_WithUdas
+  ) AS measuretable_withudas_3;
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#8 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#8]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#8]
+        +-expr_list=
+        | +-$agg1#8 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#15)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.constituent_aggregate_1#15]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[MeasureTable_WithUdas.price#4, MeasureTable_WithUdas.struct_for_measures_from_table_MeasureTable_WithUdas#11, $aggregate.agg_filter#12]
+            |   +-expr_list=
+            |   | +-agg_filter#12 :=
+            |   |   +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+            |   |     +-ColumnRef(type=INT64, column=MeasureTable_WithUdas.price#4)
+            |   |     +-Literal(type=INT64, value=10)
+            |   +-input_scan=
+            |     +-ProjectScan
+            |       +-column_list=MeasureTable_WithUdas.[price#4, struct_for_measures_from_table_MeasureTable_WithUdas#11]
+            |       +-expr_list=
+            |       | +-struct_for_measures_from_table_MeasureTable_WithUdas#11 :=
+            |       |   +-MakeStruct
+            |       |     +-type=STRUCT<referenced_columns STRUCT<country STRING, price INT64>, key_columns STRUCT<key INT64>>
+            |       |     +-field_list=
+            |       |       +-MakeStruct
+            |       |       | +-type=STRUCT<country STRING, price INT64>
+            |       |       | +-field_list=
+            |       |       |   +-ColumnRef(type=STRING, column=MeasureTable_WithUdas.country#9)
+            |       |       |   +-ColumnRef(type=INT64, column=MeasureTable_WithUdas.price#4)
+            |       |       +-MakeStruct
+            |       |         +-type=STRUCT<key INT64>
+            |       |         +-field_list=
+            |       |           +-ColumnRef(type=INT64, column=MeasureTable_WithUdas.key#10)
+            |       +-input_scan=
+            |         +-TableScan(column_list=MeasureTable_WithUdas.[key#10, country#9, price#4], table=MeasureTable_WithUdas, column_index_list=[0, 1, 3])
+            +-aggregate_list=
+              +-constituent_aggregate_1#15 :=
+                +-AggregateFunctionCall(Lazy_resolution_function:SumOfAggregateArgs(INT64 agg_arg) -> INT64)
+                  +-ColumnRef(type=INT64, column=$aggregate.$agg1#14)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$and(BOOL, repeated(1) BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   | +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<country STRING, price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |   |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<country STRING, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_WithUdas.struct_for_measures_from_table_MeasureTable_WithUdas#11)
+                  |   +-ColumnRef(type=BOOL, column=$aggregate.agg_filter#12)
+                  +-group_by_list=
+                  | +-$groupbymod#13 :=
+                  |   +-GetStructField
+                  |     +-type=STRING
+                  |     +-expr=
+                  |     | +-GetStructField
+                  |     |   +-type=STRUCT<country STRING, price INT64>
+                  |     |   +-expr=
+                  |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<country STRING, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_WithUdas.struct_for_measures_from_table_MeasureTable_WithUdas#11)
+                  |     |   +-field_idx=0
+                  |     +-field_idx=0
+                  +-group_by_aggregate_list=
+                    +-$agg1#14 :=
+                      +-AggregateFunctionCall(Lazy_resolution_function:MaxOfAggregateArgs(INT64 agg_arg) -> INT64)
+                        +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#16)
+                        +-group_by_list=
+                        | +-grain_lock_key_0#17 :=
+                        |   +-GetStructField
+                        |     +-type=INT64
+                        |     +-expr=
+                        |     | +-GetStructField
+                        |     |   +-type=STRUCT<key INT64>
+                        |     |   +-expr=
+                        |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<country STRING, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_WithUdas.struct_for_measures_from_table_MeasureTable_WithUdas#11)
+                        |     |   +-field_idx=1
+                        |     +-field_idx=0
+                        +-group_by_aggregate_list=
+                          +-$any_value_grain_lock_0#16 :=
+                            +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                              +-GetStructField
+                                +-type=INT64
+                                +-expr=
+                                | +-GetStructField
+                                |   +-type=STRUCT<country STRING, price INT64>
+                                |   +-expr=
+                                |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<country STRING, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_WithUdas.struct_for_measures_from_table_MeasureTable_WithUdas#11)
+                                |   +-field_idx=0
+                                +-field_idx=1
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  aggregatescan_10.a_9 AS a_11
+FROM
+  (
+    SELECT
+      SumOfAggregateArgs(MaxOfAggregateArgs(ANY_VALUE(projectscan_8.a_5.referenced_columns.price)
+          GROUP BY projectscan_8.a_5.key_columns.key)
+        WHERE
+          (NOT((projectscan_8.a_5) IS NULL)) AND (projectscan_8.a_7)
+        GROUP BY projectscan_8.a_5.referenced_columns.country) AS a_9
+    FROM
+      (
+        SELECT
+          projectscan_6.a_3 AS a_3,
+          projectscan_6.a_5 AS a_5,
+          (projectscan_6.a_3) > 10 AS a_7
+        FROM
+          (
+            SELECT
+              measuretable_withudas_4.a_3 AS a_3,
+              STRUCT< referenced_columns STRUCT< country STRING, price INT64 >, key_columns STRUCT< key INT64 > > (STRUCT<
+                country STRING, price INT64 > (measuretable_withudas_4.a_2, measuretable_withudas_4.a_3), STRUCT< key INT64 >
+                (measuretable_withudas_4.a_1)) AS a_5
+            FROM
+              (
+                SELECT
+                  MeasureTable_WithUdas.key AS a_1,
+                  MeasureTable_WithUdas.country AS a_2,
+                  MeasureTable_WithUdas.price AS a_3
+                FROM
+                  MeasureTable_WithUdas
+              ) AS measuretable_withudas_4
+          ) AS projectscan_6
+      ) AS projectscan_8
+  ) AS aggregatescan_10;
+==
+
+# Multi-aggregate measure propagates WHERE to each top-level aggregate.
+SELECT
+  AGG(measure_ratio_price_to_quantity WHERE key != 0)
+FROM MeasureTable_SingleKey;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#15 AS `$col1` [DOUBLE]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#15]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#15]
+        +-input_scan=
+        | +-TableScan(column_list=MeasureTable_SingleKey.[key#1, measure_ratio_price_to_quantity#12], table=MeasureTable_SingleKey, column_index_list=[0, 11])
+        +-aggregate_list=
+          +-$agg1#15 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<DOUBLE>) -> DOUBLE)
+              +-ColumnRef(type=MEASURE<DOUBLE>, column=MeasureTable_SingleKey.measure_ratio_price_to_quantity#12)
+              +-where_expr=
+                +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+                  +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#1)
+                  +-Literal(type=INT64, value=0)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  AGG(measuretable_singlekey_3.a_2
+    WHERE
+      (measuretable_singlekey_3.a_1) != 0) AS a_4
+FROM
+  (
+    SELECT
+      MeasureTable_SingleKey.key AS a_1,
+      MeasureTable_SingleKey.measure_ratio_price_to_quantity AS a_2
+    FROM
+      MeasureTable_SingleKey
+  ) AS measuretable_singlekey_3;
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#15 AS `$col1` [DOUBLE]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#15]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#15]
+        +-expr_list=
+        | +-$agg1#15 :=
+        |   +-FunctionCall(GoogleSQL:$divide(DOUBLE, DOUBLE) -> DOUBLE)
+        |     +-Cast(INT64 -> DOUBLE)
+        |     | +-ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#20)
+        |     +-Cast(INT64 -> DOUBLE)
+        |       +-ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_2#21)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=$aggregate.[constituent_aggregate_1#20, constituent_aggregate_2#21]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[MeasureTable_SingleKey.key#1, MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#18, $aggregate.agg_filter#19]
+            |   +-expr_list=
+            |   | +-agg_filter#19 :=
+            |   |   +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+            |   |     +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#1)
+            |   |     +-Literal(type=INT64, value=0)
+            |   +-input_scan=
+            |     +-ProjectScan
+            |       +-column_list=MeasureTable_SingleKey.[key#1, struct_for_measures_from_table_MeasureTable_SingleKey#18]
+            |       +-expr_list=
+            |       | +-struct_for_measures_from_table_MeasureTable_SingleKey#18 :=
+            |       |   +-MakeStruct
+            |       |     +-type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>
+            |       |     +-field_list=
+            |       |       +-MakeStruct
+            |       |       | +-type=STRUCT<quantity INT64, price INT64>
+            |       |       | +-field_list=
+            |       |       |   +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.quantity#16)
+            |       |       |   +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.price#17)
+            |       |       +-MakeStruct
+            |       |         +-type=STRUCT<key INT64>
+            |       |         +-field_list=
+            |       |           +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#1)
+            |       +-input_scan=
+            |         +-TableScan(column_list=MeasureTable_SingleKey.[key#1, quantity#16, price#17], table=MeasureTable_SingleKey, column_index_list=[0, 2, 3])
+            +-aggregate_list=
+              +-constituent_aggregate_1#20 :=
+              | +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+              |   +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#22)
+              |   +-where_expr=
+              |   | +-FunctionCall(GoogleSQL:$and(BOOL, repeated(1) BOOL) -> BOOL)
+              |   |   +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+              |   |   | +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+              |   |   |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#18)
+              |   |   +-ColumnRef(type=BOOL, column=$aggregate.agg_filter#19)
+              |   +-group_by_list=
+              |   | +-grain_lock_key_0#23 :=
+              |   |   +-GetStructField
+              |   |     +-type=INT64
+              |   |     +-expr=
+              |   |     | +-GetStructField
+              |   |     |   +-type=STRUCT<key INT64>
+              |   |     |   +-expr=
+              |   |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#18)
+              |   |     |   +-field_idx=1
+              |   |     +-field_idx=0
+              |   +-group_by_aggregate_list=
+              |     +-$any_value_grain_lock_0#22 :=
+              |       +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+              |         +-GetStructField
+              |           +-type=INT64
+              |           +-expr=
+              |           | +-GetStructField
+              |           |   +-type=STRUCT<quantity INT64, price INT64>
+              |           |   +-expr=
+              |           |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#18)
+              |           |   +-field_idx=0
+              |           +-field_idx=1
+              +-constituent_aggregate_2#21 :=
+                +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                  +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#24)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$and(BOOL, repeated(1) BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   | +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |   |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#18)
+                  |   +-ColumnRef(type=BOOL, column=$aggregate.agg_filter#19)
+                  +-group_by_list=
+                  | +-grain_lock_key_0#25 :=
+                  |   +-GetStructField
+                  |     +-type=INT64
+                  |     +-expr=
+                  |     | +-GetStructField
+                  |     |   +-type=STRUCT<key INT64>
+                  |     |   +-expr=
+                  |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#18)
+                  |     |   +-field_idx=1
+                  |     +-field_idx=0
+                  +-group_by_aggregate_list=
+                    +-$any_value_grain_lock_0#24 :=
+                      +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                        +-GetStructField
+                          +-type=INT64
+                          +-expr=
+                          | +-GetStructField
+                          |   +-type=STRUCT<quantity INT64, price INT64>
+                          |   +-expr=
+                          |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#18)
+                          |   +-field_idx=0
+                          +-field_idx=0
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  CAST(aggregatescan_11.a_9 AS DOUBLE) / CAST(aggregatescan_11.a_10 AS DOUBLE) AS a_12
+FROM
+  (
+    SELECT
+      SUM(ANY_VALUE(projectscan_8.a_5.referenced_columns.price)
+        WHERE
+          (NOT((projectscan_8.a_5) IS NULL)) AND (projectscan_8.a_7)
+        GROUP BY projectscan_8.a_5.key_columns.key) AS a_9,
+      SUM(ANY_VALUE(projectscan_8.a_5.referenced_columns.quantity)
+        WHERE
+          (NOT((projectscan_8.a_5) IS NULL)) AND (projectscan_8.a_7)
+        GROUP BY projectscan_8.a_5.key_columns.key) AS a_10
+    FROM
+      (
+        SELECT
+          projectscan_6.a_1 AS a_1,
+          projectscan_6.a_5 AS a_5,
+          (projectscan_6.a_1) != 0 AS a_7
+        FROM
+          (
+            SELECT
+              measuretable_singlekey_4.a_1 AS a_1,
+              STRUCT< referenced_columns STRUCT< quantity INT64, price INT64 >, key_columns STRUCT< key INT64 > > (STRUCT<
+                quantity INT64, price INT64 > (measuretable_singlekey_4.a_2, measuretable_singlekey_4.a_3), STRUCT< key INT64 >
+                (measuretable_singlekey_4.a_1)) AS a_5
+            FROM
+              (
+                SELECT
+                  MeasureTable_SingleKey.key AS a_1,
+                  MeasureTable_SingleKey.quantity AS a_2,
+                  MeasureTable_SingleKey.price AS a_3
+                FROM
+                  MeasureTable_SingleKey
+              ) AS measuretable_singlekey_4
+          ) AS projectscan_6
+      ) AS projectscan_8
+  ) AS aggregatescan_11;
+==
+
+SELECT
+  AGG(measure_ratio_price_to_quantity WHERE is_canada)
+FROM (
+  SELECT
+    country = "Canada" AS is_canada,
+    measure_ratio_price_to_quantity
+  FROM MeasureTable_SingleKey
+);
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#16 AS `$col1` [DOUBLE]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#16]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#16]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[$subquery1.is_canada#15, MeasureTable_SingleKey.measure_ratio_price_to_quantity#12]
+        |   +-expr_list=
+        |   | +-is_canada#15 :=
+        |   |   +-FunctionCall(GoogleSQL:$equal(STRING, STRING) -> BOOL)
+        |   |     +-ColumnRef(type=STRING, column=MeasureTable_SingleKey.country#2)
+        |   |     +-Literal(type=STRING, value="Canada")
+        |   +-input_scan=
+        |     +-TableScan(column_list=MeasureTable_SingleKey.[country#2, measure_ratio_price_to_quantity#12], table=MeasureTable_SingleKey, column_index_list=[1, 11])
+        +-aggregate_list=
+          +-$agg1#16 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<DOUBLE>) -> DOUBLE)
+              +-ColumnRef(type=MEASURE<DOUBLE>, column=MeasureTable_SingleKey.measure_ratio_price_to_quantity#12)
+              +-where_expr=
+                +-ColumnRef(type=BOOL, column=$subquery1.is_canada#15)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  AGG(projectscan_5.a_2
+    WHERE
+      projectscan_5.a_4) AS a_6
+FROM
+  (
+    SELECT
+      (measuretable_singlekey_3.a_1) = "Canada" AS a_4,
+      measuretable_singlekey_3.a_2 AS a_2
+    FROM
+      (
+        SELECT
+          MeasureTable_SingleKey.country AS a_1,
+          MeasureTable_SingleKey.measure_ratio_price_to_quantity AS a_2
+        FROM
+          MeasureTable_SingleKey
+      ) AS measuretable_singlekey_3
+  ) AS projectscan_5;
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#16 AS `$col1` [DOUBLE]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#16]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#16]
+        +-expr_list=
+        | +-$agg1#16 :=
+        |   +-FunctionCall(GoogleSQL:$divide(DOUBLE, DOUBLE) -> DOUBLE)
+        |     +-Cast(INT64 -> DOUBLE)
+        |     | +-ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#21)
+        |     +-Cast(INT64 -> DOUBLE)
+        |       +-ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_2#22)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=$aggregate.[constituent_aggregate_1#21, constituent_aggregate_2#22]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[$subquery1.is_canada#15, MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#20]
+            |   +-expr_list=
+            |   | +-is_canada#15 :=
+            |   |   +-FunctionCall(GoogleSQL:$equal(STRING, STRING) -> BOOL)
+            |   |     +-ColumnRef(type=STRING, column=MeasureTable_SingleKey.country#2)
+            |   |     +-Literal(type=STRING, value="Canada")
+            |   +-input_scan=
+            |     +-ProjectScan
+            |       +-column_list=MeasureTable_SingleKey.[country#2, struct_for_measures_from_table_MeasureTable_SingleKey#20]
+            |       +-expr_list=
+            |       | +-struct_for_measures_from_table_MeasureTable_SingleKey#20 :=
+            |       |   +-MakeStruct
+            |       |     +-type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>
+            |       |     +-field_list=
+            |       |       +-MakeStruct
+            |       |       | +-type=STRUCT<quantity INT64, price INT64>
+            |       |       | +-field_list=
+            |       |       |   +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.quantity#17)
+            |       |       |   +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.price#18)
+            |       |       +-MakeStruct
+            |       |         +-type=STRUCT<key INT64>
+            |       |         +-field_list=
+            |       |           +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#19)
+            |       +-input_scan=
+            |         +-TableScan(column_list=MeasureTable_SingleKey.[key#19, country#2, quantity#17, price#18], table=MeasureTable_SingleKey, column_index_list=[0, 1, 2, 3])
+            +-aggregate_list=
+              +-constituent_aggregate_1#21 :=
+              | +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+              |   +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#23)
+              |   +-where_expr=
+              |   | +-FunctionCall(GoogleSQL:$and(BOOL, repeated(1) BOOL) -> BOOL)
+              |   |   +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+              |   |   | +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+              |   |   |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#20)
+              |   |   +-ColumnRef(type=BOOL, column=$subquery1.is_canada#15)
+              |   +-group_by_list=
+              |   | +-grain_lock_key_0#24 :=
+              |   |   +-GetStructField
+              |   |     +-type=INT64
+              |   |     +-expr=
+              |   |     | +-GetStructField
+              |   |     |   +-type=STRUCT<key INT64>
+              |   |     |   +-expr=
+              |   |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#20)
+              |   |     |   +-field_idx=1
+              |   |     +-field_idx=0
+              |   +-group_by_aggregate_list=
+              |     +-$any_value_grain_lock_0#23 :=
+              |       +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+              |         +-GetStructField
+              |           +-type=INT64
+              |           +-expr=
+              |           | +-GetStructField
+              |           |   +-type=STRUCT<quantity INT64, price INT64>
+              |           |   +-expr=
+              |           |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#20)
+              |           |   +-field_idx=0
+              |           +-field_idx=1
+              +-constituent_aggregate_2#22 :=
+                +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                  +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#25)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$and(BOOL, repeated(1) BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   | +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |   |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#20)
+                  |   +-ColumnRef(type=BOOL, column=$subquery1.is_canada#15)
+                  +-group_by_list=
+                  | +-grain_lock_key_0#26 :=
+                  |   +-GetStructField
+                  |     +-type=INT64
+                  |     +-expr=
+                  |     | +-GetStructField
+                  |     |   +-type=STRUCT<key INT64>
+                  |     |   +-expr=
+                  |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#20)
+                  |     |   +-field_idx=1
+                  |     +-field_idx=0
+                  +-group_by_aggregate_list=
+                    +-$any_value_grain_lock_0#25 :=
+                      +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                        +-GetStructField
+                          +-type=INT64
+                          +-expr=
+                          | +-GetStructField
+                          |   +-type=STRUCT<quantity INT64, price INT64>
+                          |   +-expr=
+                          |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#20)
+                          |   +-field_idx=0
+                          +-field_idx=0
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  CAST(aggregatescan_12.a_10 AS DOUBLE) / CAST(aggregatescan_12.a_11 AS DOUBLE) AS a_13
+FROM
+  (
+    SELECT
+      SUM(ANY_VALUE(projectscan_9.a_6.referenced_columns.price)
+        WHERE
+          (NOT((projectscan_9.a_6) IS NULL)) AND (projectscan_9.a_8)
+        GROUP BY projectscan_9.a_6.key_columns.key) AS a_10,
+      SUM(ANY_VALUE(projectscan_9.a_6.referenced_columns.quantity)
+        WHERE
+          (NOT((projectscan_9.a_6) IS NULL)) AND (projectscan_9.a_8)
+        GROUP BY projectscan_9.a_6.key_columns.key) AS a_11
+    FROM
+      (
+        SELECT
+          (projectscan_7.a_2) = "Canada" AS a_8,
+          projectscan_7.a_6 AS a_6
+        FROM
+          (
+            SELECT
+              measuretable_singlekey_5.a_2 AS a_2,
+              STRUCT< referenced_columns STRUCT< quantity INT64, price INT64 >, key_columns STRUCT< key INT64 > > (STRUCT<
+                quantity INT64, price INT64 > (measuretable_singlekey_5.a_3, measuretable_singlekey_5.a_4), STRUCT< key INT64 >
+                (measuretable_singlekey_5.a_1)) AS a_6
+            FROM
+              (
+                SELECT
+                  MeasureTable_SingleKey.key AS a_1,
+                  MeasureTable_SingleKey.country AS a_2,
+                  MeasureTable_SingleKey.quantity AS a_3,
+                  MeasureTable_SingleKey.price AS a_4
+                FROM
+                  MeasureTable_SingleKey
+              ) AS measuretable_singlekey_5
+          ) AS projectscan_7
+      ) AS projectscan_9
+  ) AS aggregatescan_12;
+==
+
+# Measure without top-level constituent aggregates hoists non-ColumnRef WHERE
+# onto the input ProjectScan even though AggregateScan.aggregate_list is empty.
+# TODO: Reference the hoisted filter inside AggregateScan so
+# engines with dead-column pruning still evaluate row-level filter errors.
+SELECT
+  AGG(measure_literal_one WHERE key != 0)
+FROM MeasureTable_WithSubqueryMeasureExprs;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#13 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#13]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#13]
+        +-input_scan=
+        | +-TableScan(column_list=MeasureTable_WithSubqueryMeasureExprs.[key#1, measure_literal_one#10], table=MeasureTable_WithSubqueryMeasureExprs, column_index_list=[0, 9])
+        +-aggregate_list=
+          +-$agg1#13 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_WithSubqueryMeasureExprs.measure_literal_one#10)
+              +-where_expr=
+                +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+                  +-ColumnRef(type=INT64, column=MeasureTable_WithSubqueryMeasureExprs.key#1)
+                  +-Literal(type=INT64, value=0)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  AGG(measuretable_withsubquerymeasureexprs_3.a_2
+    WHERE
+      (measuretable_withsubquerymeasureexprs_3.a_1) != 0) AS a_4
+FROM
+  (
+    SELECT
+      MeasureTable_WithSubqueryMeasureExprs.key AS a_1,
+      MeasureTable_WithSubqueryMeasureExprs.measure_literal_one AS a_2
+    FROM
+      MeasureTable_WithSubqueryMeasureExprs
+  ) AS measuretable_withsubquerymeasureexprs_3;
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#13 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#13]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#13]
+        +-expr_list=
+        | +-$agg1#13 := Literal(type=INT64, value=1)
+        +-input_scan=
+          +-AggregateScan
+            +-input_scan=
+              +-ProjectScan
+                +-column_list=[MeasureTable_WithSubqueryMeasureExprs.key#1, MeasureTable_WithSubqueryMeasureExprs.struct_for_measures_from_table_MeasureTable_WithSubqueryMeasureExprs#14, $aggregate.agg_filter#15]
+                +-expr_list=
+                | +-agg_filter#15 :=
+                |   +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+                |     +-ColumnRef(type=INT64, column=MeasureTable_WithSubqueryMeasureExprs.key#1)
+                |     +-Literal(type=INT64, value=0)
+                +-input_scan=
+                  +-ProjectScan
+                    +-column_list=MeasureTable_WithSubqueryMeasureExprs.[key#1, struct_for_measures_from_table_MeasureTable_WithSubqueryMeasureExprs#14]
+                    +-expr_list=
+                    | +-struct_for_measures_from_table_MeasureTable_WithSubqueryMeasureExprs#14 :=
+                    |   +-MakeStruct
+                    |     +-type=STRUCT<referenced_columns STRUCT<>, key_columns STRUCT<key INT64>>
+                    |     +-field_list=
+                    |       +-MakeStruct(type=STRUCT<>)
+                    |       +-MakeStruct
+                    |         +-type=STRUCT<key INT64>
+                    |         +-field_list=
+                    |           +-ColumnRef(type=INT64, column=MeasureTable_WithSubqueryMeasureExprs.key#1)
+                    +-input_scan=
+                      +-TableScan(column_list=[MeasureTable_WithSubqueryMeasureExprs.key#1], table=MeasureTable_WithSubqueryMeasureExprs, column_index_list=[0])
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  1 AS a_8
+FROM
+  (
+    SELECT
+      NULL
+    FROM
+      (
+        SELECT
+          projectscan_4.a_1 AS a_1,
+          projectscan_4.a_3 AS a_3,
+          (projectscan_4.a_1) != 0 AS a_5
+        FROM
+          (
+            SELECT
+              measuretable_withsubquerymeasureexprs_2.a_1 AS a_1,
+              STRUCT< referenced_columns STRUCT< >, key_columns STRUCT< key INT64 > > (STRUCT< > (), STRUCT< key INT64 >
+                (measuretable_withsubquerymeasureexprs_2.a_1)) AS a_3
+            FROM
+              (
+                SELECT
+                  MeasureTable_WithSubqueryMeasureExprs.key AS a_1
+                FROM
+                  MeasureTable_WithSubqueryMeasureExprs
+              ) AS measuretable_withsubquerymeasureexprs_2
+          ) AS projectscan_4
+      ) AS projectscan_6
+  ) AS aggregatescan_7;
+==
+
+# Volatile WHERE expression is hoisted once so all constituent aggregates share
+# the same per-row evaluation.
+SELECT
+  AGG(measure_ratio_price_to_quantity WHERE RAND() < 0.5)
+FROM MeasureTable_SingleKey;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#15 AS `$col1` [DOUBLE]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#15]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#15]
+        +-input_scan=
+        | +-TableScan(column_list=[MeasureTable_SingleKey.measure_ratio_price_to_quantity#12], table=MeasureTable_SingleKey, column_index_list=[11])
+        +-aggregate_list=
+          +-$agg1#15 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<DOUBLE>) -> DOUBLE)
+              +-ColumnRef(type=MEASURE<DOUBLE>, column=MeasureTable_SingleKey.measure_ratio_price_to_quantity#12)
+              +-where_expr=
+                +-FunctionCall(GoogleSQL:$less(DOUBLE, DOUBLE) -> BOOL)
+                  +-FunctionCall(GoogleSQL:rand() -> DOUBLE)
+                  +-Literal(type=DOUBLE, value=0.5, float_literal_id=1)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  AGG(measuretable_singlekey_2.a_1
+    WHERE
+      (RAND()) < 0.5) AS a_3
+FROM
+  (
+    SELECT
+      MeasureTable_SingleKey.measure_ratio_price_to_quantity AS a_1
+    FROM
+      MeasureTable_SingleKey
+  ) AS measuretable_singlekey_2;
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#15 AS `$col1` [DOUBLE]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#15]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#15]
+        +-expr_list=
+        | +-$agg1#15 :=
+        |   +-FunctionCall(GoogleSQL:$divide(DOUBLE, DOUBLE) -> DOUBLE)
+        |     +-Cast(INT64 -> DOUBLE)
+        |     | +-ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#21)
+        |     +-Cast(INT64 -> DOUBLE)
+        |       +-ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_2#22)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=$aggregate.[constituent_aggregate_1#21, constituent_aggregate_2#22]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#19, $aggregate.agg_filter#20]
+            |   +-expr_list=
+            |   | +-agg_filter#20 :=
+            |   |   +-FunctionCall(GoogleSQL:$less(DOUBLE, DOUBLE) -> BOOL)
+            |   |     +-FunctionCall(GoogleSQL:rand() -> DOUBLE)
+            |   |     +-Literal(type=DOUBLE, value=0.5, float_literal_id=1)
+            |   +-input_scan=
+            |     +-ProjectScan
+            |       +-column_list=[MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#19]
+            |       +-expr_list=
+            |       | +-struct_for_measures_from_table_MeasureTable_SingleKey#19 :=
+            |       |   +-MakeStruct
+            |       |     +-type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>
+            |       |     +-field_list=
+            |       |       +-MakeStruct
+            |       |       | +-type=STRUCT<quantity INT64, price INT64>
+            |       |       | +-field_list=
+            |       |       |   +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.quantity#16)
+            |       |       |   +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.price#17)
+            |       |       +-MakeStruct
+            |       |         +-type=STRUCT<key INT64>
+            |       |         +-field_list=
+            |       |           +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#18)
+            |       +-input_scan=
+            |         +-TableScan(column_list=MeasureTable_SingleKey.[key#18, quantity#16, price#17], table=MeasureTable_SingleKey, column_index_list=[0, 2, 3])
+            +-aggregate_list=
+              +-constituent_aggregate_1#21 :=
+              | +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+              |   +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#23)
+              |   +-where_expr=
+              |   | +-FunctionCall(GoogleSQL:$and(BOOL, repeated(1) BOOL) -> BOOL)
+              |   |   +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+              |   |   | +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+              |   |   |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#19)
+              |   |   +-ColumnRef(type=BOOL, column=$aggregate.agg_filter#20)
+              |   +-group_by_list=
+              |   | +-grain_lock_key_0#24 :=
+              |   |   +-GetStructField
+              |   |     +-type=INT64
+              |   |     +-expr=
+              |   |     | +-GetStructField
+              |   |     |   +-type=STRUCT<key INT64>
+              |   |     |   +-expr=
+              |   |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#19)
+              |   |     |   +-field_idx=1
+              |   |     +-field_idx=0
+              |   +-group_by_aggregate_list=
+              |     +-$any_value_grain_lock_0#23 :=
+              |       +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+              |         +-GetStructField
+              |           +-type=INT64
+              |           +-expr=
+              |           | +-GetStructField
+              |           |   +-type=STRUCT<quantity INT64, price INT64>
+              |           |   +-expr=
+              |           |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#19)
+              |           |   +-field_idx=0
+              |           +-field_idx=1
+              +-constituent_aggregate_2#22 :=
+                +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                  +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#25)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$and(BOOL, repeated(1) BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   | +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |   |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#19)
+                  |   +-ColumnRef(type=BOOL, column=$aggregate.agg_filter#20)
+                  +-group_by_list=
+                  | +-grain_lock_key_0#26 :=
+                  |   +-GetStructField
+                  |     +-type=INT64
+                  |     +-expr=
+                  |     | +-GetStructField
+                  |     |   +-type=STRUCT<key INT64>
+                  |     |   +-expr=
+                  |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#19)
+                  |     |   +-field_idx=1
+                  |     +-field_idx=0
+                  +-group_by_aggregate_list=
+                    +-$any_value_grain_lock_0#25 :=
+                      +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                        +-GetStructField
+                          +-type=INT64
+                          +-expr=
+                          | +-GetStructField
+                          |   +-type=STRUCT<quantity INT64, price INT64>
+                          |   +-expr=
+                          |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<quantity INT64, price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#19)
+                          |   +-field_idx=0
+                          +-field_idx=0
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  CAST(aggregatescan_11.a_9 AS DOUBLE) / CAST(aggregatescan_11.a_10 AS DOUBLE) AS a_12
+FROM
+  (
+    SELECT
+      SUM(ANY_VALUE(projectscan_8.a_5.referenced_columns.price)
+        WHERE
+          (NOT((projectscan_8.a_5) IS NULL)) AND (projectscan_8.a_7)
+        GROUP BY projectscan_8.a_5.key_columns.key) AS a_9,
+      SUM(ANY_VALUE(projectscan_8.a_5.referenced_columns.quantity)
+        WHERE
+          (NOT((projectscan_8.a_5) IS NULL)) AND (projectscan_8.a_7)
+        GROUP BY projectscan_8.a_5.key_columns.key) AS a_10
+    FROM
+      (
+        SELECT
+          projectscan_6.a_5 AS a_5,
+          (RAND()) < 0.5 AS a_7
+        FROM
+          (
+            SELECT
+              STRUCT< referenced_columns STRUCT< quantity INT64, price INT64 >, key_columns STRUCT< key INT64 > > (STRUCT<
+                quantity INT64, price INT64 > (measuretable_singlekey_4.a_2, measuretable_singlekey_4.a_3), STRUCT< key INT64 >
+                (measuretable_singlekey_4.a_1)) AS a_5
+            FROM
+              (
+                SELECT
+                  MeasureTable_SingleKey.key AS a_1,
+                  MeasureTable_SingleKey.quantity AS a_2,
+                  MeasureTable_SingleKey.price AS a_3
+                FROM
+                  MeasureTable_SingleKey
+              ) AS measuretable_singlekey_4
+          ) AS projectscan_6
+      ) AS projectscan_8
+  ) AS aggregatescan_11;
+==
+
+# Derived measure recursively propagates the hoisted WHERE filter column ref to
+# constituent aggregates of its dependent measures.
+[language_features=MAXIMUM,+ENABLE_MEASURES,+MULTILEVEL_AGGREGATION,+GROUP_BY_STRUCT,+AGGREGATE_FILTERING,+CREATE_TABLE_FUNCTION,+PIPES,+HAVING_IN_AGGREGATE,+MEASURE_FILTER,+DERIVED_MEASURE]
+SELECT
+  AGG(measure_derived_subtotal WHERE key != 0)
+FROM MeasureTable_Derived;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#27 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#27]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#27]
+        +-input_scan=
+        | +-TableScan(column_list=MeasureTable_Derived.[key#1, measure_derived_subtotal#12], table=MeasureTable_Derived, column_index_list=[0, 11])
+        +-aggregate_list=
+          +-$agg1#27 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_Derived.measure_derived_subtotal#12)
+              +-where_expr=
+                +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+                  +-ColumnRef(type=INT64, column=MeasureTable_Derived.key#1)
+                  +-Literal(type=INT64, value=0)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  AGG(measuretable_derived_3.a_2
+    WHERE
+      (measuretable_derived_3.a_1) != 0) AS a_4
+FROM
+  (
+    SELECT
+      MeasureTable_Derived.key AS a_1,
+      MeasureTable_Derived.measure_derived_subtotal AS a_2
+    FROM
+      MeasureTable_Derived
+  ) AS measuretable_derived_3;
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#27 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#27]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#27]
+        +-expr_list=
+        | +-$agg1#27 :=
+        |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |     +-ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#36)
+        |     +-ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#40)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=$aggregate.[constituent_aggregate_1#36, constituent_aggregate_1#40]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[MeasureTable_Derived.key#1, MeasureTable_Derived.struct_for_measures_from_table_MeasureTable_Derived#31, $aggregate.agg_filter#32, $aggregate.dep_closure#35, $aggregate.dep_closure#39]
+            |   +-expr_list=
+            |   | +-dep_closure#39 :=
+            |   |   +-GetStructField
+            |   |     +-type=STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>
+            |   |     +-expr=
+            |   |     | +-GetStructField
+            |   |     |   +-type=STRUCT<measure_sum_price STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>, measure_sum_tax STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>>
+            |   |     |   +-expr=
+            |   |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<measure_sum_price STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>, measure_sum_tax STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>>, key_columns STRUCT<key INT64>>, column=MeasureTable_Derived.struct_for_measures_from_table_MeasureTable_Derived#31)
+            |   |     |   +-field_idx=0
+            |   |     +-field_idx=1
+            |   +-input_scan=
+            |     +-ProjectScan
+            |       +-column_list=[MeasureTable_Derived.key#1, MeasureTable_Derived.struct_for_measures_from_table_MeasureTable_Derived#31, $aggregate.agg_filter#32, $aggregate.dep_closure#35]
+            |       +-expr_list=
+            |       | +-dep_closure#35 :=
+            |       |   +-GetStructField
+            |       |     +-type=STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>
+            |       |     +-expr=
+            |       |     | +-GetStructField
+            |       |     |   +-type=STRUCT<measure_sum_price STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>, measure_sum_tax STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>>
+            |       |     |   +-expr=
+            |       |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<measure_sum_price STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>, measure_sum_tax STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>>, key_columns STRUCT<key INT64>>, column=MeasureTable_Derived.struct_for_measures_from_table_MeasureTable_Derived#31)
+            |       |     |   +-field_idx=0
+            |       |     +-field_idx=0
+            |       +-input_scan=
+            |         +-ProjectScan
+            |           +-column_list=[MeasureTable_Derived.key#1, MeasureTable_Derived.struct_for_measures_from_table_MeasureTable_Derived#31, $aggregate.agg_filter#32]
+            |           +-expr_list=
+            |           | +-agg_filter#32 :=
+            |           |   +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+            |           |     +-ColumnRef(type=INT64, column=MeasureTable_Derived.key#1)
+            |           |     +-Literal(type=INT64, value=0)
+            |           +-input_scan=
+            |             +-ProjectScan
+            |               +-column_list=MeasureTable_Derived.[key#1, struct_for_measures_from_table_MeasureTable_Derived#31]
+            |               +-expr_list=
+            |               | +-struct_for_measures_from_table_MeasureTable_Derived#31 :=
+            |               |   +-MakeStruct
+            |               |     +-type=STRUCT<referenced_columns STRUCT<measure_sum_price STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>, measure_sum_tax STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>>, key_columns STRUCT<key INT64>>
+            |               |     +-field_list=
+            |               |       +-MakeStruct
+            |               |       | +-type=STRUCT<measure_sum_price STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>, measure_sum_tax STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>>
+            |               |       | +-field_list=
+            |               |       |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_Derived.struct_for_measures_from_table_MeasureTable_Derived#30)
+            |               |       |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_Derived.struct_for_measures_from_table_MeasureTable_Derived#30)
+            |               |       +-MakeStruct
+            |               |         +-type=STRUCT<key INT64>
+            |               |         +-field_list=
+            |               |           +-ColumnRef(type=INT64, column=MeasureTable_Derived.key#1)
+            |               +-input_scan=
+            |                 +-ProjectScan
+            |                   +-column_list=MeasureTable_Derived.[key#1, struct_for_measures_from_table_MeasureTable_Derived#30]
+            |                   +-expr_list=
+            |                   | +-struct_for_measures_from_table_MeasureTable_Derived#30 :=
+            |                   |   +-MakeStruct
+            |                   |     +-type=STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>
+            |                   |     +-field_list=
+            |                   |       +-MakeStruct
+            |                   |       | +-type=STRUCT<price INT64, tax INT64>
+            |                   |       | +-field_list=
+            |                   |       |   +-ColumnRef(type=INT64, column=MeasureTable_Derived.price#28)
+            |                   |       |   +-ColumnRef(type=INT64, column=MeasureTable_Derived.tax#29)
+            |                   |       +-MakeStruct
+            |                   |         +-type=STRUCT<key INT64>
+            |                   |         +-field_list=
+            |                   |           +-ColumnRef(type=INT64, column=MeasureTable_Derived.key#1)
+            |                   +-input_scan=
+            |                     +-TableScan(column_list=MeasureTable_Derived.[key#1, price#28, tax#29], table=MeasureTable_Derived, column_index_list=[0, 3, 4])
+            +-aggregate_list=
+              +-constituent_aggregate_1#36 :=
+              | +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+              |   +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#37)
+              |   +-where_expr=
+              |   | +-FunctionCall(GoogleSQL:$and(BOOL, repeated(1) BOOL) -> BOOL)
+              |   |   +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+              |   |   | +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+              |   |   |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>, column=$aggregate.dep_closure#35)
+              |   |   +-ColumnRef(type=BOOL, column=$aggregate.agg_filter#32)
+              |   +-group_by_list=
+              |   | +-grain_lock_key_0#38 :=
+              |   |   +-GetStructField
+              |   |     +-type=INT64
+              |   |     +-expr=
+              |   |     | +-GetStructField
+              |   |     |   +-type=STRUCT<key INT64>
+              |   |     |   +-expr=
+              |   |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>, column=$aggregate.dep_closure#35)
+              |   |     |   +-field_idx=1
+              |   |     +-field_idx=0
+              |   +-group_by_aggregate_list=
+              |     +-$any_value_grain_lock_0#37 :=
+              |       +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+              |         +-GetStructField
+              |           +-type=INT64
+              |           +-expr=
+              |           | +-GetStructField
+              |           |   +-type=STRUCT<price INT64, tax INT64>
+              |           |   +-expr=
+              |           |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>, column=$aggregate.dep_closure#35)
+              |           |   +-field_idx=0
+              |           +-field_idx=0
+              +-constituent_aggregate_1#40 :=
+                +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                  +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#41)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$and(BOOL, repeated(1) BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   | +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |   |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>, column=$aggregate.dep_closure#39)
+                  |   +-ColumnRef(type=BOOL, column=$aggregate.agg_filter#32)
+                  +-group_by_list=
+                  | +-grain_lock_key_0#42 :=
+                  |   +-GetStructField
+                  |     +-type=INT64
+                  |     +-expr=
+                  |     | +-GetStructField
+                  |     |   +-type=STRUCT<key INT64>
+                  |     |   +-expr=
+                  |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>, column=$aggregate.dep_closure#39)
+                  |     |   +-field_idx=1
+                  |     +-field_idx=0
+                  +-group_by_aggregate_list=
+                    +-$any_value_grain_lock_0#41 :=
+                      +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                        +-GetStructField
+                          +-type=INT64
+                          +-expr=
+                          | +-GetStructField
+                          |   +-type=STRUCT<price INT64, tax INT64>
+                          |   +-expr=
+                          |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64, tax INT64>, key_columns STRUCT<key INT64>>, column=$aggregate.dep_closure#39)
+                          |   +-field_idx=0
+                          +-field_idx=1
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  (aggregatescan_17.a_15) + (aggregatescan_17.a_16) AS a_18
+FROM
+  (
+    SELECT
+      SUM(ANY_VALUE(projectscan_14.a_11.referenced_columns.price)
+        WHERE
+          (NOT((projectscan_14.a_11) IS NULL)) AND (projectscan_14.a_9)
+        GROUP BY projectscan_14.a_11.key_columns.key) AS a_15,
+      SUM(ANY_VALUE(projectscan_14.a_13.referenced_columns.tax)
+        WHERE
+          (NOT((projectscan_14.a_13) IS NULL)) AND (projectscan_14.a_9)
+        GROUP BY projectscan_14.a_13.key_columns.key) AS a_16
+    FROM
+      (
+        SELECT
+          projectscan_12.a_1 AS a_1,
+          projectscan_12.a_7 AS a_7,
+          projectscan_12.a_9 AS a_9,
+          projectscan_12.a_11 AS a_11,
+          projectscan_12.a_7.referenced_columns.measure_sum_tax AS a_13
+        FROM
+          (
+            SELECT
+              projectscan_10.a_1 AS a_1,
+              projectscan_10.a_7 AS a_7,
+              projectscan_10.a_9 AS a_9,
+              projectscan_10.a_7.referenced_columns.measure_sum_price AS a_11
+            FROM
+              (
+                SELECT
+                  projectscan_8.a_1 AS a_1,
+                  projectscan_8.a_7 AS a_7,
+                  (projectscan_8.a_1) != 0 AS a_9
+                FROM
+                  (
+                    SELECT
+                      projectscan_6.a_1 AS a_1,
+                      STRUCT< referenced_columns STRUCT< measure_sum_price STRUCT< referenced_columns STRUCT< price INT64,
+                      tax INT64 >, key_columns STRUCT< key INT64 > >, measure_sum_tax STRUCT< referenced_columns STRUCT< price INT64,
+                      tax INT64 >, key_columns STRUCT< key INT64 > > >, key_columns STRUCT< key INT64 > > (STRUCT< measure_sum_price STRUCT<
+                        referenced_columns STRUCT< price INT64, tax INT64 >, key_columns STRUCT< key INT64 > >, measure_sum_tax STRUCT<
+                        referenced_columns STRUCT< price INT64, tax INT64 >, key_columns STRUCT< key INT64 > > > (projectscan_6.a_5,
+                          projectscan_6.a_5), STRUCT< key INT64 > (projectscan_6.a_1)) AS a_7
+                    FROM
+                      (
+                        SELECT
+                          measuretable_derived_4.a_1 AS a_1,
+                          STRUCT< referenced_columns STRUCT< price INT64, tax INT64 >, key_columns STRUCT< key INT64 > > (STRUCT<
+                            price INT64, tax INT64 > (measuretable_derived_4.a_2, measuretable_derived_4.a_3), STRUCT< key INT64 >
+                            (measuretable_derived_4.a_1)) AS a_5
+                        FROM
+                          (
+                            SELECT
+                              MeasureTable_Derived.key AS a_1,
+                              MeasureTable_Derived.price AS a_2,
+                              MeasureTable_Derived.tax AS a_3
+                            FROM
+                              MeasureTable_Derived
+                          ) AS measuretable_derived_4
+                      ) AS projectscan_6
+                  ) AS projectscan_8
+              ) AS projectscan_10
+          ) AS projectscan_12
+      ) AS projectscan_14
+  ) AS aggregatescan_17;
+==
+
+# Leaf GROUP BY aggregate measure (non-empty group_by_list, empty
+# group_by_aggregate_list) receives WHERE even though ANY_VALUE grain-locking
+# is skipped.
+SELECT
+  AGG(measure_count_star_per_key WHERE key != 0)
+FROM MeasureTable_SingleKey;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#15 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#15]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#15]
+        +-input_scan=
+        | +-TableScan(column_list=MeasureTable_SingleKey.[key#1, measure_count_star_per_key#6], table=MeasureTable_SingleKey, column_index_list=[0, 5])
+        +-aggregate_list=
+          +-$agg1#15 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_count_star_per_key#6)
+              +-where_expr=
+                +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+                  +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#1)
+                  +-Literal(type=INT64, value=0)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  AGG(measuretable_singlekey_3.a_2
+    WHERE
+      (measuretable_singlekey_3.a_1) != 0) AS a_4
+FROM
+  (
+    SELECT
+      MeasureTable_SingleKey.key AS a_1,
+      MeasureTable_SingleKey.measure_count_star_per_key AS a_2
+    FROM
+      MeasureTable_SingleKey
+  ) AS measuretable_singlekey_3;
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#15 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#15]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#15]
+        +-expr_list=
+        | +-$agg1#15 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#19)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.constituent_aggregate_1#19]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[MeasureTable_SingleKey.key#1, MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#16, $aggregate.agg_filter#17]
+            |   +-expr_list=
+            |   | +-agg_filter#17 :=
+            |   |   +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+            |   |     +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#1)
+            |   |     +-Literal(type=INT64, value=0)
+            |   +-input_scan=
+            |     +-ProjectScan
+            |       +-column_list=MeasureTable_SingleKey.[key#1, struct_for_measures_from_table_MeasureTable_SingleKey#16]
+            |       +-expr_list=
+            |       | +-struct_for_measures_from_table_MeasureTable_SingleKey#16 :=
+            |       |   +-MakeStruct
+            |       |     +-type=STRUCT<referenced_columns STRUCT<key INT64>, key_columns STRUCT<key INT64>>
+            |       |     +-field_list=
+            |       |       +-MakeStruct
+            |       |       | +-type=STRUCT<key INT64>
+            |       |       | +-field_list=
+            |       |       |   +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#1)
+            |       |       +-MakeStruct
+            |       |         +-type=STRUCT<key INT64>
+            |       |         +-field_list=
+            |       |           +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#1)
+            |       +-input_scan=
+            |         +-TableScan(column_list=[MeasureTable_SingleKey.key#1], table=MeasureTable_SingleKey, column_index_list=[0])
+            +-aggregate_list=
+              +-constituent_aggregate_1#19 :=
+                +-AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$and(BOOL, repeated(1) BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   | +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<key INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |   |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<key INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#16)
+                  |   +-ColumnRef(type=BOOL, column=$aggregate.agg_filter#17)
+                  +-group_by_list=
+                    +-$groupbymod#18 :=
+                      +-GetStructField
+                        +-type=INT64
+                        +-expr=
+                        | +-GetStructField
+                        |   +-type=STRUCT<key INT64>
+                        |   +-expr=
+                        |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<key INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_SingleKey.struct_for_measures_from_table_MeasureTable_SingleKey#16)
+                        |   +-field_idx=0
+                        +-field_idx=0
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  aggregatescan_8.a_7 AS a_9
+FROM
+  (
+    SELECT
+      COUNT(*
+        WHERE
+          (NOT((projectscan_6.a_3) IS NULL)) AND (projectscan_6.a_5)
+        GROUP BY projectscan_6.a_3.referenced_columns.key) AS a_7
+    FROM
+      (
+        SELECT
+          projectscan_4.a_1 AS a_1,
+          projectscan_4.a_3 AS a_3,
+          (projectscan_4.a_1) != 0 AS a_5
+        FROM
+          (
+            SELECT
+              measuretable_singlekey_2.a_1 AS a_1,
+              STRUCT< referenced_columns STRUCT< key INT64 >, key_columns STRUCT< key INT64 > > (STRUCT< key INT64 >
+                (measuretable_singlekey_2.a_1), STRUCT< key INT64 > (measuretable_singlekey_2.a_1)) AS a_3
+            FROM
+              (
+                SELECT
+                  MeasureTable_SingleKey.key AS a_1
+                FROM
+                  MeasureTable_SingleKey
+              ) AS measuretable_singlekey_2
+          ) AS projectscan_4
+      ) AS projectscan_6
+  ) AS aggregatescan_8;
+==
+
+# Inner subquery aggregate inside a measure is guarded by
+# correlation_scope_depth() > 0 and does not receive WHERE.
+SELECT
+  AGG(measure_with_aggregate_subquery_in_aggregate_function WHERE key != 0)
+FROM MeasureTable_WithSubqueryMeasureExprs;
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#13 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#13]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#13]
+        +-input_scan=
+        | +-TableScan(column_list=MeasureTable_WithSubqueryMeasureExprs.[key#1, measure_with_aggregate_subquery_in_aggregate_function#7], table=MeasureTable_WithSubqueryMeasureExprs, column_index_list=[0, 6])
+        +-aggregate_list=
+          +-$agg1#13 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_WithSubqueryMeasureExprs.measure_with_aggregate_subquery_in_aggregate_function#7)
+              +-where_expr=
+                +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+                  +-ColumnRef(type=INT64, column=MeasureTable_WithSubqueryMeasureExprs.key#1)
+                  +-Literal(type=INT64, value=0)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  AGG(measuretable_withsubquerymeasureexprs_3.a_2
+    WHERE
+      (measuretable_withsubquerymeasureexprs_3.a_1) != 0) AS a_4
+FROM
+  (
+    SELECT
+      MeasureTable_WithSubqueryMeasureExprs.key AS a_1,
+      MeasureTable_WithSubqueryMeasureExprs.measure_with_aggregate_subquery_in_aggregate_function AS a_2
+    FROM
+      MeasureTable_WithSubqueryMeasureExprs
+  ) AS measuretable_withsubquerymeasureexprs_3;
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#13 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#13]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$aggregate.$agg1#13]
+        +-expr_list=
+        | +-$agg1#13 := ColumnRef(type=INT64, column=$aggregate.constituent_aggregate_1#19)
+        +-input_scan=
+          +-AggregateScan
+            +-column_list=[$aggregate.constituent_aggregate_1#19]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[MeasureTable_WithSubqueryMeasureExprs.key#1, MeasureTable_WithSubqueryMeasureExprs.struct_for_measures_from_table_MeasureTable_WithSubqueryMeasureExprs#15, $aggregate.agg_filter#16]
+            |   +-expr_list=
+            |   | +-agg_filter#16 :=
+            |   |   +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+            |   |     +-ColumnRef(type=INT64, column=MeasureTable_WithSubqueryMeasureExprs.key#1)
+            |   |     +-Literal(type=INT64, value=0)
+            |   +-input_scan=
+            |     +-ProjectScan
+            |       +-column_list=MeasureTable_WithSubqueryMeasureExprs.[key#1, struct_for_measures_from_table_MeasureTable_WithSubqueryMeasureExprs#15]
+            |       +-expr_list=
+            |       | +-struct_for_measures_from_table_MeasureTable_WithSubqueryMeasureExprs#15 :=
+            |       |   +-MakeStruct
+            |       |     +-type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>
+            |       |     +-field_list=
+            |       |       +-MakeStruct
+            |       |       | +-type=STRUCT<price INT64>
+            |       |       | +-field_list=
+            |       |       |   +-ColumnRef(type=INT64, column=MeasureTable_WithSubqueryMeasureExprs.price#14)
+            |       |       +-MakeStruct
+            |       |         +-type=STRUCT<key INT64>
+            |       |         +-field_list=
+            |       |           +-ColumnRef(type=INT64, column=MeasureTable_WithSubqueryMeasureExprs.key#1)
+            |       +-input_scan=
+            |         +-TableScan(column_list=MeasureTable_WithSubqueryMeasureExprs.[key#1, price#14], table=MeasureTable_WithSubqueryMeasureExprs, column_index_list=[0, 3])
+            +-aggregate_list=
+              +-constituent_aggregate_1#19 :=
+                +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                  +-ColumnRef(type=INT64, column=$aggregate.$any_value_grain_lock_0#20)
+                  +-where_expr=
+                  | +-FunctionCall(GoogleSQL:$and(BOOL, repeated(1) BOOL) -> BOOL)
+                  |   +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
+                  |   | +-FunctionCall(GoogleSQL:$is_null(STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>) -> BOOL)
+                  |   |   +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_WithSubqueryMeasureExprs.struct_for_measures_from_table_MeasureTable_WithSubqueryMeasureExprs#15)
+                  |   +-ColumnRef(type=BOOL, column=$aggregate.agg_filter#16)
+                  +-group_by_list=
+                  | +-grain_lock_key_0#21 :=
+                  |   +-GetStructField
+                  |     +-type=INT64
+                  |     +-expr=
+                  |     | +-GetStructField
+                  |     |   +-type=STRUCT<key INT64>
+                  |     |   +-expr=
+                  |     |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_WithSubqueryMeasureExprs.struct_for_measures_from_table_MeasureTable_WithSubqueryMeasureExprs#15)
+                  |     |   +-field_idx=1
+                  |     +-field_idx=0
+                  +-group_by_aggregate_list=
+                    +-$any_value_grain_lock_0#20 :=
+                      +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                        +-SubqueryExpr
+                          +-type=INT64
+                          +-subquery_type=SCALAR
+                          +-parameter_list=
+                          | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_WithSubqueryMeasureExprs.struct_for_measures_from_table_MeasureTable_WithSubqueryMeasureExprs#15)
+                          +-subquery=
+                            +-ProjectScan
+                              +-column_list=[$aggregate.$agg1#17]
+                              +-input_scan=
+                                +-AggregateScan
+                                  +-column_list=[$aggregate.$agg1#17]
+                                  +-input_scan=
+                                  | +-ArrayScan
+                                  |   +-column_list=[$array.$unnest1#18]
+                                  |   +-array_expr_list=
+                                  |   | +-Literal(type=ARRAY<INT64>, value=[1])
+                                  |   +-element_column_list=[$array.$unnest1#18]
+                                  +-aggregate_list=
+                                    +-$agg1#17 :=
+                                      +-AggregateFunctionCall(GoogleSQL:sum(INT64) -> INT64)
+                                        +-GetStructField
+                                          +-type=INT64
+                                          +-expr=
+                                          | +-GetStructField
+                                          |   +-type=STRUCT<price INT64>
+                                          |   +-expr=
+                                          |   | +-ColumnRef(type=STRUCT<referenced_columns STRUCT<price INT64>, key_columns STRUCT<key INT64>>, column=MeasureTable_WithSubqueryMeasureExprs.struct_for_measures_from_table_MeasureTable_WithSubqueryMeasureExprs#15, is_correlated=TRUE)
+                                          |   +-field_idx=0
+                                          +-field_idx=0
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  aggregatescan_11.a_10 AS a_12
+FROM
+  (
+    SELECT
+      SUM(ANY_VALUE((
+            SELECT
+              SUM(projectscan_7.a_4.referenced_columns.price) AS a_9
+            FROM
+              UNNEST(ARRAY< INT64 >[1] AS a_8)
+          ))
+        WHERE
+          (NOT((projectscan_7.a_4) IS NULL)) AND (projectscan_7.a_6)
+        GROUP BY projectscan_7.a_4.key_columns.key) AS a_10
+    FROM
+      (
+        SELECT
+          projectscan_5.a_1 AS a_1,
+          projectscan_5.a_4 AS a_4,
+          (projectscan_5.a_1) != 0 AS a_6
+        FROM
+          (
+            SELECT
+              measuretable_withsubquerymeasureexprs_3.a_1 AS a_1,
+              STRUCT< referenced_columns STRUCT< price INT64 >, key_columns STRUCT< key INT64 > > (STRUCT< price INT64 >
+                (measuretable_withsubquerymeasureexprs_3.a_2), STRUCT< key INT64 > (measuretable_withsubquerymeasureexprs_3.a_1)) AS a_4
+            FROM
+              (
+                SELECT
+                  MeasureTable_WithSubqueryMeasureExprs.key AS a_1,
+                  MeasureTable_WithSubqueryMeasureExprs.price AS a_2
+                FROM
+                  MeasureTable_WithSubqueryMeasureExprs
+              ) AS measuretable_withsubquerymeasureexprs_3
+          ) AS projectscan_5
+      ) AS projectscan_7
+  ) AS aggregatescan_11;
+==
+
+# TODO: Guard hoisted non-column-ref AGG arguments on
+# `where_filter_ref`; until then, computed AGG arguments with WHERE return
+# UNIMPLEMENTED.
+[language_features=MAXIMUM,+ENABLE_MEASURES,+MULTILEVEL_AGGREGATION,+GROUP_BY_STRUCT,+AGGREGATE_FILTERING,+CREATE_TABLE_FUNCTION,+PIPES,+HAVING_IN_AGGREGATE,+MEASURE_FILTER,+MEASURES_IN_STRUCT]
+SELECT
+  AGG(STRUCT(1 / (key - 1) AS x, measure_sum_quantity AS m).m WHERE FALSE)
+FROM MeasureTable_SingleKey;
+--
+[PRE-REWRITE AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#15 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#15]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#15]
+        +-input_scan=
+        | +-TableScan(column_list=MeasureTable_SingleKey.[key#1, measure_sum_quantity#9], table=MeasureTable_SingleKey, column_index_list=[0, 8])
+        +-aggregate_list=
+          +-$agg1#15 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-GetStructField
+              | +-type=MEASURE<INT64>
+              | +-expr=
+              | | +-MakeStruct
+              | |   +-type=STRUCT<x DOUBLE, m MEASURE<INT64>>
+              | |   +-field_list=
+              | |     +-FunctionCall(GoogleSQL:$divide(DOUBLE, DOUBLE) -> DOUBLE)
+              | |     | +-Literal(type=DOUBLE, value=1)
+              | |     | +-Cast(INT64 -> DOUBLE)
+              | |     |   +-FunctionCall(GoogleSQL:$subtract(INT64, INT64) -> INT64)
+              | |     |     +-ColumnRef(type=INT64, column=MeasureTable_SingleKey.key#1)
+              | |     |     +-Literal(type=INT64, value=1)
+              | |     +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_SingleKey.measure_sum_quantity#9)
+              | +-field_idx=1
+              +-where_expr=
+                +-Literal(type=BOOL, value=false)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  AGG(STRUCT(1.0 / CAST((measuretable_singlekey_3.a_1) - 1 AS DOUBLE) AS x, measuretable_singlekey_3.a_2 AS m).m
+    WHERE
+      false) AS a_4
+FROM
+  (
+    SELECT
+      MeasureTable_SingleKey.key AS a_1,
+      MeasureTable_SingleKey.measure_sum_quantity AS a_2
+    FROM
+      MeasureTable_SingleKey
+  ) AS measuretable_singlekey_3;
+
+Rewrite ERROR: generic::unimplemented: Measure type rewriter does not support AGG with WHERE on computed measure expressions
+==
+
+# TODO: Support measures in struct in derived measure definitions.
+# Currently hits the same pre-existing RET_CHECK as
+# `derived_measures_with_struct.test` before WHERE filtering runs.
+# TODO: Once measures in struct in derived measure definitions are
+# supported (b/527119708), guard hoisted computed `dep_closure_expr` on
+# `where_filter_ref` in `RewriteMeasureExpr` (or reject with UNIMPLEMENTED) so
+# computed expressions are not evaluated on filtered-out rows; do not simply
+# re-golden without checking that `dep_closure` is guarded.
+[allow_internal_error_todo_bug=b/527119708]
+[language_features=MAXIMUM,+ENABLE_MEASURES,+MULTILEVEL_AGGREGATION,+GROUP_BY_STRUCT,+AGGREGATE_FILTERING,+CREATE_TABLE_FUNCTION,+PIPES,+HAVING_IN_AGGREGATE,+MEASURE_FILTER,+DERIVED_MEASURE,+MEASURES_IN_STRUCT]
+SELECT
+  AGG(measure_derived_agg_struct WHERE key != 0)
+FROM MeasureTable_Derived;
+--
+[PRE-REWRITE AST]
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#28 AS `$col1` [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#28]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#28]
+        +-input_scan=
+        | +-TableScan(column_list=MeasureTable_Derived.[key#1, measure_derived_agg_struct#27], table=MeasureTable_Derived, column_index_list=[0, 26])
+        +-aggregate_list=
+          +-$agg1#28 :=
+            +-AggregateFunctionCall(GoogleSQL:AGG(MEASURE<INT64>) -> INT64)
+              +-ColumnRef(type=MEASURE<INT64>, column=MeasureTable_Derived.measure_derived_agg_struct#27)
+              +-where_expr=
+                +-FunctionCall(GoogleSQL:$not_equal(INT64, INT64) -> BOOL)
+                  +-ColumnRef(type=INT64, column=MeasureTable_Derived.key#1)
+                  +-Literal(type=INT64, value=0)
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  AGG(measuretable_derived_3.a_2
+    WHERE
+      (measuretable_derived_3.a_1) != 0) AS a_4
+FROM
+  (
+    SELECT
+      MeasureTable_Derived.key AS a_1,
+      MeasureTable_Derived.measure_derived_agg_struct AS a_2
+    FROM
+      MeasureTable_Derived
+  ) AS measuretable_derived_3;
+
+Rewrite ERROR: generic::internal: RET_CHECK failure (<location redacted>) struct_column_ref->type()->IsStruct() Expected struct type for closure column, but got: MEASURE<INT64>
+

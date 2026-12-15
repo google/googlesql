@@ -36,12 +36,10 @@ struct ExprResolutionInfo;
 // analysis of ALIGN operator.
 //
 // A ResolvedColumn is created to store the output of each estimator function
-// call. This is done because the ALIGN scan computes only the estimator
-// function, producing the result as a column. By replacing the function call at
-// the expression call site with a ResolvedColumnRef to this column, any
-// surrounding scalar expressions (e.g., arithmetic or logical operations
-// wrapping the estimator) can be cleanly resolved as a post-projection on top
-// of the ALIGN scan.
+// call. By replacing the function call at the expression call site with a
+// ResolvedColumnRef to this column, any surrounding scalar expressions (e.g.,
+// arithmetic or logical operations wrapping the estimator) can be cleanly
+// resolved.
 class EstimatorFunctionResolver {
  public:
   explicit EstimatorFunctionResolver(Resolver* resolver);

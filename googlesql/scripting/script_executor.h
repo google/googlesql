@@ -95,7 +95,8 @@ class ProcedureDefinition {
         argument_name_list_(other.argument_name_list()),
         body_(other.body()),
         native_function_(other.native_function()),
-        is_dynamic_sql_(other.is_dynamic_sql()) {
+        is_dynamic_sql_(other.is_dynamic_sql()),
+        is_private_(other.is_private()) {
     extension_ = other.extension() != nullptr
                      ? std::make_unique<ProcedureExtension>(*other.extension())
                      : nullptr;
@@ -118,6 +119,31 @@ class ProcedureDefinition {
   }
   bool is_dynamic_sql() const { return is_dynamic_sql_; }
 
+  // Whether the body of this procedure is private, that is, not visible to the
+  // callers of the procedure.
+  //
+  // When an exception raised while a private procedure is executing (including
+  // inside procedures or dynamic SQL invoked from it) is handled outside of
+  // the procedure, the script executor redacts the exception as it leaves the
+  // procedure: @@error.message is replaced with a generic message naming the
+  // procedure, @@error.statement_text and @@error.stack_trace refer to the
+  // CALL statement in the caller, and engine-specific extensions of the
+  // exception are dropped. Exceptions raised and handled inside the procedure
+  // are not affected.
+  //
+  // Exceptions that are not handled are returned by ExecuteNext() unchanged;
+  // engines are responsible for redacting those before reporting them, for
+  // example by checking ScriptExecutor::StackTrace() for a private procedure.
+  // The exception is errors from parsing or validating the body of a private
+  // procedure when it is called: since the procedure is not on the stack yet,
+  // the script executor redacts those itself, whether or not they are handled.
+  //
+  // Only procedures with a SQL body are affected. Native procedures run in the
+  // caller's stack frame, so the script executor does not redact errors they
+  // return; engines must redact those themselves.
+  bool is_private() const { return is_private_; }
+  void set_is_private(bool is_private) { is_private_ = is_private; }
+
  private:
   // Procedure name.
   std::string name_;
@@ -133,6 +159,7 @@ class ProcedureDefinition {
   NativeProcedureFn native_function_;
   std::unique_ptr<ProcedureExtension> extension_;
   const bool is_dynamic_sql_;
+  bool is_private_ = false;
 };
 
 // A ScriptExecutor executes a GoogleSQL script.  Script execution is performed

@@ -329,21 +329,21 @@ class ThreadSafeCatalogWrapper : public googlesql::Catalog {
         wrapped_(wrapped) {}
 
   std::string FullName() const override {
-    absl::MutexLock l(wrapper_mutex_);
+    absl::MutexLock l(*wrapper_mutex_);
     return wrapped_->FullName();
   }
 
   absl::Status FindTable(const absl::Span<const std::string>& path,
                          const googlesql::Table** table,
                          const FindOptions& options) override {
-    absl::MutexLock l(wrapper_mutex_);
+    absl::MutexLock l(*wrapper_mutex_);
     return wrapped_->FindTable(path, table, options);
   }
 
   absl::Status FindFunction(const absl::Span<const std::string>& path,
                             const googlesql::Function** function,
                             const FindOptions& options) override {
-    absl::MutexLock l(wrapper_mutex_);
+    absl::MutexLock l(*wrapper_mutex_);
     return wrapped_->FindFunction(path, function, options);
   }
 
@@ -351,28 +351,28 @@ class ThreadSafeCatalogWrapper : public googlesql::Catalog {
       const absl::Span<const std::string>& path,
       const googlesql::TableValuedFunction** function,
       const FindOptions& options) override {
-    absl::MutexLock l(wrapper_mutex_);
+    absl::MutexLock l(*wrapper_mutex_);
     return wrapped_->FindTableValuedFunction(path, function, options);
   }
 
   absl::Status FindProcedure(const absl::Span<const std::string>& path,
                              const googlesql::Procedure** procedure,
                              const FindOptions& options) override {
-    absl::MutexLock l(wrapper_mutex_);
+    absl::MutexLock l(*wrapper_mutex_);
     return wrapped_->FindProcedure(path, procedure, options);
   }
 
   absl::Status FindType(const absl::Span<const std::string>& path,
                         const googlesql::Type** type,
                         const FindOptions& options) override {
-    absl::MutexLock l(wrapper_mutex_);
+    absl::MutexLock l(*wrapper_mutex_);
     return wrapped_->FindType(path, type, options);
   }
 
   absl::Status FindConstantWithPathPrefix(
       const absl::Span<const std::string> path, int* num_names_consumed,
       const Constant** constant, const FindOptions& options) override {
-    absl::MutexLock l(wrapper_mutex_);
+    absl::MutexLock l(*wrapper_mutex_);
     return wrapped_->FindConstantWithPathPrefix(path, num_names_consumed,
                                                 constant, options);
   }
@@ -381,44 +381,44 @@ class ThreadSafeCatalogWrapper : public googlesql::Catalog {
       const googlesql::Type* from_type, const googlesql::Type* to_type,
       const googlesql::Catalog::FindConversionOptions& options,
       googlesql::Conversion* conversion) override {
-    absl::MutexLock l(wrapper_mutex_);
+    absl::MutexLock l(*wrapper_mutex_);
     return wrapped_->FindConversion(from_type, to_type, options, conversion);
   }
 
   absl::Status FindSequence(const absl::Span<const std::string>& path,
                             const Sequence** sequence,
                             const FindOptions& options) override {
-    absl::MutexLock l(wrapper_mutex_);
+    absl::MutexLock l(*wrapper_mutex_);
     return wrapped_->FindSequence(path, sequence, options);
   }
 
   std::string SuggestTable(
       const absl::Span<const std::string>& mistyped_path) override {
-    absl::MutexLock l(wrapper_mutex_);
+    absl::MutexLock l(*wrapper_mutex_);
     return wrapped_->SuggestTable(mistyped_path);
   }
 
   std::string SuggestFunction(
       const absl::Span<const std::string>& mistyped_path) override {
-    absl::MutexLock l(wrapper_mutex_);
+    absl::MutexLock l(*wrapper_mutex_);
     return wrapped_->SuggestFunction(mistyped_path);
   }
 
   std::string SuggestTableValuedFunction(
       const absl::Span<const std::string>& mistyped_path) override {
-    absl::MutexLock l(wrapper_mutex_);
+    absl::MutexLock l(*wrapper_mutex_);
     return wrapped_->SuggestTableValuedFunction(mistyped_path);
   }
 
   std::string SuggestConstant(
       const absl::Span<const std::string>& mistyped_path) override {
-    absl::MutexLock l(wrapper_mutex_);
+    absl::MutexLock l(*wrapper_mutex_);
     return wrapped_->SuggestConstant(mistyped_path);
   }
 
   std::string SuggestSequence(
       const absl::Span<const std::string>& mistyped_path) override {
-    absl::MutexLock l(wrapper_mutex_);
+    absl::MutexLock l(*wrapper_mutex_);
     return wrapped_->SuggestSequence(mistyped_path);
   }
 

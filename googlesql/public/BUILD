@@ -1815,6 +1815,7 @@ cc_test(
         # buildcleaner: keep (text format proto)
         "//googlesql/testdata:test_schema_cc_proto",
         "//googlesql/base/testing:googlesql_gtest_main",
+        "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/functional:bind_front",
         "@com_google_absl//absl/status",
         "//googlesql/base:status",

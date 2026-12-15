@@ -125,7 +125,10 @@ class SQLFunction final : public SQLFunctionInterface {
   //      in all of the <function_signatures>
   //
   // Does not take ownership of <function_expression> or
-  // <aggregate_expression_list>, which must outlive this class.
+  // <aggregate_expression_list>, which must outlive this class. Callers must
+  // also keep the DDL `AnalyzerOutput` (including `owned_functions()`, which
+  // owns any proxy functions synthesized for `FUNCTION<...>` parameters) alive
+  // alongside `<function_expression>`.
   //
   // Optional field <parse_resume_location> identifies the start of the
   // CREATE statement associated with this SQLFunction, if applicable.

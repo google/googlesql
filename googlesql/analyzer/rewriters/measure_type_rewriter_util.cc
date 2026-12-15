@@ -29,7 +29,7 @@
 #include "googlesql/public/builtin_function.pb.h"
 #include "googlesql/public/catalog.h"
 #include "googlesql/public/function.h"
-#include "googlesql/public/function_signature.h"
+#include "googlesql/public/options.pb.h"
 #include "googlesql/public/types/annotation.h"
 #include "googlesql/public/types/measure_type.h"
 #include "googlesql/public/types/struct_type.h"
@@ -46,6 +46,7 @@
 #include "googlesql/resolved_ast/rewrite_utils.h"
 #include "googlesql/base/case.h"
 #include "absl/algorithm/container.h"
+#include "absl/base/nullability.h"
 #include "absl/cleanup/cleanup.h"
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
@@ -86,6 +87,29 @@ absl::StatusOr<ResolvedColumn> GetInvokedMeasureColumn(
   GOOGLESQL_RET_CHECK(arg->Is<ResolvedColumnRef>());
   return arg->GetAs<ResolvedColumnRef>()->column();
 }
+
+namespace {
+
+// Returns true if `expr` is a direct column reference (or expression column)
+// or a chain of struct/row field accesses rooted at one, which only projects
+// fields and propagates NULL without raising runtime errors.
+bool IsPureFieldAccessChain(const ResolvedExpr* /*absl_nullable*/ expr) {
+  while (expr != nullptr) {
+    if (expr->Is<ResolvedColumnRef>() || expr->Is<ResolvedExpressionColumn>()) {
+      return true;
+    }
+    if (expr->Is<ResolvedGetStructField>()) {
+      expr = expr->GetAs<ResolvedGetStructField>()->expr();
+    } else if (expr->Is<ResolvedGetRowField>()) {
+      expr = expr->GetAs<ResolvedGetRowField>()->expr();
+    } else {
+      return false;
+    }
+  }
+  return false;
+}
+
+}  // namespace
 
 ////////////////////////////////////////////////////////////////////////
 // Logic to find unsupported query shapes for the measure type rewriter.
@@ -152,6 +176,19 @@ class UnsupportedQueryShapeFinder : public ResolvedASTVisitor {
       const ResolvedAggregateFunctionCall* node) override {
     if (IsMeasureAggFunction(node)) {
       GOOGLESQL_RET_CHECK(node->argument_list().size() == 1);
+      if (node->where_expr() != nullptr) {
+        if (!language_options_.LanguageFeatureEnabled(FEATURE_MEASURE_FILTER)) {
+          return absl::UnimplementedError(
+              "Measure type rewriter requires FEATURE_MEASURE_FILTER to "
+              "rewrite AGG calls with a WHERE clause");
+        }
+        if (!language_options_.LanguageFeatureEnabled(
+                FEATURE_AGGREGATE_FILTERING)) {
+          return absl::UnimplementedError(
+              "Measure type rewriter requires FEATURE_AGGREGATE_FILTERING to "
+              "rewrite AGG calls with a WHERE clause");
+        }
+      }
       const ResolvedExpr* arg = node->argument_list()[0].get();
       const bool allow_get_struct_field =
           language_options_.LanguageFeatureEnabled(FEATURE_MEASURES_IN_STRUCT);
@@ -187,6 +224,14 @@ class UnsupportedQueryShapeFinder : public ResolvedASTVisitor {
                           ", or a row field access resolving to measure");
         }
         return absl::UnimplementedError(error_message);
+      }
+      // TODO: Guard hoisted non-column-ref AGG arguments on
+      // `where_filter_ref` so computed expressions on filtered-out rows are
+      // not evaluated.
+      if (node->where_expr() != nullptr && !IsPureFieldAccessChain(arg)) {
+        return absl::UnimplementedError(
+            "Measure type rewriter does not support AGG with WHERE on "
+            "computed measure expressions");
       }
     }
     return DefaultVisit(node);
@@ -241,17 +286,18 @@ namespace {
 class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
  public:
   MultiLevelAggregateRewriter(
-      const Function* any_value_fn, FunctionCallBuilder& function_call_builder,
-      const LanguageOptions& language_options, ColumnFactory& column_factory,
+      const LanguageOptions& language_options,
       const ResolvedColumnRef* closure_struct_ref,
       const absl::btree_set<std::string, googlesql_base::CaseLess>&
-          row_identity_column_names)
-      : any_value_fn_(any_value_fn),
-        function_call_builder_(function_call_builder),
+          row_identity_column_names,
+      const ResolvedColumnRef* /*absl_nullable*/ where_filter_ref,
+      FunctionCallBuilder& function_call_builder, ColumnFactory& column_factory)
+      : function_call_builder_(function_call_builder),
         language_options_(language_options),
         column_factory_(column_factory),
         closure_struct_ref_(closure_struct_ref),
-        row_identity_column_names_(row_identity_column_names) {};
+        row_identity_column_names_(row_identity_column_names),
+        where_filter_ref_(where_filter_ref) {}
   MultiLevelAggregateRewriter(const MultiLevelAggregateRewriter&) = delete;
   MultiLevelAggregateRewriter& operator=(const MultiLevelAggregateRewriter&) =
       delete;
@@ -273,8 +319,9 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
     if (correlation_scope_depth() > 0) {
       return node;
     }
-    // Inject the WHERE modifier to discard NULL STRUCT values.
-    GOOGLESQL_ASSIGN_OR_RETURN(node, MaybeInjectWhereModifier(std::move(node)));
+    // Inject the WHERE modifier to discard NULL STRUCT values and propagate any
+    // WHERE filter expression from `where_filter_ref_`.
+    GOOGLESQL_ASSIGN_OR_RETURN(node, InjectWhereModifier(std::move(node)));
     // Only perform the ANY_VALUE multi-level aggregation rewrite for aggregate
     // functions that have an empty `group_by_aggregate_list`.
     if (!node->group_by_aggregate_list().empty()) {
@@ -326,29 +373,27 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
         rewritten_argument_list.push_back(std::move(argument));
         continue;
       }
-      const Type* argument_type = argument->type();
-      std::vector<std::unique_ptr<const ResolvedExpr>> any_value_argument_list;
-      any_value_argument_list.push_back(std::move(argument));
-      FunctionSignature any_value_signature({argument_type, 1},
-                                            {{argument_type, 1}}, FN_ANY_VALUE);
-      auto resolved_any_value_aggregate_function_call =
-          MakeResolvedAggregateFunctionCall(
-              argument_type, any_value_fn_, any_value_signature,
-              std::move(any_value_argument_list), /*generic_argument_list=*/{},
-              aggregate_function_call_builder.error_mode(), /*distinct=*/false,
-              ResolvedNonScalarFunctionCallBase::DEFAULT_NULL_HANDLING,
-              /*where_expr=*/nullptr, /*having_modifier=*/nullptr,
-              /*order_by_item_list=*/{}, /*limit=*/nullptr,
-              /*function_call_info=*/nullptr, /*group_by_list=*/{},
-              /*group_by_aggregate_list=*/{}, /*having_expr=*/nullptr);
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          std::unique_ptr<const ResolvedAggregateFunctionCall>
+              resolved_any_value_aggregate_function_call,
+          function_call_builder_.AnyValue(std::move(argument),
+                                          /*having_min_max_expr=*/nullptr));
+      if (aggregate_function_call_builder.error_mode() !=
+          ResolvedFunctionCall::DEFAULT_ERROR_MODE) {
+        GOOGLESQL_ASSIGN_OR_RETURN(
+            resolved_any_value_aggregate_function_call,
+            ToBuilder(std::move(resolved_any_value_aggregate_function_call))
+                .set_error_mode(aggregate_function_call_builder.error_mode())
+                .Build());
+      }
       ResolvedColumn any_value_column = column_factory_.MakeCol(
           "$aggregate", absl::StrCat("$any_value_grain_lock_", i),
-          argument_type);
+          resolved_any_value_aggregate_function_call->annotated_type());
       group_by_aggregate_list.push_back(MakeResolvedComputedColumn(
           any_value_column,
           std::move(resolved_any_value_aggregate_function_call)));
-      rewritten_argument_list.push_back(MakeResolvedColumnRef(
-          any_value_column.type(), any_value_column, /*is_correlated=*/false));
+      rewritten_argument_list.push_back(
+          MakeResolvedColumnRef(any_value_column, /*is_correlated=*/false));
     }
 
     // Step 2: Compute the `group_by_list`, one grouping key per row identity
@@ -395,7 +440,7 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
   // `a, b` merges it into `(NULL, NULL)`. A NULL closure never reaches here:
   // the closure is a `MakeStruct`, so it is only NULL if the measure
   // propagated past an OUTER JOIN, and that is either discarded by the WHERE
-  // modifier `MaybeInjectWhereModifier` injects under
+  // modifier `InjectWhereModifier` injects under
   // `FEATURE_AGGREGATE_FILTERING` or, without that feature, rejected by the
   // resolver before the rewriter runs.
   absl::StatusOr<std::vector<std::unique_ptr<const ResolvedExpr>>>
@@ -437,34 +482,55 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
     return grain_lock_key_exprs;
   }
 
-  // Modify the aggregate function call to inject a WHERE modifier to discard
-  // NULL STRUCT values. NULL STRUCT values may be introduced if the measure
-  // propagates past OUTER JOINs. NULL STRUCT values represent invalid captured
-  // measure context / state and hence must be discarded.
+  // Modifies the top-level aggregate function call to inject a WHERE modifier
+  // when `FEATURE_AGGREGATE_FILTERING` is enabled:
+  // 1. Injects `<closure_struct> IS NOT NULL` to discard NULL STRUCT values,
+  //    which may be introduced if the measure propagates past OUTER JOINs and
+  //    represent invalid captured measure context / state.
+  // 2. If `where_filter_ref_` is non-null (referencing either an existing
+  //    `BOOL` column or a hoisted `ResolvedComputedColumn` for the outermost
+  //    `AGG` `WHERE` filter), propagates it by combining
+  //    `<closure_struct> IS NOT NULL` and `where_filter_ref_` with `AND`.
   absl::StatusOr<std::unique_ptr<const ResolvedAggregateFunctionCall>>
-  MaybeInjectWhereModifier(
+  InjectWhereModifier(
       std::unique_ptr<const ResolvedAggregateFunctionCall> node) {
-    // If `aggregate_function_depth_` == 1 && `correlation_scope_depth()` == 0,
-    // then we are currently within a top-level aggregate function call, and a
-    // WHERE modifier should be injected to discard NULL struct column values.
-    // Only inject the WHERE modifier if the aggregate filtering is enabled.
-    if (aggregate_function_depth_ == 1 && correlation_scope_depth() == 0 &&
-        language_options_.LanguageFeatureEnabled(FEATURE_AGGREGATE_FILTERING)) {
-      // Measure validator should have already verified that there is no
-      // WHERE clause on the aggregate function call.
-      GOOGLESQL_RET_CHECK(node->where_expr() == nullptr);
-      ResolvedAggregateFunctionCallBuilder aggregate_function_call_builder =
-          ToBuilder(std::move(node));
-      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ResolvedColumnRef> struct_ref_copy,
-                       ResolvedASTDeepCopyVisitor::Copy(closure_struct_ref_));
-      GOOGLESQL_ASSIGN_OR_RETURN(
-          auto struct_is_not_null,
-          function_call_builder_.IsNotNull(std::move(struct_ref_copy)));
-      aggregate_function_call_builder.set_where_expr(
-          std::move(struct_is_not_null));
-      return std::move(aggregate_function_call_builder).Build();
+    // Only inject a WHERE modifier on top-level aggregate function calls within
+    // the measure expression (not nested aggregates or aggregates inside
+    // subqueries).
+    if (aggregate_function_depth_ != 1 || correlation_scope_depth() != 0) {
+      return node;
     }
-    return node;
+
+    // Measure validator should have already verified that there is no WHERE
+    // clause on top-level aggregate function calls inside the measure
+    // regardless of enabled features.
+    GOOGLESQL_RET_CHECK(node->where_expr() == nullptr);
+
+    if (!language_options_.LanguageFeatureEnabled(
+            FEATURE_AGGREGATE_FILTERING)) {
+      GOOGLESQL_RET_CHECK(where_filter_ref_ == nullptr)
+          << "where_filter_ref requires FEATURE_AGGREGATE_FILTERING";
+      return node;
+    }
+
+    ResolvedAggregateFunctionCallBuilder aggregate_function_call_builder =
+        ToBuilder(std::move(node));
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ResolvedColumnRef> struct_ref_copy,
+                     ResolvedASTDeepCopyVisitor::Copy(closure_struct_ref_));
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<const ResolvedExpr> where_expr,
+        function_call_builder_.IsNotNull(std::move(struct_ref_copy)));
+    if (where_filter_ref_ != nullptr) {
+      std::vector<std::unique_ptr<const ResolvedExpr>> filter_exprs;
+      filter_exprs.push_back(std::move(where_expr));
+      GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedExpr> agg_where_expr,
+                       ResolvedASTDeepCopyVisitor::Copy(where_filter_ref_));
+      filter_exprs.push_back(std::move(agg_where_expr));
+      GOOGLESQL_ASSIGN_OR_RETURN(where_expr,
+                       function_call_builder_.And(std::move(filter_exprs)));
+    }
+    aggregate_function_call_builder.set_where_expr(std::move(where_expr));
+    return std::move(aggregate_function_call_builder).Build();
   }
 
   absl::StatusOr<const bool> ContainsResolvedColumn(const ResolvedExpr* expr) {
@@ -473,8 +539,6 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
     return contains_resolved_column_visitor.ContainsResolvedColumn();
   }
 
-  // A pointer to the `ANY_VALUE` function in the catalog used for the rewrite.
-  const Function* any_value_fn_ = nullptr;
   // Used to create new function calls for the rewrite.
   FunctionCallBuilder& function_call_builder_;
   // Used to determine if `FEATURE_AGGREGATE_FILTERING` is enabled.
@@ -499,6 +563,11 @@ class MultiLevelAggregateRewriter : public ResolvedASTRewriteVisitor {
   // then we are currently within a top-level aggregate function call, and a
   // WHERE modifier should be injected to discard NULL struct column values.
   uint64_t aggregate_function_depth_ = 0;
+
+  // Optional `BOOL` `ResolvedColumnRef` representing the `WHERE` filter of the
+  // outermost `AGG` function call (direct or hoisted into a
+  // `ResolvedComputedColumn`), or nullptr if none.
+  const ResolvedColumnRef* /*absl_nullable*/ where_filter_ref_ = nullptr;
 };
 
 // `StructColumnReferenceRewriter` rewrites a measure expression to reference
@@ -647,11 +716,12 @@ static absl::StatusOr<std::unique_ptr<const ResolvedExpr>> GrainLock(
     const ResolvedColumnRef* closure_struct_ref,
     const absl::btree_set<std::string, googlesql_base::CaseLess>&
         row_identity_column_names,
-    const Function* any_value_fn, FunctionCallBuilder& function_call_builder,
-    const LanguageOptions& language_options, ColumnFactory& column_factory) {
+    const ResolvedColumnRef* /*absl_nullable*/ where_filter_ref,
+    const LanguageOptions& language_options,
+    FunctionCallBuilder& function_call_builder, ColumnFactory& column_factory) {
   MultiLevelAggregateRewriter rewriter(
-      any_value_fn, function_call_builder, language_options, column_factory,
-      closure_struct_ref, row_identity_column_names);
+      language_options, closure_struct_ref, row_identity_column_names,
+      where_filter_ref, function_call_builder, column_factory);
 
   GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedNode> rewritten,
                    rewriter.VisitAll(std::move(expr)));
@@ -721,10 +791,17 @@ static absl::StatusOr<std::unique_ptr<const ResolvedExpr>> SubstituteColumnRefs(
 absl::StatusOr<RewriteMeasureExprResult> RewriteMeasureExpr(
     const MeasureType* measure_type,
     const ResolvedColumnRef* closure_struct_ref,
-    const MeasureCollector& measure_collector, const Function* any_value_fn,
+    const ResolvedColumnRef* /*absl_nullable*/ where_filter_ref,
+    const MeasureCollector& measure_collector,
     FunctionCallBuilder& function_call_builder,
     const LanguageOptions& language_options, ColumnFactory& column_factory,
     TypeFactory& type_factory, AnnotationPropagator& annotation_propagator) {
+  GOOGLESQL_RET_CHECK(measure_type != nullptr);
+  GOOGLESQL_RET_CHECK(closure_struct_ref != nullptr);
+  GOOGLESQL_RET_CHECK(
+      where_filter_ref == nullptr ||
+      language_options.LanguageFeatureEnabled(FEATURE_AGGREGATE_FILTERING))
+      << "where_filter_ref requires FEATURE_AGGREGATE_FILTERING";
   GOOGLESQL_ASSIGN_OR_RETURN(MeasureInfo measure_info,
                    measure_collector.GetMeasureInfo(measure_type));
 
@@ -786,8 +863,8 @@ absl::StatusOr<RewriteMeasureExprResult> RewriteMeasureExpr(
                             annotation_propagator));
       GOOGLESQL_ASSIGN_OR_RETURN(expr, GrainLock(std::move(expr), closure_struct_ref,
                                        measure_info.row_identity_column_names,
-                                       any_value_fn, function_call_builder,
-                                       language_options, column_factory));
+                                       where_filter_ref, language_options,
+                                       function_call_builder, column_factory));
       GOOGLESQL_ASSIGN_OR_RETURN(auto grain_locked_aggregate,
                        std::move(builder).set_expr(std::move(expr)).Build());
       aggregates.push_back(std::move(grain_locked_aggregate));
@@ -804,6 +881,7 @@ absl::StatusOr<RewriteMeasureExprResult> RewriteMeasureExpr(
           absl::WrapUnique(builder.release_expr()
                                .release()
                                ->GetAs<ResolvedAggregateFunctionCall>()));
+      GOOGLESQL_RET_CHECK(agg_call_builder.where_expr() == nullptr);
       std::vector<std::unique_ptr<const ResolvedExpr>> agg_args =
           agg_call_builder.release_argument_list();
       GOOGLESQL_RET_CHECK_EQ(agg_args.size(), 1);
@@ -861,10 +939,15 @@ absl::StatusOr<RewriteMeasureExprResult> RewriteMeasureExpr(
       // Calling `RewriteReferences(b, closure_struct_ref)` produces the
       // resolved expression for `closure_struct_ref.referenced_columns.b`.
       //
-      // Also supports more complex `agg_arg` shapes. For example, if `agg_arg`
-      // is `STRUCT(dep_m AS f).f`, the result expression is
-      // `STRUCT(closure_struct_ref.referenced_columns.dep_m AS f).f`, which
-      // evaluates to the closure expression of `dep_m`.
+      // TODO: Support measures in struct in derived measure
+      // definitions (e.g., `STRUCT(dep_m AS f).f`). Currently
+      // `RewriteReferences` only rewrites `ResolvedExpressionColumn` nodes
+      // without updating `MakeStruct`/`GetStructField` types, so struct-based
+      // `agg_arg` shapes fail the closure-struct `GOOGLESQL_RET_CHECK`.
+      // TODO: Once b/527119708 supports computed `agg_arg` shapes
+      // in derived measure definitions, guard hoisted computed
+      // `dep_closure_expr` expressions on `where_filter_ref` so they are not
+      // evaluated on filtered-out rows.
       GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedExpr> dep_closure_expr,
                        RewriteReferences(std::move(agg_arg), closure_struct_ref,
                                          annotation_propagator));
@@ -889,8 +972,8 @@ absl::StatusOr<RewriteMeasureExprResult> RewriteMeasureExpr(
       GOOGLESQL_ASSIGN_OR_RETURN(
           RewriteMeasureExprResult sub_result,
           RewriteMeasureExpr(
-              dep_measure_type, sub_closure_ref.get(), measure_collector,
-              any_value_fn, function_call_builder, language_options,
+              dep_measure_type, sub_closure_ref.get(), where_filter_ref,
+              measure_collector, function_call_builder, language_options,
               column_factory, type_factory, annotation_propagator));
 
       for (auto& cc : sub_result.closure_computed_columns) {

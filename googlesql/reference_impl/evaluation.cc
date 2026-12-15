@@ -119,6 +119,22 @@ std::unique_ptr<EvaluationContext> EvaluationContext::MakeChildContext() const {
   return child_context;
 }
 
+namespace {
+
+// Normalizes a table array to ignore order, since tables are unordered.
+Value MakeUnorderedTableArray(Value array) {
+  if (!array.is_null() &&
+      InternalValue::GetOrderKind(array) == InternalValue::kPreservesOrder) {
+    std::vector<Value> elements = array.elements();
+    return InternalValue::ArrayNotChecked(array.type()->AsArray(),
+                                          InternalValue::kIgnoresOrder,
+                                          std::move(elements));
+  }
+  return array;
+}
+
+}  // namespace
+
 absl::Status EvaluationContext::AddTableAsArray(
     absl::string_view table_name, bool is_value_table, Value array,
     const LanguageOptions& language_options) {
@@ -127,14 +143,8 @@ absl::Status EvaluationContext::AddTableAsArray(
     GOOGLESQL_RETURN_IF_ERROR(
         ValidateFirstColumnPrimaryKey(table_name, array, language_options));
   }
-  if (InternalValue::GetOrderKind(array) == InternalValue::kPreservesOrder) {
-    // Make array unordered, since tables are unordered.
-    std::vector<Value> elements = array.elements();
-    array = InternalValue::ArrayNotChecked(array.type()->AsArray(),
-                                           InternalValue::kIgnoresOrder,
-                                           std::move(elements));
-  }
-  GOOGLESQL_RET_CHECK(tables_.emplace(table_name, array).second) << table_name;
+  array = MakeUnorderedTableArray(std::move(array));
+  GOOGLESQL_RET_CHECK(tables_.emplace(table_name, std::move(array)).second) << table_name;
   return absl::OkStatus();
 }
 
@@ -143,9 +153,10 @@ absl::Status EvaluationContext::UpdateTableAsArray(absl::string_view table_name,
   GOOGLESQL_RET_CHECK(array.type()->IsArray());
   auto it = tables_.find(table_name);
   GOOGLESQL_RET_CHECK(it != tables_.end()) << "Table not found: " << table_name;
+  array = MakeUnorderedTableArray(std::move(array));
   it->second = array;
   if (parent_context_ != nullptr) {
-    return parent_context_->UpdateTableAsArray(table_name, array);
+    return parent_context_->UpdateTableAsArray(table_name, std::move(array));
   }
   return absl::OkStatus();
 }

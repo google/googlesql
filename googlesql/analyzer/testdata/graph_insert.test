@@ -3051,6 +3051,78 @@ RETURN 1 AS my_column
 ^
 ==
 
+# INSERT followed by NEXT without GENERALIZED_QUERY reports the statement-kind
+# error rather than the NEXT error.
+[supported_statement_kinds=QUERY]
+GRAPH aml
+INSERT (a:Person {name: "A"})
+NEXT
+MATCH (b:Person)
+RETURN b.id
+--
+ERROR: Graph DML requires support for generalized query statements [at 2:1]
+INSERT (a:Person {name: "A"})
+^
+==
+
+# INSERT followed by NEXT without updatable graph element type reports the
+# missing feature error rather than the NEXT error.
+[language_features=NONE,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+SQL_GRAPH_RETURN_EXTENSIONS,+SQL_GRAPH_TERMINAL_INSERT]
+GRAPH aml
+INSERT (a:Person {name: "A"})
+NEXT
+MATCH (b:Person)
+RETURN b.id
+--
+ERROR: Updatable graph element type is required for Graph DML [at 2:1]
+INSERT (a:Person {name: "A"})
+^
+==
+
+# Error in a preceding MATCH before INSERT ... NEXT reports the MATCH error
+# rather than the NEXT error.
+GRAPH aml
+MATCH (a:NonExistentLabel)
+INSERT (b:Person {name: "B"})
+NEXT
+MATCH (c:Person)
+RETURN c.id
+--
+ERROR: Label 'NonExistentLabel' not found. [at 2:10]
+MATCH (a:NonExistentLabel)
+         ^
+==
+
+# Error in an earlier NEXT block before INSERT ... NEXT reports the earlier
+# block's error rather than the NEXT error.
+GRAPH aml
+MATCH (a:NonExistentLabel)
+RETURN a.id
+NEXT
+INSERT (b:Person {name: "B"})
+NEXT
+MATCH (c:Person)
+RETURN c.id
+--
+ERROR: Label 'NonExistentLabel' not found. [at 2:10]
+MATCH (a:NonExistentLabel)
+         ^
+==
+
+# INSERT followed by an invalid RETURN expression and NEXT reports the RETURN
+# expression error rather than the NEXT error.
+GRAPH aml
+INSERT (a:Person {name: "A"})
+RETURN nonexistent_var
+NEXT
+MATCH (b:Person)
+RETURN b.id
+--
+ERROR: Unrecognized name: nonexistent_var [at 3:8]
+RETURN nonexistent_var
+       ^
+==
+
 # Negative: Standalone pre-existing node variable reference with no new nodes
 # or edges
 GRAPH aml

@@ -1564,8 +1564,6 @@ absl::StatusOr<GraphInsertApplyOp::ElementToInsert>
 Algebrizer::AlgebrizeGraphInsertElement(
     VariableId row_var, const ResolvedGraphInsertElement* insert_element) {
   const GraphElementTable* element_table = insert_element->element_table();
-  const GraphElementType* element_type =
-      insert_element->type()->AsGraphElement();
   const Table* base_table = element_table->GetTable();
 
   std::vector<GraphInsertApplyOp::PropertyToInsert> static_properties;
@@ -1629,7 +1627,11 @@ Algebrizer::AlgebrizeGraphInsertElement(
       dynamic_labels.push_back(std::move(label_name_expr));
     }
   }
-  if (element_table->HasDynamicLabel()) {
+  // Only populate the dynamic label column when dynamic labels are specified;
+  // otherwise omit it so the column's default value (or NULL), explicit static
+  // property value, or generated column expression applies.
+  if (!dynamic_labels.empty()) {
+    GOOGLESQL_RET_CHECK(element_table->HasDynamicLabel());
     const GraphDynamicLabel* dynamic_label = nullptr;
     GOOGLESQL_RETURN_IF_ERROR(element_table->GetDynamicLabel(dynamic_label));
     GOOGLESQL_RET_CHECK(dynamic_label != nullptr);
@@ -1643,17 +1645,13 @@ Algebrizer::AlgebrizeGraphInsertElement(
     GOOGLESQL_RET_CHECK_NE(dynamic_label_col_idx, -1);
 
     if (backing_label_expr->type()->IsString()) {
-      if (dynamic_labels.empty()) {
-        GOOGLESQL_ASSIGN_OR_RETURN(
-            dynamic_label_expr,
-            ConstExpr::Create(Value::Null(backing_label_expr->type())));
-      } else {
-        GOOGLESQL_RET_CHECK_EQ(dynamic_labels.size(), 1)
-            << "Multiple dynamic labels are not supported for a scalar string "
-               "dynamic label column";
-        dynamic_label_expr = std::move(dynamic_labels[0]);
-      }
+      GOOGLESQL_RET_CHECK_EQ(dynamic_labels.size(), 1)
+          << "Multiple dynamic labels are not supported for a scalar string "
+             "dynamic label column";
+      dynamic_label_expr = std::move(dynamic_labels[0]);
     } else if (backing_label_expr->type()->IsArray()) {
+      GOOGLESQL_RET_CHECK(
+          backing_label_expr->type()->AsArray()->element_type()->IsString());
       GOOGLESQL_ASSIGN_OR_RETURN(
           dynamic_label_expr,
           NewArrayExpr::Create(backing_label_expr->type()->AsArray(),
@@ -1664,10 +1662,13 @@ Algebrizer::AlgebrizeGraphInsertElement(
     }
   }
 
-  // Algebrize the dynamic properties expression.
+  // Algebrize the dynamic properties expression only when dynamic properties
+  // are specified; otherwise omit the column so its default value (or NULL),
+  // explicit static property value, or generated column expression applies.
   std::unique_ptr<ValueExpr> dynamic_property_expr;
   int dynamic_properties_col_idx = -1;
-  if (element_type->is_dynamic()) {
+  if (!dynamic_property_args.empty()) {
+    GOOGLESQL_RET_CHECK(element_table->HasDynamicProperties());
     const GraphDynamicProperties* dynamic_properties = nullptr;
     GOOGLESQL_RETURN_IF_ERROR(element_table->GetDynamicProperties(dynamic_properties));
     GOOGLESQL_RET_CHECK(dynamic_properties != nullptr);
@@ -1780,17 +1781,34 @@ Algebrizer::AlgebrizeGraphElementReturningExpr(
 
   // 4. Dynamic label, if the inserted element table supports dynamic label.
   std::unique_ptr<ValueExpr> dynamic_label_expr;
-  if (element.dynamic_label_col_idx != -1) {
+  if (element_table->HasDynamicLabel()) {
+    const GraphDynamicLabel* dynamic_label = nullptr;
+    GOOGLESQL_RETURN_IF_ERROR(element_table->GetDynamicLabel(dynamic_label));
+    GOOGLESQL_RET_CHECK(dynamic_label != nullptr);
+    GOOGLESQL_ASSIGN_OR_RETURN(const ResolvedExpr* backing_label_expr,
+                     dynamic_label->GetValueExpression());
+    GOOGLESQL_RET_CHECK(backing_label_expr != nullptr);
     GOOGLESQL_ASSIGN_OR_RETURN(dynamic_label_expr,
-                     get_row_col(element.dynamic_label_col_idx));
+                     AlgebrizeExpressionOverRowStruct(
+                         backing_label_expr, element.row_variable,
+                         row_struct_type, base_table));
   }
 
   // 5. Dynamic properties, if the inserted element table supports dynamic
   // properties.
   std::unique_ptr<ValueExpr> dynamic_property_expr;
-  if (element.dynamic_properties_col_idx != -1) {
+  if (element_type->is_dynamic()) {
+    GOOGLESQL_RET_CHECK(element_table->HasDynamicProperties());
+    const GraphDynamicProperties* dynamic_properties = nullptr;
+    GOOGLESQL_RETURN_IF_ERROR(element_table->GetDynamicProperties(dynamic_properties));
+    GOOGLESQL_RET_CHECK(dynamic_properties != nullptr);
+    GOOGLESQL_ASSIGN_OR_RETURN(const ResolvedExpr* backing_prop_expr,
+                     dynamic_properties->GetValueExpression());
+    GOOGLESQL_RET_CHECK(backing_prop_expr != nullptr);
     GOOGLESQL_ASSIGN_OR_RETURN(dynamic_property_expr,
-                     get_row_col(element.dynamic_properties_col_idx));
+                     AlgebrizeExpressionOverRowStruct(
+                         backing_prop_expr, element.row_variable,
+                         row_struct_type, base_table));
   }
 
   return NewGraphElementExpr::Create(

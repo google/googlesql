@@ -160,7 +160,7 @@ TEST(SimpleBuiltinFunctionTests, ClassAndProtoSize) {
       << "The size of GoogleSQLBuiltinFunctionOptions class has changed, "
       << "please also update the proto and serialization code if you "
       << "added/removed fields in it.";
-  // TODO: b/332322078 - Implement serialization/deserialization logic for
+  // TODO: Implement serialization/deserialization logic for
   // `argument_types`.
   EXPECT_EQ(4,
             GoogleSQLBuiltinFunctionOptionsProto::descriptor()->field_count())
@@ -291,7 +291,7 @@ TEST(SimpleBuiltinFunctionTests, SanityTests) {
       // references to it.
       case FN_TIME_FROM_STRING:
         continue;
-      // TODO: b/559023113 - Remove FN_VARIANT_VALUE when it is removed from
+      // TODO: Remove FN_VARIANT_VALUE when it is removed from
       // builtin_function.proto.
       case FN_VARIANT_VALUE:
         continue;
@@ -673,6 +673,39 @@ TEST(SimpleBuiltinFunctionTests, EndiannessEnumTypeInExternalProductMode) {
   GOOGLESQL_EXPECT_OK(GetBuiltinFunctionsAndTypes(options, type_factory, functions, types,
                                         table_valued_functions));
   EXPECT_TRUE(types.contains("ENDIANNESS"));
+}
+
+TEST(SimpleBuiltinFunctionTests, ArraySortEnumTypesFeatureDisabled) {
+  TypeFactory type_factory;
+  NameToFunctionMap functions;
+  NameToTypeMap types;
+  NameToTableValuedFunctionMap table_valued_functions;
+  GoogleSQLBuiltinFunctionOptions options;
+
+  GOOGLESQL_EXPECT_OK(GetBuiltinFunctionsAndTypes(options, type_factory, functions, types,
+                                        table_valued_functions));
+
+  EXPECT_FALSE(types.contains("SORT_ORDER"));
+  EXPECT_FALSE(types.contains("NULL_ORDER"));
+}
+
+TEST(SimpleBuiltinFunctionTests, ArraySortEnumTypesFeatureEnabled) {
+  TypeFactory type_factory;
+  NameToFunctionMap functions;
+  NameToTypeMap types;
+  NameToTableValuedFunctionMap table_valued_functions;
+  GoogleSQLBuiltinFunctionOptions options;
+  options.language_options.EnableLanguageFeature(FEATURE_ARRAY_SORT);
+
+  GOOGLESQL_EXPECT_OK(GetBuiltinFunctionsAndTypes(options, type_factory, functions, types,
+                                        table_valued_functions));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const Type* sort_order_type, types::SortOrderEnumType());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const Type* null_order_type, types::NullOrderEnumType());
+  ASSERT_TRUE(types.contains("SORT_ORDER"));
+  EXPECT_EQ(types.at("SORT_ORDER"), sort_order_type);
+  ASSERT_TRUE(types.contains("NULL_ORDER"));
+  EXPECT_EQ(types.at("NULL_ORDER"), null_order_type);
 }
 
 TEST(SimpleBuiltinFunctionTests, NumericFunctions) {

@@ -16,6 +16,7 @@
 
 // resolved_ast.cc GENERATED FROM resolved_ast.cc.template
 #include "googlesql/resolved_ast/resolved_ast.h"
+#include "googlesql/resolved_ast/resolved_ast_default_value.h"
 
 #include <type_traits>
 
@@ -29,6 +30,7 @@
 #include "googlesql/public/types/type_parameters.h"
 #include "googlesql/resolved_ast/resolved_ast_visitor.h"
 #include "googlesql/common/thread_stack.h"
+#include "absl/cleanup/cleanup.h"
 #include "absl/flags/flag.h"
 #include "absl/functional/function_ref.h"
 #include "absl/memory/memory.h"
@@ -46,118 +48,7 @@ namespace googlesql {
 
 namespace {
 
-// Helper for IsDefaultValue to allow template partial specialization,
-// which we can do with a class but not with a function.
-template <class T>
-struct TestIsDefaultValue {
-  static bool IsDefaultValue(const T& value) {
-    static_assert(std::is_pod<T>::value,
-                  "Customize IsDefaultValue for non-POD types");
-    return value == T();
-  }
-};
-template <class T>
-struct TestIsDefaultValue<std::unique_ptr<T>> {
-  static bool IsDefaultValue(const std::unique_ptr<T>& value) {
-    return value == nullptr;
-  }
-};
-template <class T>
-struct TestIsDefaultValue<std::shared_ptr<T>> {
-  static bool IsDefaultValue(const std::shared_ptr<T>& value) {
-    return value == nullptr;
-  }
-};
-template <class T>
-struct TestIsDefaultValue<std::vector<T>> {
-  static bool IsDefaultValue(const std::vector<T>& value) {
-    return value.empty();
-  }
-};
-template <>
-struct TestIsDefaultValue<std::string> {
-  static bool IsDefaultValue(const std::string& value) {
-    return value.empty();
-  }
-};
-template <>
-struct TestIsDefaultValue<Value> {
-  static bool IsDefaultValue(const Value& value) {
-    return !value.is_valid();
-  }
-};
-template <>
-struct TestIsDefaultValue<absl::optional<FunctionSignature>> {
-  static bool IsDefaultValue(const absl::optional<FunctionSignature>& signature) {
-    return !signature.has_value() ||
-        (signature->NumOptionalArguments() == -1 &&
-           signature->NumRepeatedArguments() == -1);
-  }
-};
-template <>
-struct TestIsDefaultValue<std::shared_ptr<ResolvedFunctionCallInfo>> {
-  static bool IsDefaultValue(
-      const std::shared_ptr<ResolvedFunctionCallInfo>& info) {
-    return info == nullptr || info->Is<ResolvedFunctionCallInfo>();
-  }
-};
-template <>
-struct TestIsDefaultValue<ResolvedColumn> {
-  static bool IsDefaultValue(const ResolvedColumn& column) {
-    return !column.IsInitialized();
-  }
-};
-template <>
-struct TestIsDefaultValue<TypeParameters> {
-  static bool IsDefaultValue(const TypeParameters& type_parameters) {
-    return type_parameters.IsEmpty();
-  }
-};
-
-template <>
-struct TestIsDefaultValue<ResolvedCollation> {
-  static bool IsDefaultValue(const ResolvedCollation& resolved_collation) {
-    return resolved_collation.Empty();
-  }
-};
-
-template <>
-struct TestIsDefaultValue<TypeModifiers> {
-  static bool IsDefaultValue(const TypeModifiers& type_modifiers) {
-    return type_modifiers.IsEmpty();
-  }
-};
-
-template <>
-struct TestIsDefaultValue<ResolvedSetOperationScan::SetOperationColumnMatchMode> {
-  static bool IsDefaultValue(ResolvedSetOperationScan::SetOperationColumnMatchMode mode) {
-    return mode == ResolvedSetOperationScan::BY_POSITION;
-  }
-};
-
-template <>
-struct TestIsDefaultValue<ResolvedSetOperationScan::SetOperationColumnPropagationMode> {
-  static bool IsDefaultValue(ResolvedSetOperationScan::SetOperationColumnPropagationMode mode) {
-    return mode == ResolvedSetOperationScan::STRICT;
-  }
-};
-
-template <>
-struct TestIsDefaultValue<ResolvedOption::AssignmentOp> {
-  static bool IsDefaultValue(ResolvedOption::AssignmentOp assignment_op) {
-    return assignment_op == ResolvedOption::DEFAULT_ASSIGN;
-  }
-};
-
-// Return true if <value> is equal to the default value for its type.
-// e.g. for pointers, return true if <value> is nullptr.
-// TODO This provides no way to distinguish an unset value from a
-// value explicitly set to its default.  Replace this with something
-// smarter and more explicit.
-template <class T>
-static bool IsDefaultValue(const T& value) {
-  return TestIsDefaultValue<T>::IsDefaultValue(value);
-}
+using ::googlesql::internal::IsDefaultValue;
 
 static std::string ToStringImpl(const std::string& s) {
   return ToStringLiteral(s);
@@ -251,6 +142,15 @@ static std::string ToStringImpl(ResolvedSampleScan::SampleUnit unit) {
   if (!name.empty()) return name;
   ABSL_LOG(ERROR) << "Invalid SampleUnit: " << unit;
   return absl::StrCat("INVALID_SAMPLE_UNIT(", unit, ")");
+}
+// Note that ResolvedFunctionCallBase prints its own error mode as part of its
+// custom debug string, so this is only used by nodes that store an ErrorMode
+// in a regular field, like ResolvedArraySortExpr.
+static std::string ToStringImpl(ResolvedFunctionCallBase::ErrorMode mode) {
+  std::string name = ResolvedFunctionCallBaseEnums::ErrorMode_Name(mode);
+  if (!name.empty()) return name;
+  ABSL_LOG(ERROR) << "Invalid ErrorMode: " << mode;
+  return absl::StrCat("INVALID_ERROR_MODE(", mode, ")");
 }
 static std::string ToStringImpl(ResolvedMatchRecognizePatternOperation::MatchRecognizePatternOperationType op_type) {
   std::string name = ResolvedMatchRecognizePatternOperationEnums::MatchRecognizePatternOperationType_Name(op_type);
@@ -1438,18 +1338,22 @@ absl::Status AcceptCorrelationChild(
   if (!visitor->options_.visit_correlation_children) {
     return absl::OkStatus();
   }
-  struct ScopedDepth {
-    int& depth;
-    explicit ScopedDepth(int& depth) : depth(depth) { ++depth; }
-    ~ScopedDepth() { --depth; }
+  ++visitor->correlation_scope_depth_;
+  absl::Cleanup restore_depth = [visitor] {
+    --visitor->correlation_scope_depth_;
   };
-  ScopedDepth depth_guard(visitor->correlation_scope_depth_);
-  GOOGLESQL_RETURN_IF_ERROR(visitor->EnterCorrelationScope(parameter_list));
-  GOOGLESQL_RETURN_IF_ERROR(child->Accept(visitor));
-  return visitor->ExitCorrelationScope(parameter_list);
+  return visitor->VisitCorrelationChild(child, parameter_list);
 }
 
 }  // namespace resolved_ast_internal
+
+absl::Status ResolvedASTVisitor::VisitCorrelationChild(
+    const ResolvedNode* child,
+    absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list) {
+  GOOGLESQL_RETURN_IF_ERROR(EnterCorrelationScope(parameter_list));
+  GOOGLESQL_RETURN_IF_ERROR(child->Accept(this));
+  return ExitCorrelationScope(parameter_list);
+}
 
 {#
    This is used in RestoreFrom nodes to access fields that are defined in

@@ -132,7 +132,7 @@ class ModuleTest : public ::testing::Test {
       // select list of in-development features instead.
       LanguageOptions language_options;
       language_options.EnableMaximumLanguageFeaturesForDevelopment();
-      // TODO: b/277365877 - Enable this feature in unit testing once constant
+      // TODO: Enable this feature in unit testing once constant
       // evaluator in analyzer options and module factory is fully supported.
       language_options.DisableLanguageFeature(
           FEATURE_ANALYSIS_CONSTANT_FUNCTION_ARGUMENT);
@@ -309,7 +309,7 @@ TEST_F(ModuleTest, empty_module_test) {
   }
 }
 
-// TODO: b/277365877 - Remove this test once
+// TODO: Remove this test once
 // `ModuleFactoryOptions::constant_evaluator` is deprecated and removed.
 TEST_F(ModuleTest, validate_constant_evaluator_tests) {
   PreparedExpressionConstantEvaluator constant_evaluator_1(/*options=*/{});
@@ -1858,7 +1858,7 @@ AS (
   SELECT * FROM tvf3((SELECT 1 AS a, 2 AS b, 3 AS c))
 );
 )";
-  // TODO: b/372326459 - We can remove this feature once the new resolution
+  // TODO: We can remove this feature once the new resolution
   // order is rolled out. In particular, F1 should also stop setting this.
   mutable_analyzer_options()->mutable_language()->EnableLanguageFeature(
       FEATURE_TABLE_SYNTAX_RESOLVE_ARGUMENT_LAST);
@@ -2359,7 +2359,7 @@ class MockConstantEvaluator : public ConstantEvaluator {
 // Tests for evaluating named constants during the catalog lookup.
 // Tests are parameterized by whether to create the ConstantEvaluator in
 // ModuleFactoryOptions (old way) or AnalyzerOptions (new way).
-// TODO: b/277365877 - Simplify once `ModuleFactoryOptions::constant_evaluator`
+// TODO: Simplify once `ModuleFactoryOptions::constant_evaluator`
 // is deprecated and removed.
 class ConstantEvaluatorTest : public ModuleTest,
                               public ::testing::WithParamInterface<bool> {
@@ -2411,7 +2411,7 @@ TEST_P(ConstantEvaluatorTest,
 
   // Either create the mock evaluator in ModuleFactoryOptions or AnalyzerOptions
   // depending on the test parameter.
-  // TODO: b/277365877 - Remove after
+  // TODO: Remove after
   // `ModuleFactoryOptions::constant_evaluator` is deprecated and removed.
   bool constant_evaluator_in_analyzer_options = GetParam();
   ModuleFactoryOptions module_factory_options =
@@ -2466,7 +2466,7 @@ TEST_P(ConstantEvaluatorTest,
 
   // Either create the mock evaluator in ModuleFactoryOptions or AnalyzerOptions
   // depending on the test parameter.
-  // TODO: b/277365877 - Remove after
+  // TODO: Remove after
   // `ModuleFactoryOptions::constant_evaluator` is deprecated and removed.
   bool constant_evaluator_in_analyzer_options = GetParam();
   ModuleFactoryOptions module_factory_options =

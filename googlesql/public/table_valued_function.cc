@@ -619,7 +619,8 @@ absl::StatusOr<TVFConnectionArgument> TVFConnectionArgument::Deserialize(
       GOOGLESQL_RETURN_IF_ERROR(
           catalog->FindConnection(path, &connection, Catalog::FindOptions()));
       GOOGLESQL_RET_CHECK(connection != nullptr);
-      connection_kv_list.push_back({pair_proto.key(), connection});
+      connection_kv_list.push_back(
+          {std::string(pair_proto.key()), connection});
     }
     return TVFConnectionArgument(std::move(connection_kv_list));
   }

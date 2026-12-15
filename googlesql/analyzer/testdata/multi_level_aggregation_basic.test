@@ -1676,6 +1676,68 @@ FROM
        ORDER BY simpletypes_2.a_1) AS a_3;
 ==
 
+# ORDER BY an expression that is equivalent to a GROUP BY modifier.
+SELECT
+  ARRAY_AGG(ANY_VALUE(int64) GROUP BY -int32 ORDER BY -int32)
+FROM SimpleTypes
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#22 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$aggregate.$agg1#22]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#22]
+        +-input_scan=
+        | +-TableScan(column_list=SimpleTypes.[int32#1, int64#2], table=SimpleTypes, column_index_list=[0, 1])
+        +-aggregate_list=
+          +-$agg1#22 :=
+            +-AggregateFunctionCall(GoogleSQL:array_agg(INT64) -> ARRAY<INT64>)
+              +-ColumnRef(type=INT64, column=$aggregate.$agg1#21)
+              +-order_by_item_list=
+              | +-OrderByItem
+              |   +-column_ref=
+              |     +-ColumnRef(type=INT32, column=$group_by_list.$groupbymod#20)
+              +-group_by_list=
+              | +-$groupbymod#20 :=
+              |   +-FunctionCall(GoogleSQL:$unary_minus(INT32) -> INT32)
+              |     +-ColumnRef(type=INT32, column=SimpleTypes.int32#1)
+              +-group_by_aggregate_list=
+                +-$agg1#21 :=
+                  +-AggregateFunctionCall(GoogleSQL:any_value(INT64) -> INT64)
+                    +-ColumnRef(type=INT64, column=SimpleTypes.int64#2)
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_AGG(ANY_VALUE(simpletypes_3.a_2)
+    GROUP BY -(simpletypes_3.a_1)
+    ORDER BY -(simpletypes_3.a_1)) AS a_4
+FROM
+  (
+    SELECT
+      SimpleTypes.int32 AS a_1,
+      SimpleTypes.int64 AS a_2
+    FROM
+      SimpleTypes
+  ) AS simpletypes_3;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+FROM
+  SimpleTypes
+|> SELECT
+     SimpleTypes.int32 AS a_1,
+     SimpleTypes.int64 AS a_2
+|> AS simpletypes_3
+|> AGGREGATE
+     ARRAY_AGG(ANY_VALUE(simpletypes_3.a_2)
+       GROUP BY -(simpletypes_3.a_1)
+       ORDER BY -(simpletypes_3.a_1)) AS a_4;
+==
+
 # ORDER BY a grouping key that is a struct field access.
 SELECT
   ARRAY_AGG(

@@ -2980,6 +2980,122 @@ TEST(EvaluatorTest, VariantSqlNullIsTreatedAsNull) {
   }
 }
 
+TEST(EvaluatorTest, VariantSupertyping) {
+  LanguageOptions language_options;
+  language_options.SetEnabledLanguageFeatures(
+      {FEATURE_VARIANT_TYPE, FEATURE_JSON_TYPE, FEATURE_ANNOTATION_FRAMEWORK,
+       FEATURE_COLLATION_SUPPORT});
+  AnalyzerOptions analyzer_options(language_options);
+
+  struct ExprTestCase {
+    std::string sql;
+    Value expected;
+  };
+  const std::vector<ExprTestCase> expr_cases = {
+      // Array construction from spec: ["1", 1.5::VARIANT, true] ->
+      // ARRAY<VARIANT>.
+      {"['1', CAST(1.5 AS VARIANT), true]",
+       Array(
+           {Variant(String("1")), Variant(Double(1.5)), Variant(Bool(true))})},
+      // Array construction with non-literal columns, STRUCT, nested ARRAY
+      // (without FEATURE_ARRAY_OF_ARRAY), typed SQL NULL, and untyped [].
+      {"(SELECT [x, s, STRUCT(x AS a), [1, 2], CAST(NULL AS INT64), [], "
+       "         CAST(99 AS VARIANT)] "
+       " FROM UNNEST([STRUCT(42 AS x, 'hi' AS s)]))",
+       Array({Variant(Int64(42)), Variant(String("hi")),
+              Variant(Struct({{"a", Int64(42)}})),
+              Variant(Array({Int64(1), Int64(2)})), NullVariant(),
+              Variant(Value::EmptyArray(types::VariantArrayType())),
+              Variant(Int64(99))})},
+      // IF, searched CASE, COALESCE, and IFNULL with non-literal columns.
+      {"(SELECT IF(b, x, CAST(s AS VARIANT)) "
+       " FROM UNNEST([STRUCT(true AS b, 10 AS x, 'v' AS s)]))",
+       Variant(Int64(10))},
+      {"(SELECT IF(b, x, CAST(s AS VARIANT)) "
+       " FROM UNNEST([STRUCT(false AS b, 10 AS x, 'v' AS s)]))",
+       Variant(String("v"))},
+      {"(SELECT CASE WHEN x = 1 THEN x WHEN x = 2 THEN s "
+       "             ELSE CAST(true AS VARIANT) END "
+       " FROM UNNEST([STRUCT(2 AS x, 'two' AS s)]))",
+       Variant(String("two"))},
+      {"(SELECT COALESCE(n, x, CAST(s AS VARIANT)) "
+       " FROM UNNEST([STRUCT(CAST(NULL AS STRING) AS n, 7 AS x, 'v' AS s)]))",
+       Variant(Int64(7))},
+      {"(SELECT IFNULL(n, CAST(x AS VARIANT)) "
+       " FROM UNNEST([STRUCT(CAST(NULL AS STRING) AS n, 7 AS x)]))",
+       Variant(Int64(7))},
+      {"(SELECT IFNULL(s, CAST(x AS VARIANT)) "
+       " FROM UNNEST([STRUCT('ok' AS s, 7 AS x)]))",
+       Variant(String("ok"))},
+      // Variant null (JSON 'null'::VARIANT) is non-NULL in COALESCE, whereas
+      // SQL NULL VARIANT falls through to the non-VARIANT fallback.
+      {"(SELECT COALESCE(CAST(JSON 'null' AS VARIANT), x) IS NULL "
+       " FROM UNNEST([7]) AS x)",
+       Bool(false)},
+      {"(SELECT COALESCE(CAST(NULL AS VARIANT), x) FROM UNNEST([7]) AS x)",
+       Variant(Int64(7))},
+      // Collated STRING coerced to VARIANT in IF and ARRAY construction.
+      {"(SELECT IF(true, COLLATE(s, 'und:ci'), CAST(1 AS VARIANT)) "
+       " FROM UNNEST(['abc']) AS s)",
+       Variant(String("abc"))},
+      {"(SELECT [COLLATE(s, 'und:ci'), CAST(1 AS VARIANT)] "
+       " FROM UNNEST(['abc']) AS s)",
+       Array({Variant(String("abc")), Variant(Int64(1))})},
+  };
+
+  for (const ExprTestCase& tc : expr_cases) {
+    SCOPED_TRACE(tc.sql);
+    PreparedExpression expr(tc.sql);
+    GOOGLESQL_ASSERT_OK(expr.Prepare(analyzer_options));
+    EXPECT_THAT(expr.Execute(), IsOkAndHolds(tc.expected));
+  }
+
+  // UNION ALL mixing non-literal INT64, VARIANT, and STRING columns.
+  SimpleCatalog catalog("test_catalog");
+  catalog.AddBuiltinFunctions(
+      GoogleSQLBuiltinFunctionOptions(language_options));
+  SimpleTable t_int("TInt", {{"int64_col", Int64Type()}});
+  t_int.SetContents({{Int64(42)}, {NullInt64()}});
+  SimpleTable t_var("TVar", {{"variant_col", types::VariantType()}});
+  t_var.SetContents({{Variant(Bool(true))}, {NullVariant()}});
+  SimpleTable t_str("TStr", {{"string_col", StringType()}});
+  t_str.SetContents({{String("hello")}});
+  catalog.AddTable(t_int.Name(), &t_int);
+  catalog.AddTable(t_var.Name(), &t_var);
+  catalog.AddTable(t_str.Name(), &t_str);
+
+  PreparedQuery union_query(
+      "SELECT int64_col FROM TInt "
+      "UNION ALL "
+      "SELECT variant_col FROM TVar "
+      "UNION ALL "
+      "SELECT string_col FROM TStr",
+      EvaluatorOptions());
+  GOOGLESQL_ASSERT_OK(union_query.Prepare(analyzer_options, &catalog));
+  ASSERT_EQ(union_query.num_columns(), 1);
+  EXPECT_TRUE(union_query.column_type(0)->IsVariant());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<EvaluatorTableIterator> iter,
+                       union_query.Execute());
+  std::vector<Value> actual_rows;
+  while (iter->NextRow()) {
+    actual_rows.push_back(iter->GetValue(0));
+  }
+  GOOGLESQL_ASSERT_OK(iter->Status());
+  EXPECT_THAT(actual_rows,
+              UnorderedElementsAre(Variant(Int64(42)), NullVariant(),
+                                   Variant(Bool(true)), NullVariant(),
+                                   Variant(String("hello"))));
+
+  // SELECT int64_col UNION ALL SELECT string_col with no VARIANT input fails.
+  PreparedQuery invalid_union_query(
+      "SELECT int64_col FROM TInt UNION ALL SELECT string_col FROM TStr",
+      EvaluatorOptions());
+  EXPECT_THAT(invalid_union_query.Prepare(analyzer_options, &catalog),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Column 1 in UNION ALL has incompatible "
+                                 "types: INT64, STRING")));
+}
+
 TEST(PreparedQuery, ExpressionQuery) {
   PreparedQuery query("select 1 a, 2 b, 'abc'", EvaluatorOptions());
   GOOGLESQL_EXPECT_OK(query.Prepare(AnalyzerOptions()));

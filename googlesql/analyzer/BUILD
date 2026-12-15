@@ -135,9 +135,11 @@ cc_library(
     srcs = ["column_lineage_analyzer.cc"],
     hdrs = ["column_lineage_analyzer.h"],
     deps = [
+        "//googlesql/base:check",
         "//googlesql/base:ret_check",
         "//googlesql/base:status",
         "//googlesql/public:catalog",
+        "//googlesql/public:function",
         "//googlesql/public/types:type",
         "//googlesql/resolved_ast",
         "//googlesql/resolved_ast:resolved_node_kind_cc_proto",
@@ -145,6 +147,7 @@ cc_library(
         "@com_google_absl//absl/memory",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/types:span",
     ],
 )
 

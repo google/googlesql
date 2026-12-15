@@ -133,6 +133,43 @@ const ParsedScriptOptions& GetRoutineParsedScriptOptions(
              ? *options.routine_parsed_script_options()
              : options.parsed_script_options();
 }
+
+// Returns the number of exception handlers that enclose <node> within its
+// script or procedure body. While <node> executes, each of these handlers has
+// been entered and has a corresponding entry in the pending exception stack.
+int NumEnclosingExceptionHandlers(const ASTNode* node) {
+  int num_handlers = 0;
+  for (; node != nullptr; node = node->parent()) {
+    if (node->node_kind() == AST_EXCEPTION_HANDLER) {
+      ++num_handlers;
+    }
+  }
+  return num_handlers;
+}
+
+// Returns the message that replaces the message of an error from the private
+// procedure <procedure_name> before the caller can see it.
+std::string PrivateProcedureErrorMessage(absl::string_view procedure_name) {
+  return absl::StrCat("Error executing procedure ", procedure_name);
+}
+
+// Returns <status>, an error from parsing or validating the body of the
+// private procedure <procedure_name>, without details from the body: the
+// message is replaced, and the error location is that of <call_node> in the
+// CALL statement. The status code is preserved, and so is whether the error
+// can be handled.
+absl::Status RedactPrivateProcedureBodyError(const absl::Status& status,
+                                             absl::string_view procedure_name,
+                                             const ASTNode* call_node) {
+  googlesql_base::StatusBuilder builder(status.code());
+  builder.AttachPayload(
+      GetErrorLocationPoint(call_node, /*include_leftmost_child=*/true)
+          .ToInternalErrorLocation());
+  if (internal::HasPayloadWithType<ScriptException>(status)) {
+    builder.AttachPayload(ScriptException());
+  }
+  return builder << PrivateProcedureErrorMessage(procedure_name);
+}
 }  // namespace
 
 absl::StatusOr<std::unique_ptr<ScriptExecutor>> ScriptExecutorImpl::Create(
@@ -369,6 +406,22 @@ absl::StatusOr<ScriptException> ScriptExecutorImpl::SetupNewException(
   GOOGLESQL_RETURN_IF_ERROR(
       GenerateStackTraceSystemVariable(exception.mutable_internal()));
   return exception;
+}
+
+absl::StatusOr<ScriptException> ScriptExecutorImpl::RedactExceptionForCaller(
+    absl::string_view procedure_name) {
+  // The message, statement text, stack trace, and engine-specific extensions of
+  // the original exception may all contain details from the body of the
+  // private procedure, so none of them are copied. The redacted exception
+  // looks as if it was raised by the CALL statement in the caller.
+  ScriptException redacted_exception;
+  redacted_exception.set_message(PrivateProcedureErrorMessage(procedure_name));
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      *redacted_exception.mutable_internal()->mutable_statement_text(),
+      GenerateStatementTextSystemVariable());
+  GOOGLESQL_RETURN_IF_ERROR(
+      GenerateStackTraceSystemVariable(redacted_exception.mutable_internal()));
+  return redacted_exception;
 }
 
 absl::Status ScriptExecutorImpl::EnterExceptionHandler(
@@ -1577,13 +1630,24 @@ absl::Status ScriptExecutorImpl::ExecuteCallStatement() {
         procedure_definition->argument_name_list()[i])] =
         procedure_definition->signature().argument(i).type();
   }
-  GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ParsedScript> parsed_script,
-                   ParsedScript::CreateForRoutine(
-                       procedure_definition->body(), GetParserOptions(),
-                       options_.error_message_options(), arguments_map,
-                       GetRoutineParsedScriptOptions(options_)));
+  absl::StatusOr<std::unique_ptr<ParsedScript>> parsed_script =
+      ParsedScript::CreateForRoutine(
+          procedure_definition->body(), GetParserOptions(),
+          options_.error_message_options(), arguments_map,
+          GetRoutineParsedScriptOptions(options_));
+  if (!parsed_script.ok()) {
+    if (procedure_definition->is_private()) {
+      // Errors from parsing or validating the body may contain details from
+      // it. The procedure is not on the stack yet, so engines cannot tell that
+      // the error comes from it; redact the error here, whether or not it is
+      // handled.
+      return RedactPrivateProcedureBodyError(
+          parsed_script.status(), procedure_definition->name(), path_node);
+    }
+    return parsed_script.status();
+  }
   const ControlFlowNode* start_node =
-      parsed_script->control_flow_graph().start_node();
+      (*parsed_script)->control_flow_graph().start_node();
   // For empty procedure, we don't have to create a stack frame, only assign
   // NULL to OUT arguments.
   if (start_node->ast_node() == nullptr) {
@@ -1602,7 +1666,7 @@ absl::Status ScriptExecutorImpl::ExecuteCallStatement() {
     GOOGLESQL_RETURN_IF_ERROR(
         evaluator_->OnProcedureEntered(*this, path_node->ToIdentifierVector()));
     callstack_.emplace_back(StackFrameImpl(
-        std::move(parsed_script), start_node, std::move(variables),
+        std::move(*parsed_script), start_node, std::move(variables),
         std::move(variable_sizes), {}, std::move(procedure_definition),
         std::move(id_string_pool),
         /*parameters=*/{},
@@ -2708,21 +2772,39 @@ absl::StatusOr<bool> ScriptExecutorImpl::CheckIfExceptionHandled() const {
 
 absl::Status ScriptExecutorImpl::DispatchException(
     const ScriptException& exception) {
+  // The exception to expose to the handler. It is redacted when it propagates
+  // out of a private procedure.
+  ScriptException dispatched_exception = exception;
   for (;;) {
     const ControlFlowNode* cfg_node = callstack_.back().current_node();
     auto it = cfg_node->successors().find(ControlFlowEdge::Kind::kException);
     if (it == cfg_node->successors().end()) {
-      // Exception handler lies up the callstack. Exit the procedure and keep
-      // going.
+      // Exception handler lies up the callstack. Exit the exception handlers
+      // that are active in the current procedure, so that the exceptions they
+      // caught are no longer visible through @@error, then exit the procedure
+      // and keep going.
+      const int num_active_handlers =
+          NumEnclosingExceptionHandlers(cfg_node->ast_node());
+      for (int i = 0; i < num_active_handlers; ++i) {
+        GOOGLESQL_RETURN_IF_ERROR(ExitExceptionHandler());
+      }
+      std::optional<std::string> private_procedure_name;
+      if (CurrentProcedure() != nullptr && CurrentProcedure()->is_private()) {
+        private_procedure_name = CurrentProcedure()->name();
+      }
       GOOGLESQL_ASSIGN_OR_RETURN(const ASTStatement* call_stmt,
                        ExitProcedure(/*normal_return=*/false));
       GOOGLESQL_RET_CHECK_NE(call_stmt, nullptr)
           << "Unhandled exception - DispatchException() should not have been "
              "called";
+      if (private_procedure_name.has_value()) {
+        GOOGLESQL_ASSIGN_OR_RETURN(dispatched_exception,
+                         RedactExceptionForCaller(*private_procedure_name));
+      }
       continue;
     }
     const ControlFlowEdge& edge = *it->second;
-    GOOGLESQL_RETURN_IF_ERROR(ExecuteSideEffects(edge, exception));
+    GOOGLESQL_RETURN_IF_ERROR(ExecuteSideEffects(edge, dispatched_exception));
     GOOGLESQL_ASSIGN_OR_RETURN(bool keep_going, UpdateCurrentLocation(edge));
     if (keep_going) {
       // The exception has been handled, what's left is just a normal step-out

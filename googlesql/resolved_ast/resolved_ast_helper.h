@@ -55,6 +55,12 @@ class ColumnRefVisitor : public ResolvedASTVisitor {
   absl::Status VisitResolvedArrayAggregate(
       const ResolvedArrayAggregate* node) override;
 
+  absl::Status VisitResolvedContextShift(
+      const ResolvedContextShift* node) override;
+
+  absl::Status VisitResolvedArraySortExpr(
+      const ResolvedArraySortExpr* node) override;
+
   bool IsLocalColumn(const ResolvedColumn& column) const {
     return local_columns_.contains(column);
   }

@@ -248,9 +248,15 @@ class AnalyzerOutput {
   // Column ids above this number are unused.
   int max_column_id() const { return max_column_id_; }
 
-  // Returns the list of functions owned by this AnalyzerOutput.
-  // These are typically functions generated during analysis (e.g. for
-  // function-typed arguments).
+  // Returns the functions synthesized during analysis that are not in the
+  // catalog (e.g., proxy functions for function-typed `FUNCTION<...>`
+  // parameters).
+  //
+  // This holds only proxies created when analyzing `CREATE [TABLE] FUNCTION`
+  // DDL statements (whose resolved bodies are cached on concrete
+  // `SQLFunction` / `SQLTableValuedFunction` objects). Templated function
+  // calls own their per-call proxies directly on `TemplatedSQLFunctionCall`
+  // rather than here.
   const std::vector<std::shared_ptr<const Function>>& owned_functions() const {
     return owned_functions_;
   }
@@ -268,10 +274,11 @@ class AnalyzerOutput {
   std::unique_ptr<const ResolvedStatement> statement_;
   std::unique_ptr<const ResolvedExpr> expr_;
 
-  // List of functions synthesized during analysis that are not in the catalog
-  // (e.g., proxies for function-typed UDF parameters). These must be owned
-  // by AnalyzerOutput to provide stable pointers for the inliner and execution
-  // engine after the resolver is destroyed.
+  // List of functions synthesized during `CREATE [TABLE] FUNCTION` DDL
+  // analysis that are not in the catalog (e.g., proxies for function-typed
+  // parameters). Callers of `SQLFunction::Create` /
+  // `SQLTableValuedFunction::Create` must keep this `AnalyzerOutput` alive
+  // alongside the resolved body.
   std::vector<std::shared_ptr<const Function>> owned_functions_;
 
   AnalyzerOutputProperties analyzer_output_properties_;

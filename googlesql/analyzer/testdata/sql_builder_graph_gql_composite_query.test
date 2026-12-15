@@ -340,7 +340,6 @@ QueryStmt
                 |   |     |   +-SingleRowScan
                 |   |     +-OrderByScan
                 |   |       +-column_list=$graph_table.[distinct_ids#19, first_acc_id#20, name#21]
-                |   |       +-is_ordered=TRUE
                 |   |       +-input_scan=
                 |   |       | +-AggregateScan
                 |   |       |   +-column_list=$graph_table.[distinct_ids#19, first_acc_id#20, name#21]

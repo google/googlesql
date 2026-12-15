@@ -550,7 +550,6 @@ CreateViewStmt
 |   |   +-scan=
 |   |   | +-OrderByScan
 |   |   |   +-column_list=[$union_all1.n#1]
-|   |   |   +-is_ordered=TRUE
 |   |   |   +-input_scan=
 |   |   |   | +-FilterScan
 |   |   |   |   +-column_list=[$union_all1.n#1]

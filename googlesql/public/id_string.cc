@@ -41,7 +41,7 @@ int64_t IdStringPool::max_pool_id_ = 0;
 
 // static
 void IdStringPool::CheckPoolIdAlive(int64_t pool_id) {
-  absl::MutexLock l(&global_mutex_);
+  absl::MutexLock l(global_mutex_);
   ABSL_DCHECK(live_pool_ids_ != nullptr);
   if (!live_pool_ids_->contains(pool_id)) {
     ABSL_LOG(FATAL) << "IdString was accessed after its IdStringPool ("
@@ -72,14 +72,14 @@ IdStringPool::IdStringPool(const std::shared_ptr<googlesql_base::UnsafeArena>& a
 IdStringPool::~IdStringPool() {
 #ifndef NDEBUG
   GOOGLESQL_VLOG(1) << "Deleting IdStringPool " << pool_id_;
-  absl::MutexLock l(&global_mutex_);
+  absl::MutexLock l(global_mutex_);
   ABSL_CHECK_EQ(1, live_pool_ids_->erase(pool_id_));
 #endif
 }
 
 #ifndef NDEBUG
 int64_t IdStringPool::AllocatePoolId() {
-  absl::MutexLock l(&global_mutex_);
+  absl::MutexLock l(global_mutex_);
   if (live_pool_ids_ == nullptr) {
     live_pool_ids_ = new absl::flat_hash_set<int64_t>;
   }

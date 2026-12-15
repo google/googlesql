@@ -577,3 +577,30 @@ ARRAY<STRUCT<col1 INT64, col2 BOOL, col3 DOUBLE>>[unknown order:
   {1, true, 1},
   {2, false, 2}
 ]
+==
+[name=unionall_variant_supertyping]
+[required_features=VARIANT_TYPE,TYPEOF_FUNCTION]
+WITH u AS (
+  SELECT int64_val AS v FROM Table1
+  UNION ALL
+  SELECT CAST(str_val AS VARIANT) FROM Table2
+  UNION ALL
+  SELECT bool_val FROM Table1 WHERE primary_key = 1
+  UNION ALL
+  SELECT CAST(NULL AS INT64)
+)
+SELECT
+  TYPEOF(v) AS static_type,
+  VARIANT_TYPE(v) AS dyn_type,
+  VARIANT_QUERY_STRING(v) AS str_val,
+  v IS NULL AS is_sql_null
+FROM u;
+--
+ARRAY<STRUCT<static_type STRING, dyn_type STRING, str_val STRING, is_sql_null BOOL>>[unknown order:
+  {"VARIANT", "STRING", "4", false},
+  {"VARIANT", "INT64", "1", false},
+  {"VARIANT", "BOOL", "true", false},
+  {"VARIANT", "INT64", "2", false},
+  {"VARIANT", NULL, NULL, true},
+  {"VARIANT", "STRING", "3", false}
+]

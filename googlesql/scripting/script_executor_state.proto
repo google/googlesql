@@ -46,6 +46,10 @@ message ScriptExecutorStateProto {
     // Engine specific proto message that needs to be retrieved from the stack
     // frame later.
     optional ProcedureExtension extension = 6;
+
+    // Whether the body of the procedure is private to its callers. See
+    // ProcedureDefinition::is_private().
+    optional bool is_private = 7;
   }
 
   message StackFrame {

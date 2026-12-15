@@ -753,16 +753,16 @@ AnalyticFunctionResolver::ResolveWindowExpression(
     expr_types.reserve(column_names.size());
     for (const IdString& column_name : column_names) {
       GOOGLESQL_ASSIGN_OR_RETURN(
-          ResolvedColumn column,
-          resolver_->LookupUnpackColumn(column_name, unpack_expr->expression(),
-                                        expr_resolution_info));
+          std::unique_ptr<const ResolvedExpr> resolved_expr,
+          resolver_->ResolveUnpackColumn(column_name, unpack_expr->expression(),
+                                         expr_resolution_info));
+      expr_types.push_back(resolved_expr->type());
 
       auto window_expr_info = std::make_unique<WindowExprInfo>(
-          unpack_expr->expression(), resolver_->MakeColumnRef(column));
+          unpack_expr->expression(), std::move(resolved_expr));
       window_expr_info->ast_ordering_expr = ast_ordering_expr;
       window_expr_info->unpack_column_name = column_name;
       partition_by_info->push_back(std::move(window_expr_info));
-      expr_types.push_back(column.type());
     }
 
     return expr_types;
@@ -1198,6 +1198,8 @@ absl::Status AnalyticFunctionResolver::CreateAnalyticScan(
     window_columns_to_compute_.clear();
   }
 
+  // AnalyticScan does not preserve or depend on input row ordering.
+  ClearIsOrdered(const_cast<ResolvedScan*>(scan->get()));
   analytic_scan = MakeResolvedAnalyticScan(
       output_column_list, std::move(*scan),
       std::move(resolved_function_groups));

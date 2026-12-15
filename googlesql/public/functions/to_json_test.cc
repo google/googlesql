@@ -1172,7 +1172,7 @@ TEST(ToJsonVariantNumericTest, WideBigNumericStringifiedWhenRequested) {
                   EqualsJson(R"("123456789012345678901234567890.123456789")")));
 }
 
-// TODO: b/554973153 - Update these tests once VariantValueView supports nested
+// TODO: Update these tests once VariantValueView supports nested
 // proto messages and enums.
 TEST(ToJsonVariantUnsupportedFieldsTest,
      ProtoWithNestedMessageFailReturnsUnimplemented) {

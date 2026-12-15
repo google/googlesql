@@ -237,7 +237,6 @@ QueryStmt
     +-input_scan=
     | +-OrderByScan
     |   +-column_list=[$query.x#1]
-    |   +-is_ordered=TRUE
     |   +-input_scan=
     |   | +-ProjectScan
     |   |   +-column_list=[$query.x#1]
@@ -266,7 +265,6 @@ QueryStmt
     +-input_scan=
     | +-OrderByScan
     |   +-column_list=[$query.x#1]
-    |   +-is_ordered=TRUE
     |   +-input_scan=
     |   | +-ProjectScan
     |   |   +-column_list=[$query.x#1]
@@ -344,7 +342,6 @@ QueryStmt
         +-input_scan=
         | +-ProjectScan
         |   +-column_list=[KeyValue.Key#1, $pipe_extend.$col1#3]
-        |   +-is_ordered=TRUE
         |   +-expr_list=
         |   | +-$col1#3 :=
         |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
@@ -353,11 +350,9 @@ QueryStmt
         |   +-input_scan=
         |     +-ProjectScan
         |       +-column_list=[KeyValue.Key#1]
-        |       +-is_ordered=TRUE
         |       +-input_scan=
         |         +-OrderByScan
         |           +-column_list=[KeyValue.Key#1]
-        |           +-is_ordered=TRUE
         |           +-input_scan=
         |           | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
         |           +-order_by_item_list=
@@ -389,7 +384,6 @@ QueryStmt
     +-input_scan=
     | +-ProjectScan
     |   +-column_list=[KeyValue.Key#1, $pipe_extend.$col1#3]
-    |   +-is_ordered=TRUE
     |   +-expr_list=
     |   | +-$col1#3 :=
     |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
@@ -398,11 +392,9 @@ QueryStmt
     |   +-input_scan=
     |     +-ProjectScan
     |       +-column_list=[KeyValue.Key#1]
-    |       +-is_ordered=TRUE
     |       +-input_scan=
     |         +-OrderByScan
     |           +-column_list=[KeyValue.Key#1]
-    |           +-is_ordered=TRUE
     |           +-input_scan=
     |           | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
     |           +-order_by_item_list=
@@ -444,7 +436,6 @@ QueryStmt
         +-input_scan=
         | +-ProjectScan
         |   +-column_list=[KeyValue.Key#1, KeyValue.Value#2, $pipe_set.value#3]
-        |   +-is_ordered=TRUE
         |   +-expr_list=
         |   | +-value#3 :=
         |   |   +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
@@ -453,7 +444,6 @@ QueryStmt
         |   +-input_scan=
         |     +-OrderByScan
         |       +-column_list=KeyValue.[Key#1, Value#2]
-        |       +-is_ordered=TRUE
         |       +-input_scan=
         |       | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
         |       +-order_by_item_list=
@@ -1151,8 +1141,8 @@ QueryStmt
 ==
 
 # ORDER BY before selected PipeIfScan whose subpipeline has its own ORDER BY:
-# inner OrderByScan is cleared, while SubpipelineInputScan and outer OrderByScan
-# remain ordered (matching ORDER BY followed by ORDER BY without Pipe IF).
+# inner OrderByScan and SubpipelineInputScan are cleared, while outer
+# OrderByScan under PipeIfScan::input_scan still remains ordered (b/591900962).
 [language_features=MAXIMUM,+PIPES,+PIPE_IF]
 [no_enable_literal_replacement]
 FROM (
@@ -1195,7 +1185,7 @@ QueryStmt
                   +-OrderByScan
                     +-column_list=KeyValue.[Key#1, Value#2]
                     +-input_scan=
-                    | +-SubpipelineInputScan(column_list=KeyValue.[Key#1, Value#2], is_ordered=TRUE)
+                    | +-SubpipelineInputScan(column_list=KeyValue.[Key#1, Value#2])
                     +-order_by_item_list=
                       +-OrderByItem
                         +-column_ref=
@@ -1344,7 +1334,6 @@ QueryStmt
     |   +-scan=
     |   | +-ProjectScan
     |   |   +-column_list=[KeyValue.Key#1, KeyValue.Value#2, $pipe_extend.k2#3]
-    |   |   +-is_ordered=TRUE
     |   |   +-expr_list=
     |   |   | +-k2#3 :=
     |   |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
@@ -1353,7 +1342,6 @@ QueryStmt
     |   |   +-input_scan=
     |   |     +-OrderByScan
     |   |       +-column_list=KeyValue.[Key#1, Value#2]
-    |   |       +-is_ordered=TRUE
     |   |       +-input_scan=
     |   |       | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
     |   |       +-order_by_item_list=
@@ -1385,7 +1373,6 @@ QueryStmt
     |   +-scan=
     |   | +-LimitOffsetScan
     |   |   +-column_list=KeyValue.[Key#1, Value#2]
-    |   |   +-is_ordered=TRUE
     |   |   +-input_scan=
     |   |   | +-OrderByScan
     |   |   |   +-column_list=KeyValue.[Key#1, Value#2]
@@ -1424,7 +1411,6 @@ QueryStmt
     |   +-scan=
     |   | +-LogScan
     |   |   +-column_list=KeyValue.[Key#1, Value#2]
-    |   |   +-is_ordered=TRUE
     |   |   +-input_scan=
     |   |   | +-OrderByScan
     |   |   |   +-column_list=KeyValue.[Key#1, Value#2]
@@ -1469,7 +1455,6 @@ QueryStmt
     |   +-scan=
     |   | +-OrderByScan
     |   |   +-column_list=KeyValue.[Key#1, Value#2]
-    |   |   +-is_ordered=TRUE
     |   |   +-input_scan=
     |   |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
     |   |   +-order_by_item_list=
@@ -1483,3 +1468,1728 @@ QueryStmt
     |         +-ColumnRef(type=STRING, column=KeyValue.Value#2)
     +-column_index_list=[0, 1]
     +-function_call_signature=(ANY TABLE foobar) -> ANY TABLE
+==
+
+# Non-propagating pipe WHERE with pass-through SELECT and with LIMIT before WHERE.
+FROM KeyValue
+|> ORDER BY Key
+{{|\|> LIMIT 5}}
+|> SELECT Key
+|> WHERE Key > 1
+--
+ALTERNATION GROUP: <empty>
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
++-query=
+  +-FilterScan
+    +-column_list=[KeyValue.Key#1]
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[KeyValue.Key#1]
+    |   +-input_scan=
+    |     +-OrderByScan
+    |       +-column_list=[KeyValue.Key#1]
+    |       +-input_scan=
+    |       | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+    |       +-order_by_item_list=
+    |         +-OrderByItem
+    |           +-column_ref=
+    |             +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-filter_expr=
+      +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+        +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        +-Literal(type=INT64, value=1)
+--
+ALTERNATION GROUP: |> LIMIT 5
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
++-query=
+  +-FilterScan
+    +-column_list=[KeyValue.Key#1]
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[KeyValue.Key#1]
+    |   +-input_scan=
+    |     +-LimitOffsetScan
+    |       +-column_list=[KeyValue.Key#1]
+    |       +-input_scan=
+    |       | +-OrderByScan
+    |       |   +-column_list=[KeyValue.Key#1]
+    |       |   +-is_ordered=TRUE
+    |       |   +-input_scan=
+    |       |   | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+    |       |   +-order_by_item_list=
+    |       |     +-OrderByItem
+    |       |       +-column_ref=
+    |       |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    |       +-limit=
+    |         +-Literal(type=INT64, value=5)
+    +-filter_expr=
+      +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+        +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        +-Literal(type=INT64, value=1)
+==
+
+# Pipe WHERE with a window function after ORDER BY.
+FROM KeyValue
+|> ORDER BY Key
+|> WHERE count(*) OVER () > 0
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
++-query=
+  +-FilterScan
+    +-column_list=[KeyValue.Key#1, KeyValue.Value#2, $analytic.$analytic1#3]
+    +-input_scan=
+    | +-AnalyticScan
+    |   +-column_list=[KeyValue.Key#1, KeyValue.Value#2, $analytic.$analytic1#3]
+    |   +-input_scan=
+    |   | +-OrderByScan
+    |   |   +-column_list=KeyValue.[Key#1, Value#2]
+    |   |   +-input_scan=
+    |   |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |   |   +-order_by_item_list=
+    |   |     +-OrderByItem
+    |   |       +-column_ref=
+    |   |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    |   +-function_group_list=
+    |     +-AnalyticFunctionGroup
+    |       +-analytic_function_list=
+    |         +-$analytic1#3 :=
+    |           +-AnalyticFunctionCall(GoogleSQL:$count_star() -> INT64)
+    |             +-window_frame=
+    |               +-WindowFrame(frame_unit=ROWS)
+    |                 +-start_expr=
+    |                 | +-WindowFrameExpr(boundary_type=UNBOUNDED PRECEDING)
+    |                 +-end_expr=
+    |                   +-WindowFrameExpr(boundary_type=UNBOUNDED FOLLOWING)
+    +-filter_expr=
+      +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+        +-ColumnRef(type=INT64, column=$analytic.$analytic1#3)
+        +-Literal(type=INT64, value=0)
+==
+
+# Pipe AGGREGATE after ORDER BY.
+FROM KeyValue
+|> ORDER BY Key
+|> AGGREGATE COUNT(*)
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#3 AS `$col1` [INT64]
++-query=
+  +-AggregateScan
+    +-column_list=[$aggregate.$agg1#3]
+    +-input_scan=
+    | +-OrderByScan
+    |   +-column_list=[KeyValue.Key#1]
+    |   +-input_scan=
+    |   | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-aggregate_list=
+      +-$agg1#3 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+==
+
+# Pipe AGGREGATE with GROUP AND ORDER BY produces a new outer OrderByScan while
+# discarding the input ordering.
+FROM KeyValue
+|> ORDER BY Value
+|> AGGREGATE COUNT(*)
+   GROUP AND ORDER BY Key
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.Key#4 AS Key [INT64]
+| +-$aggregate.$agg1#3 AS `$col1` [INT64]
++-query=
+  +-OrderByScan
+    +-column_list=[$groupby.Key#4, $aggregate.$agg1#3]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-AggregateScan
+    |   +-column_list=[$groupby.Key#4, $aggregate.$agg1#3]
+    |   +-input_scan=
+    |   | +-OrderByScan
+    |   |   +-column_list=KeyValue.[Key#1, Value#2]
+    |   |   +-input_scan=
+    |   |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |   |   +-order_by_item_list=
+    |   |     +-OrderByItem
+    |   |       +-column_ref=
+    |   |         +-ColumnRef(type=STRING, column=KeyValue.Value#2)
+    |   +-group_by_list=
+    |   | +-Key#4 := ColumnRef(type=INT64, column=KeyValue.Key#1)
+    |   +-aggregate_list=
+    |     +-$agg1#3 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=INT64, column=$groupby.Key#4)
+==
+
+# Pipe AGGREGATE WITH DIFFERENTIAL_PRIVACY after ORDER BY.
+[language_features=MAXIMUM,+PIPES,+PIPE_AGGREGATE_WITH_DIFFERENTIAL_PRIVACY,+DIFFERENTIAL_PRIVACY]
+FROM SimpleTypesWithAnonymizationUid
+|> ORDER BY int64
+|> AGGREGATE WITH DIFFERENTIAL_PRIVACY COUNT(int64)
+--
+QueryStmt
++-output_column_list=
+| +-$aggregate.$agg1#13 AS `$col1` [INT64]
++-query=
+  +-DifferentialPrivacyAggregateScan
+    +-column_list=[$aggregate.$agg1#13]
+    +-input_scan=
+    | +-OrderByScan
+    |   +-column_list=[SimpleTypesWithAnonymizationUid.int64#2]
+    |   +-input_scan=
+    |   | +-TableScan(column_list=[SimpleTypesWithAnonymizationUid.int64#2], table=SimpleTypesWithAnonymizationUid, column_index_list=[1])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=INT64, column=SimpleTypesWithAnonymizationUid.int64#2)
+    +-aggregate_list=
+      +-$agg1#13 :=
+        +-AggregateFunctionCall(GoogleSQL:$differential_privacy_count(INT64, optional(1) STRUCT<INT64, INT64> contribution_bounds_per_group) -> INT64)
+          +-ColumnRef(type=INT64, column=SimpleTypesWithAnonymizationUid.int64#2)
+          +-Literal(type=STRUCT<INT64, INT64>, value=NULL)
+==
+
+# Pipe DISTINCT after ORDER BY.
+FROM KeyValue
+|> ORDER BY Key
+|> DISTINCT
+--
+QueryStmt
++-output_column_list=
+| +-$pipe_distinct.Key#3 AS Key [INT64]
+| +-$pipe_distinct.Value#4 AS Value [STRING]
++-query=
+  +-AggregateScan
+    +-column_list=$pipe_distinct.[Key#3, Value#4]
+    +-input_scan=
+    | +-OrderByScan
+    |   +-column_list=KeyValue.[Key#1, Value#2]
+    |   +-input_scan=
+    |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-group_by_list=
+      +-Key#3 := ColumnRef(type=INT64, column=KeyValue.Key#1)
+      +-Value#4 := ColumnRef(type=STRING, column=KeyValue.Value#2)
+==
+
+# Pipe SELECT DISTINCT with a computed column after ORDER BY.
+FROM KeyValue
+|> ORDER BY Key
+|> SELECT DISTINCT Key + 1
+--
+QueryStmt
++-output_column_list=
+| +-$distinct.$col1#4 AS `$col1` [INT64]
++-query=
+  +-AggregateScan
+    +-column_list=[$distinct.$col1#4]
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[KeyValue.Key#1, $pipe_select.$col1#3]
+    |   +-expr_list=
+    |   | +-$col1#3 :=
+    |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |   |     +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    |   |     +-Literal(type=INT64, value=1)
+    |   +-input_scan=
+    |     +-OrderByScan
+    |       +-column_list=[KeyValue.Key#1]
+    |       +-input_scan=
+    |       | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+    |       +-order_by_item_list=
+    |         +-OrderByItem
+    |           +-column_ref=
+    |             +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-group_by_list=
+      +-$col1#4 := ColumnRef(type=INT64, column=$pipe_select.$col1#3)
+==
+
+# Pipe JOIN after ORDER BY.
+FROM KeyValue
+|> ORDER BY Key
+|> JOIN KeyValue AS k2 USING (Key)
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
+| +-KeyValue.Value#4 AS Value [STRING]
++-query=
+  +-JoinScan
+    +-column_list=KeyValue.[Key#1, Value#2, Key#3, Value#4]
+    +-left_scan=
+    | +-OrderByScan
+    |   +-column_list=KeyValue.[Key#1, Value#2]
+    |   +-input_scan=
+    |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-right_scan=
+    | +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1], alias="k2")
+    +-join_expr=
+    | +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+    |   +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    |   +-ColumnRef(type=INT64, column=KeyValue.Key#3)
+    +-has_using=TRUE
+==
+
+# Pipe CROSS JOIN UNNEST (ArrayScan) after ORDER BY.
+FROM KeyValue
+|> ORDER BY Key
+|> CROSS JOIN UNNEST([1, 2]) AS u
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
+| +-$array.u#3 AS u [INT64]
++-query=
+  +-ArrayScan
+    +-column_list=[KeyValue.Key#1, KeyValue.Value#2, $array.u#3]
+    +-input_scan=
+    | +-OrderByScan
+    |   +-column_list=KeyValue.[Key#1, Value#2]
+    |   +-input_scan=
+    |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-array_expr_list=
+    | +-Literal(type=ARRAY<INT64>, value=[1, 2])
+    +-element_column_list=[$array.u#3]
+==
+
+# Window function in pipe EXTEND after ORDER BY and LIMIT keeps OrderByScan
+# feeding LIMIT ordered.
+FROM KeyValue
+|> ORDER BY Key
+|> LIMIT 5
+|> EXTEND count(*) OVER () AS cnt
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
+| +-$analytic.cnt#4 AS cnt [INT64]
++-query=
+  +-AnalyticScan
+    +-column_list=[KeyValue.Key#1, KeyValue.Value#2, $analytic.cnt#4]
+    +-input_scan=
+    | +-LimitOffsetScan
+    |   +-column_list=KeyValue.[Key#1, Value#2]
+    |   +-input_scan=
+    |   | +-OrderByScan
+    |   |   +-column_list=KeyValue.[Key#1, Value#2]
+    |   |   +-is_ordered=TRUE
+    |   |   +-input_scan=
+    |   |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |   |   +-order_by_item_list=
+    |   |     +-OrderByItem
+    |   |       +-column_ref=
+    |   |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    |   +-limit=
+    |     +-Literal(type=INT64, value=5)
+    +-function_group_list=
+      +-AnalyticFunctionGroup
+        +-analytic_function_list=
+          +-cnt#4 :=
+            +-AnalyticFunctionCall(GoogleSQL:$count_star() -> INT64)
+              +-window_frame=
+                +-WindowFrame(frame_unit=ROWS)
+                  +-start_expr=
+                  | +-WindowFrameExpr(boundary_type=UNBOUNDED PRECEDING)
+                  +-end_expr=
+                    +-WindowFrameExpr(boundary_type=UNBOUNDED FOLLOWING)
+==
+
+# Window function in pipe SELECT with a pre-analytic computed expression.
+FROM KeyValue
+|> ORDER BY Key
+|> SELECT Key + 1 AS k1, count(*) OVER (ORDER BY Key + 1) AS cnt
+--
+QueryStmt
++-output_column_list=
+| +-$pipe_select.k1#4 AS k1 [INT64]
+| +-$analytic.cnt#5 AS cnt [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$pipe_select.k1#4, $analytic.cnt#5]
+    +-input_scan=
+      +-AnalyticScan
+        +-column_list=[KeyValue.Key#1, $pipe_select.k1#4, $analytic.cnt#5]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[KeyValue.Key#1, $pipe_select.k1#4, $orderby.$orderbycol1#6]
+        |   +-expr_list=
+        |   | +-$orderbycol1#6 :=
+        |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |   |     +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        |   |     +-Literal(type=INT64, value=1)
+        |   +-input_scan=
+        |     +-ProjectScan
+        |       +-column_list=[KeyValue.Key#1, $pipe_select.k1#4]
+        |       +-expr_list=
+        |       | +-k1#4 :=
+        |       |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+        |       |     +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        |       |     +-Literal(type=INT64, value=1)
+        |       +-input_scan=
+        |         +-OrderByScan
+        |           +-column_list=[KeyValue.Key#1]
+        |           +-input_scan=
+        |           | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+        |           +-order_by_item_list=
+        |             +-OrderByItem
+        |               +-column_ref=
+        |                 +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        +-function_group_list=
+          +-AnalyticFunctionGroup
+            +-order_by=
+            | +-WindowOrdering
+            |   +-order_by_item_list=
+            |     +-OrderByItem
+            |       +-column_ref=
+            |         +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#6)
+            +-analytic_function_list=
+              +-cnt#5 :=
+                +-AnalyticFunctionCall(GoogleSQL:$count_star() -> INT64)
+                  +-window_frame=
+                    +-WindowFrame(frame_unit=RANGE)
+                      +-start_expr=
+                      | +-WindowFrameExpr(boundary_type=UNBOUNDED PRECEDING)
+                      +-end_expr=
+                        +-WindowFrameExpr(boundary_type=CURRENT ROW)
+==
+
+# Pipe TABLESAMPLE after ORDER BY.
+[language_features=MAXIMUM,+PIPES,+TABLESAMPLE]
+FROM KeyValue
+|> ORDER BY Key
+|> TABLESAMPLE SYSTEM (10 PERCENT)
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
++-query=
+  +-SampleScan
+    +-column_list=KeyValue.[Key#1, Value#2]
+    +-input_scan=
+    | +-OrderByScan
+    |   +-column_list=KeyValue.[Key#1, Value#2]
+    |   +-input_scan=
+    |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-method="system"
+    +-size=
+    | +-Literal(type=INT64, value=10)
+    +-unit=PERCENT
+==
+
+# Pipe PIVOT after ORDER BY.
+[language_features=MAXIMUM,+PIPES,+PIVOT]
+FROM KeyValue
+|> ORDER BY Key
+|> PIVOT(COUNT(Value) FOR Key IN (0, 1))
+--
+QueryStmt
++-output_column_list=
+| +-$pivot._0#4 AS _0 [INT64]
+| +-$pivot._1#5 AS _1 [INT64]
++-query=
+  +-PivotScan
+    +-column_list=$pivot.[_0#4, _1#5]
+    +-input_scan=
+    | +-OrderByScan
+    |   +-column_list=KeyValue.[Key#1, Value#2]
+    |   +-input_scan=
+    |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-pivot_expr_list=
+    | +-AggregateFunctionCall(GoogleSQL:count(STRING) -> INT64)
+    |   +-parse_location=39-51
+    |   +-ColumnRef(type=STRING, column=KeyValue.Value#2)
+    +-for_expr=
+    | +-ColumnRef(parse_location=56-59, type=INT64, column=KeyValue.Key#1)
+    +-pivot_value_list=
+    | +-Literal(type=INT64, value=0, preserve_in_literal_remover=TRUE)
+    | +-Literal(type=INT64, value=1, preserve_in_literal_remover=TRUE)
+    +-pivot_column_list=
+      +-PivotColumn(column=$pivot._0#4, pivot_expr_index=0, pivot_value_index=0)
+      +-PivotColumn(column=$pivot._1#5, pivot_expr_index=0, pivot_value_index=1)
+==
+
+# Pipe UNPIVOT after ORDER BY.
+[language_features=MAXIMUM,+PIPES,+UNPIVOT]
+FROM KeyValue
+|> ORDER BY Key
+|> UNPIVOT(val FOR col IN (Key))
+--
+QueryStmt
++-output_column_list=
+| +-$unpivot.Value#5 AS Value [STRING]
+| +-$unpivot.val#3 AS val [INT64]
+| +-$unpivot.col#4 AS col [STRING]
++-query=
+  +-UnpivotScan
+    +-column_list=$unpivot.[Value#5, val#3, col#4]
+    +-input_scan=
+    | +-OrderByScan
+    |   +-column_list=KeyValue.[Key#1, Value#2]
+    |   +-input_scan=
+    |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-value_column_list=[$unpivot.val#3]
+    +-label_column=$unpivot.col#4
+    +-label_list=
+    | +-Literal(type=STRING, value="Key")
+    +-unpivot_arg_list=
+    | +-UnpivotArg
+    |   +-column_list=
+    |     +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-projected_input_column_list=
+    | +-Value#5 := ColumnRef(type=STRING, column=KeyValue.Value#2)
+    +-include_nulls=FALSE
+==
+
+# Pipe MATCH_RECOGNIZE after ORDER BY.
+[language_features=MAXIMUM,+PIPES,+MATCH_RECOGNIZE]
+FROM KeyValue
+|> ORDER BY Key
+|> MATCH_RECOGNIZE(
+     ORDER BY Key
+     MEASURES COUNT(*) AS cnt
+     PATTERN (a)
+     DEFINE a AS Key > 0
+   )
+--
+QueryStmt
++-output_column_list=
+| +-$match_recognize.cnt#7 AS cnt [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$match_recognize.cnt#7]
+    +-expr_list=
+    | +-cnt#7 := ColumnRef(type=INT64, column=$aggregate.$agg1#6)
+    +-input_scan=
+      +-MatchRecognizeScan
+        +-column_list=[$aggregate.$agg1#6]
+        +-input_scan=
+        | +-OrderByScan
+        |   +-column_list=[KeyValue.Key#1]
+        |   +-input_scan=
+        |   | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+        |   +-order_by_item_list=
+        |     +-OrderByItem
+        |       +-column_ref=
+        |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        +-analytic_function_group_list=
+        | +-AnalyticFunctionGroup
+        |   +-order_by=
+        |     +-WindowOrdering
+        |       +-order_by_item_list=
+        |         +-OrderByItem
+        |           +-column_ref=
+        |             +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        +-pattern_variable_definition_list=
+        | +-MatchRecognizeVariableDefinition
+        |   +-name="a"
+        |   +-predicate=
+        |     +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+        |       +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        |       +-Literal(type=INT64, value=0)
+        +-pattern=
+        | +-MatchRecognizePatternVariableRef(name="a")
+        +-after_match_skip_mode=END_OF_MATCH
+        +-measure_group_list=
+        | +-MeasureGroup
+        |   +-aggregate_list=
+        |     +-$agg1#6 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+        +-match_number_column=$match_recognize.$match_number#3
+        +-match_row_number_column=$match_recognize.$match_row_number#4
+        +-classifier_column=$match_recognize.$classifier#5
+==
+
+# Pipe ALIGN after ORDER BY.
+[language_features=MAXIMUM,+PIPES,+ALIGN_OPERATOR,+INTERVAL_TYPE]
+FROM TimeseriesTableWithTimestampColumn
+|> ORDER BY timestamp
+|> ALIGN (PERIOD INTERVAL 1 MINUTE)
+--
+QueryStmt
++-output_column_list=
+| +-$align.aligned_timestamp#6 AS timestamp [TIMESTAMP]
++-query=
+  +-AlignScan
+    +-column_list=[$align.aligned_timestamp#6]
+    +-input_scan=
+    | +-OrderByScan
+    |   +-column_list=[TimeseriesTableWithTimestampColumn.timestamp#3]
+    |   +-input_scan=
+    |   | +-TableScan(column_list=[TimeseriesTableWithTimestampColumn.timestamp#3], table=TimeseriesTableWithTimestampColumn, column_index_list=[2])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=TIMESTAMP, column=TimeseriesTableWithTimestampColumn.timestamp#3)
+    +-timestamp_column=
+    | +-ColumnRef(type=TIMESTAMP, column=TimeseriesTableWithTimestampColumn.timestamp#3)
+    +-period=
+    | +-FunctionCall(GoogleSQL:$interval(INT64, ENUM<googlesql.functions.DateTimestampPart>) -> INTERVAL)
+    |   +-Literal(type=INT64, value=1)
+    |   +-Literal(type=ENUM<googlesql.functions.DateTimestampPart>, value=MINUTE)
+    +-output_within=
+    | +-WithinBounds
+    |   +-lower_bound=
+    |   | +-WithinBoundExpr(within_bound_kind=UNBOUNDED PRECEDING)
+    |   +-upper_bound=
+    |     +-WithinBoundExpr(within_bound_kind=ANCHOR TIMESTAMP)
+    +-aligned_timestamp_column=$align.aligned_timestamp#6
+==
+
+# Pipe ASSERT after ORDER BY.
+[language_features=MAXIMUM,+PIPES,+PIPE_ASSERT]
+FROM KeyValue
+|> ORDER BY Key
+|> ASSERT Key > 0
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
++-query=
+  +-AssertScan
+    +-column_list=KeyValue.[Key#1, Value#2]
+    +-input_scan=
+    | +-OrderByScan
+    |   +-column_list=KeyValue.[Key#1, Value#2]
+    |   +-input_scan=
+    |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-condition=
+    | +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+    |   +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    |   +-Literal(type=INT64, value=0)
+    +-message=
+      +-Literal(type=STRING, value="Key > 0")
+==
+
+# Pipe DESCRIBE after ORDER BY captures ordered state in Describe text.
+[language_features=MAXIMUM,+PIPES,+PIPE_DESCRIBE]
+FROM KeyValue
+|> ORDER BY Key
+|> DESCRIBE
+--
+QueryStmt
++-output_column_list=
+| +-$pipe_describe.Describe#3 AS Describe [STRING]
++-query=
+  +-DescribeScan
+    +-column_list=[$pipe_describe.Describe#3]
+    +-input_scan=
+    | +-OrderByScan
+    |   +-column_list=[KeyValue.Key#1]
+    |   +-input_scan=
+    |   | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-describe_expr=
+      +-Describe#3 := Literal(type=STRING, value="**Columns**:\nTable Alias  Column Name  Type\n-----------  -----------  ------\nKeyValue     Key          INT64\nKeyValue     Value        STRING\n\n**Table Aliases**:\nTable Alias  Columns\n-----------  ----------\nKeyValue     Key, Value\n\nResult is ordered.\n")
+
+[DESCRIBE output]
+**Columns**:
+Table Alias  Column Name  Type
+\-----------  -----------  ------
+KeyValue     Key          INT64
+KeyValue     Value        STRING
+
+**Table Aliases**:
+Table Alias  Columns
+\-----------  ----------
+KeyValue     Key, Value
+
+Result is ordered.
+==
+
+# Pipe FINISH after ORDER BY (direct, after LIMIT, and after LOG).
+[supported_statement_kinds=QUERY,TERMINAL_QUERY]
+[language_features=MAXIMUM,+PIPES,+PIPE_FINISH,+PIPE_LOG]
+FROM KeyValue
+|> ORDER BY Key
+{{|\|> LIMIT 5|\|> LOG}}
+|> FINISH
+--
+ALTERNATION GROUP: <empty>
+--
+TerminalQueryStmt
++-query=
+  +-FinishScan
+    +-input_scan=
+      +-OrderByScan
+        +-column_list=[KeyValue.Key#1]
+        +-input_scan=
+        | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+        +-order_by_item_list=
+          +-OrderByItem
+            +-column_ref=
+              +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+--
+ALTERNATION GROUP: |> LIMIT 5
+--
+TerminalQueryStmt
++-query=
+  +-FinishScan
+    +-input_scan=
+      +-LimitOffsetScan
+        +-column_list=[KeyValue.Key#1]
+        +-input_scan=
+        | +-OrderByScan
+        |   +-column_list=[KeyValue.Key#1]
+        |   +-is_ordered=TRUE
+        |   +-input_scan=
+        |   | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+        |   +-order_by_item_list=
+        |     +-OrderByItem
+        |       +-column_ref=
+        |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        +-limit=
+          +-Literal(type=INT64, value=5)
+--
+ALTERNATION GROUP: |> LOG
+--
+TerminalQueryStmt
++-query=
+  +-FinishScan
+    +-input_scan=
+      +-LogScan
+        +-column_list=KeyValue.[Key#1, Value#2]
+        +-input_scan=
+        | +-OrderByScan
+        |   +-column_list=KeyValue.[Key#1, Value#2]
+        |   +-is_ordered=TRUE
+        |   +-input_scan=
+        |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+        |   +-order_by_item_list=
+        |     +-OrderByItem
+        |       +-column_ref=
+        |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        +-subpipeline=
+        | +-Subpipeline
+        |   +-scan=
+        |     +-SubpipelineInputScan(column_list=KeyValue.[Key#1, Value#2], is_ordered=TRUE)
+        +-output_schema=
+          +-OutputSchema
+            +-output_column_list=
+              +-KeyValue.Key#1 AS Key [INT64]
+              +-KeyValue.Value#2 AS Value [STRING]
+==
+
+# Pipe FORK and TEE after ORDER BY.
+# TODO: SQLBuilder doesn't work for pipe FORK/TEE yet.
+[no_run_sqlbuilder]
+[supported_statement_kinds=QUERY,GENERALIZED_QUERY]
+[language_features=MAXIMUM,+PIPES,+PIPE_FORK,+PIPE_TEE]
+FROM KeyValue
+|> ORDER BY Key
+|> {{FORK|TEE}} (|> SELECT Key)
+--
+ALTERNATION GROUP: FORK
+--
+GeneralizedQueryStmt
++-query=
+  +-PipeForkScan
+    +-input_scan=
+    | +-OrderByScan
+    |   +-column_list=[KeyValue.Key#1]
+    |   +-input_scan=
+    |   | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-subpipeline_list=
+      +-GeneralizedQuerySubpipeline
+        +-subpipeline=
+        | +-Subpipeline
+        |   +-scan=
+        |     +-ProjectScan
+        |       +-column_list=[KeyValue.Key#1]
+        |       +-input_scan=
+        |         +-SubpipelineInputScan(column_list=[KeyValue.Key#1])
+        +-output_schema=
+          +-OutputSchema
+            +-output_column_list=
+              +-KeyValue.Key#1 AS Key [INT64]
+--
+ALTERNATION GROUP: TEE
+--
+GeneralizedQueryStmt
++-output_schema=
+| +-OutputSchema
+|   +-output_column_list=
+|     +-KeyValue.Key#1 AS Key [INT64]
+|     +-KeyValue.Value#2 AS Value [STRING]
++-query=
+  +-PipeTeeScan
+    +-column_list=KeyValue.[Key#1, Value#2]
+    +-input_scan=
+    | +-OrderByScan
+    |   +-column_list=KeyValue.[Key#1, Value#2]
+    |   +-input_scan=
+    |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-subpipeline_list=
+      +-GeneralizedQuerySubpipeline
+        +-subpipeline=
+        | +-Subpipeline
+        |   +-scan=
+        |     +-ProjectScan
+        |       +-column_list=[KeyValue.Key#1]
+        |       +-input_scan=
+        |         +-SubpipelineInputScan(column_list=KeyValue.[Key#1, Value#2])
+        +-output_schema=
+          +-OutputSchema
+            +-output_column_list=
+              +-KeyValue.Key#1 AS Key [INT64]
+==
+
+# Back-to-back pipe ORDER BY.
+FROM KeyValue
+|> ORDER BY Key
+|> ORDER BY Value
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
++-query=
+  +-OrderByScan
+    +-column_list=KeyValue.[Key#1, Value#2]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-OrderByScan
+    |   +-column_list=KeyValue.[Key#1, Value#2]
+    |   +-input_scan=
+    |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |   +-order_by_item_list=
+    |     +-OrderByItem
+    |       +-column_ref=
+    |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=STRING, column=KeyValue.Value#2)
+==
+
+# Back-to-back pipe ORDER BY with a computed ordering expression.
+FROM KeyValue
+|> ORDER BY Key
+|> ORDER BY Value || 'x'
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
++-query=
+  +-OrderByScan
+    +-column_list=KeyValue.[Key#1, Value#2]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-ProjectScan
+    |   +-column_list=[KeyValue.Key#1, KeyValue.Value#2, $orderby.$orderbycol1#3]
+    |   +-expr_list=
+    |   | +-$orderbycol1#3 :=
+    |   |   +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
+    |   |     +-ColumnRef(type=STRING, column=KeyValue.Value#2)
+    |   |     +-Literal(type=STRING, value="x")
+    |   +-input_scan=
+    |     +-OrderByScan
+    |       +-column_list=KeyValue.[Key#1, Value#2]
+    |       +-input_scan=
+    |       | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |       +-order_by_item_list=
+    |         +-OrderByItem
+    |           +-column_ref=
+    |             +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+          +-ColumnRef(type=STRING, column=$orderby.$orderbycol1#3)
+==
+
+# Pipe set operations with ORDER BY on the pipe input and query argument.
+FROM KeyValue
+|> ORDER BY Key
+|> {{UNION ALL|INTERSECT DISTINCT|EXCEPT DISTINCT}} (
+     FROM KeyValue
+     |> ORDER BY Key DESC
+   )
+--
+ALTERNATION GROUP: UNION ALL
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.Key#5 AS Key [INT64]
+| +-$union_all.Value#6 AS Value [STRING]
++-query=
+  +-SetOperationScan
+    +-column_list=$union_all.[Key#5, Value#6]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-OrderByScan
+      | |   +-column_list=KeyValue.[Key#1, Value#2]
+      | |   +-input_scan=
+      | |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+      | |   +-order_by_item_list=
+      | |     +-OrderByItem
+      | |       +-column_ref=
+      | |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+      | +-output_column_list=KeyValue.[Key#1, Value#2]
+      +-SetOperationItem
+        +-scan=
+        | +-OrderByScan
+        |   +-column_list=KeyValue.[Key#3, Value#4]
+        |   +-input_scan=
+        |   | +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1])
+        |   +-order_by_item_list=
+        |     +-OrderByItem
+        |       +-column_ref=
+        |       | +-ColumnRef(type=INT64, column=KeyValue.Key#3)
+        |       +-is_descending=TRUE
+        +-output_column_list=KeyValue.[Key#3, Value#4]
+--
+ALTERNATION GROUP: INTERSECT DISTINCT
+--
+QueryStmt
++-output_column_list=
+| +-$intersect_distinct.Key#5 AS Key [INT64]
+| +-$intersect_distinct.Value#6 AS Value [STRING]
++-query=
+  +-SetOperationScan
+    +-column_list=$intersect_distinct.[Key#5, Value#6]
+    +-op_type=INTERSECT_DISTINCT
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-OrderByScan
+      | |   +-column_list=KeyValue.[Key#1, Value#2]
+      | |   +-input_scan=
+      | |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+      | |   +-order_by_item_list=
+      | |     +-OrderByItem
+      | |       +-column_ref=
+      | |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+      | +-output_column_list=KeyValue.[Key#1, Value#2]
+      +-SetOperationItem
+        +-scan=
+        | +-OrderByScan
+        |   +-column_list=KeyValue.[Key#3, Value#4]
+        |   +-input_scan=
+        |   | +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1])
+        |   +-order_by_item_list=
+        |     +-OrderByItem
+        |       +-column_ref=
+        |       | +-ColumnRef(type=INT64, column=KeyValue.Key#3)
+        |       +-is_descending=TRUE
+        +-output_column_list=KeyValue.[Key#3, Value#4]
+--
+ALTERNATION GROUP: EXCEPT DISTINCT
+--
+QueryStmt
++-output_column_list=
+| +-$except_distinct.Key#5 AS Key [INT64]
+| +-$except_distinct.Value#6 AS Value [STRING]
++-query=
+  +-SetOperationScan
+    +-column_list=$except_distinct.[Key#5, Value#6]
+    +-op_type=EXCEPT_DISTINCT
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-OrderByScan
+      | |   +-column_list=KeyValue.[Key#1, Value#2]
+      | |   +-input_scan=
+      | |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+      | |   +-order_by_item_list=
+      | |     +-OrderByItem
+      | |       +-column_ref=
+      | |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+      | +-output_column_list=KeyValue.[Key#1, Value#2]
+      +-SetOperationItem
+        +-scan=
+        | +-OrderByScan
+        |   +-column_list=KeyValue.[Key#3, Value#4]
+        |   +-input_scan=
+        |   | +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1])
+        |   +-order_by_item_list=
+        |     +-OrderByItem
+        |       +-column_ref=
+        |       | +-ColumnRef(type=INT64, column=KeyValue.Key#3)
+        |       +-is_descending=TRUE
+        +-output_column_list=KeyValue.[Key#3, Value#4]
+==
+
+# Pipe set operation with outer ORDER BY over ordered input branches.
+FROM KeyValue
+|> ORDER BY Key
+|> UNION ALL (
+     FROM KeyValue
+     |> ORDER BY Key DESC
+   )
+|> ORDER BY Key DESC
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.Key#5 AS Key [INT64]
+| +-$union_all.Value#6 AS Value [STRING]
++-query=
+  +-OrderByScan
+    +-column_list=$union_all.[Key#5, Value#6]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-SetOperationScan
+    |   +-column_list=$union_all.[Key#5, Value#6]
+    |   +-op_type=UNION_ALL
+    |   +-input_item_list=
+    |     +-SetOperationItem
+    |     | +-scan=
+    |     | | +-OrderByScan
+    |     | |   +-column_list=KeyValue.[Key#1, Value#2]
+    |     | |   +-input_scan=
+    |     | |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    |     | |   +-order_by_item_list=
+    |     | |     +-OrderByItem
+    |     | |       +-column_ref=
+    |     | |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    |     | +-output_column_list=KeyValue.[Key#1, Value#2]
+    |     +-SetOperationItem
+    |       +-scan=
+    |       | +-OrderByScan
+    |       |   +-column_list=KeyValue.[Key#3, Value#4]
+    |       |   +-input_scan=
+    |       |   | +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1])
+    |       |   +-order_by_item_list=
+    |       |     +-OrderByItem
+    |       |       +-column_ref=
+    |       |       | +-ColumnRef(type=INT64, column=KeyValue.Key#3)
+    |       |       +-is_descending=TRUE
+    |       +-output_column_list=KeyValue.[Key#3, Value#4]
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+        | +-ColumnRef(type=INT64, column=$union_all.Key#5)
+        +-is_descending=TRUE
+==
+
+# Pipe set operation with pass-through ProjectScan over ORDER BY.
+FROM KeyValue
+|> ORDER BY Key
+|> SELECT Key
+|> UNION ALL (
+     FROM KeyValue
+     |> ORDER BY Key DESC
+     |> SELECT Key
+   )
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.Key#5 AS Key [INT64]
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.Key#5]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=[KeyValue.Key#1]
+      | |   +-input_scan=
+      | |     +-OrderByScan
+      | |       +-column_list=[KeyValue.Key#1]
+      | |       +-input_scan=
+      | |       | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+      | |       +-order_by_item_list=
+      | |         +-OrderByItem
+      | |           +-column_ref=
+      | |             +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+      | +-output_column_list=[KeyValue.Key#1]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=[KeyValue.Key#3]
+        |   +-input_scan=
+        |     +-OrderByScan
+        |       +-column_list=[KeyValue.Key#3]
+        |       +-input_scan=
+        |       | +-TableScan(column_list=[KeyValue.Key#3], table=KeyValue, column_index_list=[0])
+        |       +-order_by_item_list=
+        |         +-OrderByItem
+        |           +-column_ref=
+        |           | +-ColumnRef(type=INT64, column=KeyValue.Key#3)
+        |           +-is_descending=TRUE
+        +-output_column_list=[KeyValue.Key#3]
+==
+
+# Pipe set operation with ORDER BY, LIMIT, and pass-through ProjectScan.
+FROM KeyValue
+|> ORDER BY Key
+|> LIMIT 5
+|> SELECT Key
+|> UNION ALL (
+     FROM KeyValue
+     |> ORDER BY Key DESC
+     |> LIMIT 5
+     |> SELECT Key
+   )
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.Key#5 AS Key [INT64]
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.Key#5]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=[KeyValue.Key#1]
+      | |   +-input_scan=
+      | |     +-LimitOffsetScan
+      | |       +-column_list=[KeyValue.Key#1]
+      | |       +-input_scan=
+      | |       | +-OrderByScan
+      | |       |   +-column_list=[KeyValue.Key#1]
+      | |       |   +-is_ordered=TRUE
+      | |       |   +-input_scan=
+      | |       |   | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+      | |       |   +-order_by_item_list=
+      | |       |     +-OrderByItem
+      | |       |       +-column_ref=
+      | |       |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+      | |       +-limit=
+      | |         +-Literal(type=INT64, value=5)
+      | +-output_column_list=[KeyValue.Key#1]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=[KeyValue.Key#3]
+        |   +-input_scan=
+        |     +-LimitOffsetScan
+        |       +-column_list=[KeyValue.Key#3]
+        |       +-input_scan=
+        |       | +-OrderByScan
+        |       |   +-column_list=[KeyValue.Key#3]
+        |       |   +-is_ordered=TRUE
+        |       |   +-input_scan=
+        |       |   | +-TableScan(column_list=[KeyValue.Key#3], table=KeyValue, column_index_list=[0])
+        |       |   +-order_by_item_list=
+        |       |     +-OrderByItem
+        |       |       +-column_ref=
+        |       |       | +-ColumnRef(type=INT64, column=KeyValue.Key#3)
+        |       |       +-is_descending=TRUE
+        |       +-limit=
+        |         +-Literal(type=INT64, value=5)
+        +-output_column_list=[KeyValue.Key#3]
+==
+
+# Pipe set operation with ORDER BY, LOG, and pass-through ProjectScan.
+[language_features=MAXIMUM,+PIPES,+PIPE_LOG]
+FROM KeyValue
+|> ORDER BY Key
+|> LOG
+|> SELECT Key
+|> UNION ALL (
+     FROM KeyValue
+     |> SELECT Key
+   )
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.Key#5 AS Key [INT64]
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.Key#5]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=[KeyValue.Key#1]
+      | |   +-input_scan=
+      | |     +-LogScan
+      | |       +-column_list=KeyValue.[Key#1, Value#2]
+      | |       +-input_scan=
+      | |       | +-OrderByScan
+      | |       |   +-column_list=KeyValue.[Key#1, Value#2]
+      | |       |   +-is_ordered=TRUE
+      | |       |   +-input_scan=
+      | |       |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+      | |       |   +-order_by_item_list=
+      | |       |     +-OrderByItem
+      | |       |       +-column_ref=
+      | |       |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+      | |       +-subpipeline=
+      | |       | +-Subpipeline
+      | |       |   +-scan=
+      | |       |     +-SubpipelineInputScan(column_list=KeyValue.[Key#1, Value#2], is_ordered=TRUE)
+      | |       +-output_schema=
+      | |         +-OutputSchema
+      | |           +-output_column_list=
+      | |             +-KeyValue.Key#1 AS Key [INT64]
+      | |             +-KeyValue.Value#2 AS Value [STRING]
+      | +-output_column_list=[KeyValue.Key#1]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=[KeyValue.Key#3]
+        |   +-input_scan=
+        |     +-TableScan(column_list=[KeyValue.Key#3], table=KeyValue, column_index_list=[0])
+        +-output_column_list=[KeyValue.Key#3]
+==
+
+# Pipe set operation with type coercion (cast wrapper ProjectScan over
+# OrderByScan).
+FROM TestTable
+|> SELECT key
+|> ORDER BY key
+|> UNION ALL (
+     FROM KeyValue
+     |> SELECT Key
+   )
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.key#6 AS key [INT64]
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.key#6]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=[$union_all1_cast.key#7]
+      | |   +-expr_list=
+      | |   | +-key#7 :=
+      | |   |   +-Cast(INT32 -> INT64)
+      | |   |     +-ColumnRef(type=INT32, column=TestTable.key#1)
+      | |   +-input_scan=
+      | |     +-OrderByScan
+      | |       +-column_list=[TestTable.key#1]
+      | |       +-input_scan=
+      | |       | +-ProjectScan
+      | |       |   +-column_list=[TestTable.key#1]
+      | |       |   +-input_scan=
+      | |       |     +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+      | |       +-order_by_item_list=
+      | |         +-OrderByItem
+      | |           +-column_ref=
+      | |             +-ColumnRef(type=INT32, column=TestTable.key#1)
+      | +-output_column_list=[$union_all1_cast.key#7]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=[KeyValue.Key#4]
+        |   +-input_scan=
+        |     +-TableScan(column_list=[KeyValue.Key#4], table=KeyValue, column_index_list=[0])
+        +-output_column_list=[KeyValue.Key#4]
+==
+
+# Pipe RECURSIVE UNION with ORDER BY and ORDER BY ... LIMIT on the pipe input.
+FROM KeyValue
+|> ORDER BY Key
+|> SELECT Key
+|> RECURSIVE UNION ALL (
+     |> WHERE false
+   )
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.Key#3 AS Key [INT64]
++-query=
+  +-RecursiveScan
+    +-column_list=[$union_all.Key#3]
+    +-op_type=UNION_ALL
+    +-non_recursive_term=
+    | +-SetOperationItem
+    |   +-scan=
+    |   | +-ProjectScan
+    |   |   +-column_list=[KeyValue.Key#1]
+    |   |   +-input_scan=
+    |   |     +-OrderByScan
+    |   |       +-column_list=[KeyValue.Key#1]
+    |   |       +-input_scan=
+    |   |       | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+    |   |       +-order_by_item_list=
+    |   |         +-OrderByItem
+    |   |           +-column_ref=
+    |   |             +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    |   +-output_column_list=[KeyValue.Key#1]
+    +-recursive_term=
+      +-SetOperationItem
+        +-scan=
+        | +-FilterScan
+        |   +-column_list=[$pipe_recursive_union.Key#4]
+        |   +-input_scan=
+        |   | +-RecursiveRefScan(column_list=[$pipe_recursive_union.Key#4])
+        |   +-filter_expr=
+        |     +-Literal(type=BOOL, value=false)
+        +-output_column_list=[$pipe_recursive_union.Key#4]
+==
+
+FROM KeyValue
+|> ORDER BY Key
+|> LIMIT 5
+|> SELECT Key
+|> RECURSIVE UNION ALL (
+     |> WHERE false
+   )
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.Key#3 AS Key [INT64]
++-query=
+  +-RecursiveScan
+    +-column_list=[$union_all.Key#3]
+    +-op_type=UNION_ALL
+    +-non_recursive_term=
+    | +-SetOperationItem
+    |   +-scan=
+    |   | +-ProjectScan
+    |   |   +-column_list=[KeyValue.Key#1]
+    |   |   +-input_scan=
+    |   |     +-LimitOffsetScan
+    |   |       +-column_list=[KeyValue.Key#1]
+    |   |       +-input_scan=
+    |   |       | +-OrderByScan
+    |   |       |   +-column_list=[KeyValue.Key#1]
+    |   |       |   +-is_ordered=TRUE
+    |   |       |   +-input_scan=
+    |   |       |   | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+    |   |       |   +-order_by_item_list=
+    |   |       |     +-OrderByItem
+    |   |       |       +-column_ref=
+    |   |       |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    |   |       +-limit=
+    |   |         +-Literal(type=INT64, value=5)
+    |   +-output_column_list=[KeyValue.Key#1]
+    +-recursive_term=
+      +-SetOperationItem
+        +-scan=
+        | +-FilterScan
+        |   +-column_list=[$pipe_recursive_union.Key#4]
+        |   +-input_scan=
+        |   | +-RecursiveRefScan(column_list=[$pipe_recursive_union.Key#4])
+        |   +-filter_expr=
+        |     +-Literal(type=BOOL, value=false)
+        +-output_column_list=[$pipe_recursive_union.Key#4]
+==
+
+# Pipe WITH CTE subqueries with pass-through ProjectScan (EXTEND and
+# column-pruning SELECT).
+FROM KeyValue
+|> WITH q1 AS (
+     FROM KeyValue
+     |> ORDER BY Key
+     |> EXTEND Key + 1 AS k2
+   ),
+   q2 AS (
+     FROM KeyValue
+     |> ORDER BY Value
+     |> SELECT Key
+   )
+|> JOIN q1 USING (Key)
+|> JOIN q2 USING (Key)
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
+| +-q1.Value#9 AS Value [STRING]
+| +-q1.k2#10 AS k2 [INT64]
++-query=
+  +-WithScan
+    +-column_list=[KeyValue.Key#1, KeyValue.Value#2, q1.Key#8, q1.Value#9, q1.k2#10, q2.Key#11]
+    +-with_entry_list=
+    | +-WithEntry
+    | | +-with_query_name="q1"
+    | | +-with_subquery=
+    | |   +-ProjectScan
+    | |     +-column_list=[KeyValue.Key#3, KeyValue.Value#4, $pipe_extend.k2#5]
+    | |     +-is_ordered=TRUE
+    | |     +-expr_list=
+    | |     | +-k2#5 :=
+    | |     |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    | |     |     +-ColumnRef(type=INT64, column=KeyValue.Key#3)
+    | |     |     +-Literal(type=INT64, value=1)
+    | |     +-input_scan=
+    | |       +-OrderByScan
+    | |         +-column_list=KeyValue.[Key#3, Value#4]
+    | |         +-is_ordered=TRUE
+    | |         +-input_scan=
+    | |         | +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1])
+    | |         +-order_by_item_list=
+    | |           +-OrderByItem
+    | |             +-column_ref=
+    | |               +-ColumnRef(type=INT64, column=KeyValue.Key#3)
+    | +-WithEntry
+    |   +-with_query_name="q2"
+    |   +-with_subquery=
+    |     +-ProjectScan
+    |       +-column_list=[KeyValue.Key#6]
+    |       +-is_ordered=TRUE
+    |       +-input_scan=
+    |         +-OrderByScan
+    |           +-column_list=KeyValue.[Key#6, Value#7]
+    |           +-is_ordered=TRUE
+    |           +-input_scan=
+    |           | +-TableScan(column_list=KeyValue.[Key#6, Value#7], table=KeyValue, column_index_list=[0, 1])
+    |           +-order_by_item_list=
+    |             +-OrderByItem
+    |               +-column_ref=
+    |                 +-ColumnRef(type=STRING, column=KeyValue.Value#7)
+    +-query=
+      +-JoinScan
+        +-column_list=[KeyValue.Key#1, KeyValue.Value#2, q1.Key#8, q1.Value#9, q1.k2#10, q2.Key#11]
+        +-left_scan=
+        | +-JoinScan
+        |   +-column_list=[KeyValue.Key#1, KeyValue.Value#2, q1.Key#8, q1.Value#9, q1.k2#10]
+        |   +-left_scan=
+        |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+        |   +-right_scan=
+        |   | +-WithRefScan(column_list=q1.[Key#8, Value#9, k2#10], with_query_name="q1")
+        |   +-join_expr=
+        |   | +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+        |   |   +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        |   |   +-ColumnRef(type=INT64, column=q1.Key#8)
+        |   +-has_using=TRUE
+        +-right_scan=
+        | +-WithRefScan(column_list=[q2.Key#11], with_query_name="q2")
+        +-join_expr=
+        | +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+        |   +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        |   +-ColumnRef(type=INT64, column=q2.Key#11)
+        +-has_using=TRUE
+==
+
+# Pipe WITH CTE subquery with ORDER BY and LIMIT.
+FROM KeyValue
+|> WITH q AS (
+     FROM KeyValue
+     |> ORDER BY Key
+     |> LIMIT 5
+     |> EXTEND Key + 1 AS k2
+   )
+|> JOIN q USING (Key)
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
+| +-q.Value#7 AS Value [STRING]
+| +-q.k2#8 AS k2 [INT64]
++-query=
+  +-WithScan
+    +-column_list=[KeyValue.Key#1, KeyValue.Value#2, q.Key#6, q.Value#7, q.k2#8]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="q"
+    |   +-with_subquery=
+    |     +-ProjectScan
+    |       +-column_list=[KeyValue.Key#3, KeyValue.Value#4, $pipe_extend.k2#5]
+    |       +-is_ordered=TRUE
+    |       +-expr_list=
+    |       | +-k2#5 :=
+    |       |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |       |     +-ColumnRef(type=INT64, column=KeyValue.Key#3)
+    |       |     +-Literal(type=INT64, value=1)
+    |       +-input_scan=
+    |         +-LimitOffsetScan
+    |           +-column_list=KeyValue.[Key#3, Value#4]
+    |           +-is_ordered=TRUE
+    |           +-input_scan=
+    |           | +-OrderByScan
+    |           |   +-column_list=KeyValue.[Key#3, Value#4]
+    |           |   +-is_ordered=TRUE
+    |           |   +-input_scan=
+    |           |   | +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1])
+    |           |   +-order_by_item_list=
+    |           |     +-OrderByItem
+    |           |       +-column_ref=
+    |           |         +-ColumnRef(type=INT64, column=KeyValue.Key#3)
+    |           +-limit=
+    |             +-Literal(type=INT64, value=5)
+    +-query=
+      +-JoinScan
+        +-column_list=[KeyValue.Key#1, KeyValue.Value#2, q.Key#6, q.Value#7, q.k2#8]
+        +-left_scan=
+        | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+        +-right_scan=
+        | +-WithRefScan(column_list=q.[Key#6, Value#7, k2#8], with_query_name="q")
+        +-join_expr=
+        | +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+        |   +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        |   +-ColumnRef(type=INT64, column=q.Key#6)
+        +-has_using=TRUE
+==
+
+# Pipe WITH CTE subquery with ORDER BY and LOG.
+[language_features=MAXIMUM,+PIPES,+PIPE_LOG]
+FROM KeyValue
+|> WITH q AS (
+     FROM KeyValue
+     |> ORDER BY Key
+     |> LOG
+     |> SELECT Key
+   )
+|> JOIN q USING (Key)
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
++-query=
+  +-WithScan
+    +-column_list=[KeyValue.Key#1, KeyValue.Value#2, q.Key#5]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="q"
+    |   +-with_subquery=
+    |     +-ProjectScan
+    |       +-column_list=[KeyValue.Key#3]
+    |       +-is_ordered=TRUE
+    |       +-input_scan=
+    |         +-LogScan
+    |           +-column_list=KeyValue.[Key#3, Value#4]
+    |           +-is_ordered=TRUE
+    |           +-input_scan=
+    |           | +-OrderByScan
+    |           |   +-column_list=KeyValue.[Key#3, Value#4]
+    |           |   +-is_ordered=TRUE
+    |           |   +-input_scan=
+    |           |   | +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1])
+    |           |   +-order_by_item_list=
+    |           |     +-OrderByItem
+    |           |       +-column_ref=
+    |           |         +-ColumnRef(type=INT64, column=KeyValue.Key#3)
+    |           +-subpipeline=
+    |           | +-Subpipeline
+    |           |   +-scan=
+    |           |     +-SubpipelineInputScan(column_list=KeyValue.[Key#3, Value#4], is_ordered=TRUE)
+    |           +-output_schema=
+    |             +-OutputSchema
+    |               +-output_column_list=
+    |                 +-KeyValue.Key#3 AS Key [INT64]
+    |                 +-KeyValue.Value#4 AS Value [STRING]
+    +-query=
+      +-JoinScan
+        +-column_list=[KeyValue.Key#1, KeyValue.Value#2, q.Key#5]
+        +-left_scan=
+        | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+        +-right_scan=
+        | +-WithRefScan(column_list=[q.Key#5], with_query_name="q")
+        +-join_expr=
+        | +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+        |   +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        |   +-ColumnRef(type=INT64, column=q.Key#5)
+        +-has_using=TRUE
+==
+
+# Pipe WITH CTE subquery with IF.
+[language_features=MAXIMUM,+PIPES,+PIPE_IF]
+[no_enable_literal_replacement]
+FROM KeyValue
+|> WITH q AS (
+     FROM KeyValue
+     |> IF true THEN (
+          |> ORDER BY Key
+          |> EXTEND Key + 1 AS k2
+        )
+   )
+|> JOIN q USING (Key)
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
+| +-q.Value#7 AS Value [STRING]
+| +-q.k2#8 AS k2 [INT64]
++-query=
+  +-WithScan
+    +-column_list=[KeyValue.Key#1, KeyValue.Value#2, q.Key#6, q.Value#7, q.k2#8]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="q"
+    |   +-with_subquery=
+    |     +-PipeIfScan
+    |       +-column_list=[KeyValue.Key#3, KeyValue.Value#4, $pipe_extend.k2#5]
+    |       +-is_ordered=TRUE
+    |       +-input_scan=
+    |       | +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1])
+    |       +-selected_case=0
+    |       +-if_case_list=
+    |         +-PipeIfCase
+    |           +-condition=
+    |           | +-Literal(type=BOOL, value=true)
+    |           +-subpipeline_sql="(\n          |> ORDER BY Key\n          |> EXTEND Key + 1 AS k2\n        )"
+    |           +-subpipeline=
+    |             +-Subpipeline
+    |               +-scan=
+    |                 +-ProjectScan
+    |                   +-column_list=[KeyValue.Key#3, KeyValue.Value#4, $pipe_extend.k2#5]
+    |                   +-is_ordered=TRUE
+    |                   +-expr_list=
+    |                   | +-k2#5 :=
+    |                   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |                   |     +-ColumnRef(type=INT64, column=KeyValue.Key#3)
+    |                   |     +-Literal(type=INT64, value=1)
+    |                   +-input_scan=
+    |                     +-OrderByScan
+    |                       +-column_list=KeyValue.[Key#3, Value#4]
+    |                       +-is_ordered=TRUE
+    |                       +-input_scan=
+    |                       | +-SubpipelineInputScan(column_list=KeyValue.[Key#3, Value#4])
+    |                       +-order_by_item_list=
+    |                         +-OrderByItem
+    |                           +-column_ref=
+    |                             +-ColumnRef(type=INT64, column=KeyValue.Key#3)
+    +-query=
+      +-JoinScan
+        +-column_list=[KeyValue.Key#1, KeyValue.Value#2, q.Key#6, q.Value#7, q.k2#8]
+        +-left_scan=
+        | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+        +-right_scan=
+        | +-WithRefScan(column_list=q.[Key#6, Value#7, k2#8], with_query_name="q")
+        +-join_expr=
+        | +-FunctionCall(GoogleSQL:$equal(INT64, INT64) -> BOOL)
+        |   +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+        |   +-ColumnRef(type=INT64, column=q.Key#6)
+        +-has_using=TRUE
+==
+
+# Pipe WITH CTE subquery where pseudo-column pruning adds a ProjectScan above
+# OrderByScan.
+FROM KeyValue
+|> WITH q AS (
+     FROM PassthroughTableWithPseudoColumn
+     |> ORDER BY _PSEUDO
+   )
+|> CROSS JOIN q
+--
+QueryStmt
++-output_column_list=
+| +-KeyValue.Key#1 AS Key [INT64]
+| +-KeyValue.Value#2 AS Value [STRING]
+| +-q.b#5 AS b [INT64]
++-query=
+  +-WithScan
+    +-column_list=[KeyValue.Key#1, KeyValue.Value#2, q.b#5]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="q"
+    |   +-with_subquery=
+    |     +-ProjectScan
+    |       +-column_list=[PassthroughTableWithPseudoColumn.b#3]
+    |       +-is_ordered=TRUE
+    |       +-input_scan=
+    |         +-OrderByScan
+    |           +-column_list=PassthroughTableWithPseudoColumn.[b#3, _PSEUDO#4]
+    |           +-is_ordered=TRUE
+    |           +-input_scan=
+    |           | +-TableScan(column_list=PassthroughTableWithPseudoColumn.[b#3, _PSEUDO#4], table=PassthroughTableWithPseudoColumn, column_index_list=[0, 1])
+    |           +-order_by_item_list=
+    |             +-OrderByItem
+    |               +-column_ref=
+    |                 +-ColumnRef(type=INT64, column=PassthroughTableWithPseudoColumn._PSEUDO#4)
+    +-query=
+      +-JoinScan
+        +-column_list=[KeyValue.Key#1, KeyValue.Value#2, q.b#5]
+        +-left_scan=
+        | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+        +-right_scan=
+          +-WithRefScan(column_list=[q.b#5], with_query_name="q")
+==
+
+# WITH CTE subquery with ORDER BY and LIMIT where pseudo-column pruning adds a
+# ProjectScan above LimitOffsetScan.
+WITH q AS (
+  FROM PassthroughTableWithPseudoColumn
+  |> ORDER BY _PSEUDO
+  |> LIMIT 5
+)
+SELECT * FROM q
+--
+QueryStmt
++-output_column_list=
+| +-q.b#3 AS b [INT64]
++-query=
+  +-WithScan
+    +-column_list=[q.b#3]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="q"
+    |   +-with_subquery=
+    |     +-ProjectScan
+    |       +-column_list=[PassthroughTableWithPseudoColumn.b#1]
+    |       +-is_ordered=TRUE
+    |       +-input_scan=
+    |         +-LimitOffsetScan
+    |           +-column_list=PassthroughTableWithPseudoColumn.[b#1, _PSEUDO#2]
+    |           +-is_ordered=TRUE
+    |           +-input_scan=
+    |           | +-OrderByScan
+    |           |   +-column_list=PassthroughTableWithPseudoColumn.[b#1, _PSEUDO#2]
+    |           |   +-is_ordered=TRUE
+    |           |   +-input_scan=
+    |           |   | +-TableScan(column_list=PassthroughTableWithPseudoColumn.[b#1, _PSEUDO#2], table=PassthroughTableWithPseudoColumn, column_index_list=[0, 1])
+    |           |   +-order_by_item_list=
+    |           |     +-OrderByItem
+    |           |       +-column_ref=
+    |           |         +-ColumnRef(type=INT64, column=PassthroughTableWithPseudoColumn._PSEUDO#2)
+    |           +-limit=
+    |             +-Literal(type=INT64, value=5)
+    +-query=
+      +-ProjectScan
+        +-column_list=[q.b#3]
+        +-input_scan=
+          +-WithRefScan(column_list=[q.b#3], with_query_name="q")

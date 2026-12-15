@@ -61,6 +61,7 @@
 #include "googlesql/public/types/declarative_type.h"
 #include "googlesql/public/types/enum_type.h"
 #include "googlesql/public/types/proto_type.h"
+#include "googlesql/public/types/row_type.h"
 #include "googlesql/public/types/struct_type.h"
 #include "googlesql/public/types/type_factory.h"
 #include "googlesql/public/value.h"
@@ -3324,8 +3325,8 @@ TEST(AnalyzerTest, RowTypeRewriterRewritesIsNullRowSignature) {
   options.mutable_language()->EnableLanguageFeature(FEATURE_ROW_TYPE);
   catalog.AddBuiltinFunctions(BuiltinFunctionOptions(options.language()));
 
-  auto find_is_null_context_id =
-      [&](bool enable_rewrite) -> absl::StatusOr<int64_t> {
+  auto find_is_null_signature =
+      [&](bool enable_rewrite) -> absl::StatusOr<FunctionSignature> {
     options.enable_rewrite(ResolvedASTRewrite::REWRITE_ROW_TYPE,
                            enable_rewrite);
     std::unique_ptr<const AnalyzerOutput> output;
@@ -3342,13 +3343,19 @@ TEST(AnalyzerTest, RowTypeRewriterRewritesIsNullRowSignature) {
       return absl::FailedPreconditionError(
           "Expected exactly one function call");
     }
-    return calls[0]->GetAs<ResolvedFunctionCall>()->signature().context_id();
+    return calls[0]->GetAs<ResolvedFunctionCall>()->signature();
   };
 
-  EXPECT_THAT(find_is_null_context_id(/*enable_rewrite=*/false),
-              IsOkAndHolds(FN_IS_NULL_ROW));
-  EXPECT_THAT(find_is_null_context_id(/*enable_rewrite=*/true),
-              IsOkAndHolds(FN_IS_NULL));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(FunctionSignature unrewritten_sig,
+                       find_is_null_signature(/*enable_rewrite=*/false));
+  EXPECT_EQ(unrewritten_sig.context_id(), FN_IS_NULL_ROW);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(FunctionSignature rewritten_sig,
+                       find_is_null_signature(/*enable_rewrite=*/true));
+  EXPECT_EQ(rewritten_sig.context_id(), FN_IS_NULL);
+  EXPECT_EQ(rewritten_sig.result_type().original_kind(), ARG_KIND_EXPR_FIXED);
+  ASSERT_EQ(rewritten_sig.NumConcreteArguments(), 1);
+  EXPECT_EQ(rewritten_sig.argument(0).original_kind(), ARG_KIND_EXPR_ANY_1);
 }
 
 TEST(AnalyzerTest,
@@ -3392,6 +3399,62 @@ TEST(AnalyzerTest,
   const auto* rewritten_scan = table_scans[0]->GetAs<ResolvedTableScan>();
   EXPECT_EQ(rewritten_scan->table()->Name(), "T1");
   EXPECT_FALSE(rewritten_scan->read_as_row_type());
+}
+
+TEST(AnalyzerTest, RowTypeRewriterPreservesOriginalKindOnTableRefFunctionCall) {
+  TypeFactory type_factory;
+  SimpleCatalog catalog("test_catalog", &type_factory);
+
+  auto t2 = std::make_unique<SimpleTable>(
+      "T2", std::vector<SimpleTable::NameAndType>{
+                {"c2", type_factory.get_int64()},
+                {"name", type_factory.get_string()}});
+  auto t1 = std::make_unique<SimpleTable>(
+      "T1",
+      std::vector<SimpleTable::NameAndType>{{"c1", type_factory.get_int64()}});
+
+  const TableRefType* multi_row_table_ref = nullptr;
+  GOOGLESQL_ASSERT_OK(type_factory.MakeTableType(
+      t2.get(), t2->FullName(), /*multi_row=*/true,
+      /*bound_columns=*/{t2->GetColumn(0)}, t1.get(),
+      /*bound_source_columns=*/{t1->GetColumn(0)}, &multi_row_table_ref));
+  GOOGLESQL_ASSERT_OK(t1->AddColumn(
+      std::make_unique<SimpleColumn>("T1", "multi_ref", multi_row_table_ref)));
+
+  catalog.AddOwnedTable(std::move(t1));
+  catalog.AddOwnedTable(std::move(t2));
+
+  AnalyzerOptions options;
+  options.mutable_language()->EnableMaximumLanguageFeaturesForDevelopment();
+  options.mutable_language()->EnableLanguageFeature(FEATURE_ROW_TYPE);
+  options.mutable_language()->EnableLanguageFeature(FEATURE_TABLE_TYPE);
+  options.enable_rewrite(ResolvedASTRewrite::REWRITE_FLATTEN, true);
+  options.enable_rewrite(ResolvedASTRewrite::REWRITE_ROW_TYPE, true);
+  catalog.AddBuiltinFunctions(BuiltinFunctionOptions(options.language()));
+
+  // FLATTEN lowers `t1.multi_ref` through an `FN_IS_NULL(TABLE<ROW<T2>>)` call,
+  // exercising `MapFunctionArgumentType` without the `RowType` special case.
+  std::unique_ptr<const AnalyzerOutput> output;
+  GOOGLESQL_ASSERT_OK(AnalyzeStatement("SELECT FLATTEN(t1.multi_ref.name) FROM T1 AS t1",
+                             options, &catalog, &type_factory, &output));
+
+  std::vector<const ResolvedNode*> calls;
+  output->resolved_statement()->GetDescendantsSatisfying(
+      &ResolvedNode::Is<ResolvedFunctionCall>, &calls);
+  std::vector<const ResolvedFunctionCall*> is_null_calls;
+  for (const ResolvedNode* call : calls) {
+    const auto* fn_call = call->GetAs<ResolvedFunctionCall>();
+    if (fn_call->signature().context_id() == FN_IS_NULL) {
+      is_null_calls.push_back(fn_call);
+    }
+  }
+  ASSERT_EQ(is_null_calls.size(), 1);
+  const FunctionSignature& signature = is_null_calls[0]->signature();
+  EXPECT_EQ(signature.context_id(), FN_IS_NULL);
+  EXPECT_EQ(signature.result_type().original_kind(), ARG_KIND_EXPR_FIXED);
+  ASSERT_EQ(signature.NumConcreteArguments(), 1);
+  EXPECT_EQ(signature.argument(0).original_kind(), ARG_KIND_EXPR_ANY_1);
+  EXPECT_FALSE(signature.argument(0).type()->IsRowOrTable());
 }
 
 }  // namespace googlesql

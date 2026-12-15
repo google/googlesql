@@ -24,8 +24,6 @@ option java_package = "com.google.googlesql.functions";
 option java_outer_classname = "GoogleSQLArraySortEnums";
 
 // Enums that define sorting behavior in ARRAY_SORT.
-// SORT_ORDER and NULL_ORDER can only be used as specific function call
-// arguments, instead of standalone expressions.
 // See (broken link).
 message ArraySortEnums {
   // Defines the sort direction (ascending or descending) of an array.

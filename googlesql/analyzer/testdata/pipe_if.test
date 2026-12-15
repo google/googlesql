@@ -692,7 +692,7 @@ QueryStmt
     |     |       +-FilterScan
     |     |         +-column_list=KeyValue.[Key#1, Value#2]
     |     |         +-input_scan=
-    |     |         | +-SubpipelineInputScan(column_list=KeyValue.[Key#1, Value#2], is_ordered=TRUE)
+    |     |         | +-SubpipelineInputScan(column_list=KeyValue.[Key#1, Value#2])
     |     |         +-filter_expr=
     |     |           +-Literal(type=BOOL, value=true)
     |     +-PipeIfCase
@@ -736,7 +736,7 @@ QueryStmt
     |     |       +-FilterScan
     |     |         +-column_list=KeyValue.[Key#1, Value#2]
     |     |         +-input_scan=
-    |     |         | +-SubpipelineInputScan(column_list=KeyValue.[Key#1, Value#2], is_ordered=TRUE)
+    |     |         | +-SubpipelineInputScan(column_list=KeyValue.[Key#1, Value#2])
     |     |         +-filter_expr=
     |     |           +-Literal(type=BOOL, value=true)
     |     +-PipeIfCase

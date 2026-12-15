@@ -268,6 +268,7 @@ absl::Status GetBuiltinFunctionsAndTypes(
   GetArrayTransformFunctions(&type_factory, options, &functions);
   GetArrayReduceFunctions(&type_factory, options, &functions);
   GetArrayIncludesFunctions(&type_factory, options, &functions);
+  GOOGLESQL_RETURN_IF_ERROR(GetArraySortFunctions(&type_factory, options, &functions));
   GetElementWiseAggregationFunctions(&type_factory, options, &functions);
   GOOGLESQL_RETURN_IF_ERROR(
       GetArrayFindFunctions(&type_factory, options, &functions, &types));

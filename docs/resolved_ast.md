@@ -102,6 +102,7 @@ Additional non-generated classes that are documented separately:
       <a id="ResolvedCheckConstraint-toc" href="#ResolvedCheckConstraint">ResolvedCheckConstraint</a>
       <a id="ResolvedForeignKey-toc" href="#ResolvedForeignKey">ResolvedForeignKey</a>
       <a id="ResolvedPrimaryKey-toc" href="#ResolvedPrimaryKey">ResolvedPrimaryKey</a>
+    <a id="ResolvedContextShift-toc" href="#ResolvedContextShift">ResolvedContextShift</a>
     <a id="ResolvedCreateModelAliasedQuery-toc" href="#ResolvedCreateModelAliasedQuery">ResolvedCreateModelAliasedQuery</a>
     <a id="ResolvedDMLValue-toc" href="#ResolvedDMLValue">ResolvedDMLValue</a>
     <a id="ResolvedDescriptor-toc" href="#ResolvedDescriptor">ResolvedDescriptor</a>
@@ -175,6 +176,7 @@ Additional non-generated classes that are documented separately:
     <a id="ResolvedReturningClause-toc" href="#ResolvedReturningClause">ResolvedReturningClause</a>
     <a id="ResolvedSequence-toc" href="#ResolvedSequence">ResolvedSequence</a>
     <a id="ResolvedSetOperationItem-toc" href="#ResolvedSetOperationItem">ResolvedSetOperationItem</a>
+    <a id="ResolvedShiftedColumn-toc" href="#ResolvedShiftedColumn">ResolvedShiftedColumn</a>
     <a id="ResolvedStringWithLocation-toc" href="#ResolvedStringWithLocation">ResolvedStringWithLocation</a>
     <a id="ResolvedSubpipeline-toc" href="#ResolvedSubpipeline">ResolvedSubpipeline</a>
     <a id="ResolvedTableAndColumnInfo-toc" href="#ResolvedTableAndColumnInfo">ResolvedTableAndColumnInfo</a>
@@ -194,6 +196,7 @@ Additional non-generated classes that are documented separately:
   <a id="ResolvedExpr-toc" href="#ResolvedExpr">ResolvedExpr</a>
     <a id="ResolvedArgumentRef-toc" href="#ResolvedArgumentRef">ResolvedArgumentRef</a>
     <a id="ResolvedArrayAggregate-toc" href="#ResolvedArrayAggregate">ResolvedArrayAggregate</a>
+    <a id="ResolvedArraySortExpr-toc" href="#ResolvedArraySortExpr">ResolvedArraySortExpr</a>
     <a id="ResolvedCast-toc" href="#ResolvedCast">ResolvedCast</a>
     <a id="ResolvedCatalogColumnRef-toc" href="#ResolvedCatalogColumnRef">ResolvedCatalogColumnRef</a>
     <a id="ResolvedColumnRef-toc" href="#ResolvedColumnRef">ResolvedColumnRef</a>
@@ -877,6 +880,70 @@ class ResolvedNonScalarFunctionCallBase : public <a href="#ResolvedFunctionCallB
 };
 </code></pre></p>
 
+### ResolvedShiftedColumn
+<a id="ResolvedShiftedColumn"></a>
+
+<a href="#ResolvedNode">ResolvedNode</a> &rsaquo; <a href="#ResolvedArgument">ResolvedArgument</a>  &rsaquo; ResolvedShiftedColumn
+ &nbsp;(<a href="#ResolvedShiftedColumn-toc">tree</a>)
+
+<p><pre><code class="lang-c++"><font color="brown">// Represents one shifted column inside a <a href="#ResolvedContextShift">ResolvedContextShift</a>
+// (context-shifting `AT (...)` clause), enabled by
+// FEATURE_MEASURE_CONTEXT_SHIFT.
+//
+// For example, in `AT (shifted.year = year - 1)`, `original_column` refers
+// to `year` and `column` is the new column representing `shifted.year`.
+//
+// `column`: A new column created by this node that represents the shifted
+// value of `original_column` inside `<a href="#ResolvedContextShift">ResolvedContextShift</a>.shift_predicate`.
+//
+// `original_column`: Non-null expression identifying the column being
+// shifted. Must be a non-correlated <a href="#ResolvedColumnRef">ResolvedColumnRef</a>, a
+// <a href="#ResolvedExpressionColumn">ResolvedExpressionColumn</a> (in standalone expressions), or a chain of
+// <a href="#ResolvedGetRowField">ResolvedGetRowField</a> nodes over one. Its type equals the type of `column`.</font>
+class ResolvedShiftedColumn : public <a href="#ResolvedArgument">ResolvedArgument</a> {
+  static const ResolvedNodeKind TYPE = RESOLVED_SHIFTED_COLUMN;
+
+  const <a href="#ResolvedColumn">ResolvedColumn</a>&amp; column() const;
+
+  const <a href="#ResolvedExpr">ResolvedExpr</a>* original_column() const;
+};
+</code></pre></p>
+
+### ResolvedContextShift
+<a id="ResolvedContextShift"></a>
+
+<a href="#ResolvedNode">ResolvedNode</a> &rsaquo; <a href="#ResolvedArgument">ResolvedArgument</a>  &rsaquo; ResolvedContextShift
+ &nbsp;(<a href="#ResolvedContextShift-toc">tree</a>)
+
+<p><pre><code class="lang-c++"><font color="brown">// Represents a context-shifting clause (`AT (...)`) on an aggregate
+// function call, enabled by FEATURE_MEASURE_CONTEXT_SHIFT. See
+// (broken link).
+//
+// Shifts the aggregation context along the columns in `shifted_column_list`
+// according to `shift_predicate`, while keeping unshifted columns fixed.
+// For example, `AGG(revenue) AT (shifted.year = year - 1)` evaluates
+// `revenue` at the previous year while keeping other grouping dimensions
+// unchanged.
+//
+// `shifted_column_list`: Non-empty list of columns being shifted. Each entry
+// maps an original column to a new shifted column visible only inside
+// `shift_predicate`.
+//
+// `shift_predicate`: Non-null scalar boolean expression defining the shift
+// condition (e.g., `shifted.year = year - 1`). <a href="#Resolved">Resolved</a> against the
+// aggregation&#39;s pre-grouping input plus `shifted_column_list`. Correlated
+// column references are not allowed.</font>
+class ResolvedContextShift : public <a href="#ResolvedArgument">ResolvedArgument</a> {
+  static const ResolvedNodeKind TYPE = RESOLVED_CONTEXT_SHIFT;
+
+  const std::vector&lt;std::unique_ptr&lt;const <a href="#ResolvedShiftedColumn">ResolvedShiftedColumn</a>&gt;&gt;&amp; shifted_column_list() const;
+  int shifted_column_list_size() const;
+  const <a href="#ResolvedShiftedColumn">ResolvedShiftedColumn</a>* shifted_column_list(int i) const;
+
+  const <a href="#ResolvedExpr">ResolvedExpr</a>* shift_predicate() const;
+};
+</code></pre></p>
+
 ### ResolvedAggregateFunctionCall
 <a id="ResolvedAggregateFunctionCall"></a>
 
@@ -973,6 +1040,18 @@ class ResolvedAggregateFunctionCall : public <a href="#ResolvedNonScalarFunction
   // the `group_by_list` and `group_by_aggregate_list`. Allowed only
   // when FEATURE_AGGREGATE_FILTERING is enabled.</font>
   const <a href="#ResolvedExpr">ResolvedExpr</a>* having_expr() const;
+
+<font color="brown">  // The context-shifting clause (`AT (...)`), enabled by
+  // FEATURE_MEASURE_CONTEXT_SHIFT. Allowed on:
+  //   - The builtin AGG function in queries (e.g.,
+  //     `AGG(m) AT (shifted.year = year - 1)`).
+  //   - Aggregate function calls in standalone expressions, such as
+  //     catalog measure definitions (e.g.,
+  //     `SUM(sales) AT (shifted.year = year - 1)`).
+  //
+  // <a href="#Resolved">Resolved</a> against the same pre-grouping scope as `where_expr`.
+  // Correlated references are not allowed.</font>
+  const <a href="#ResolvedContextShift">ResolvedContextShift</a>* context_shift() const;
 };
 </code></pre></p>
 
@@ -1453,6 +1532,66 @@ class ResolvedFlatten : public <a href="#ResolvedExpr">ResolvedExpr</a> {
 class ResolvedFlattenedArg : public <a href="#ResolvedExpr">ResolvedExpr</a> {
   static const ResolvedNodeKind TYPE = RESOLVED_FLATTENED_ARG;
 
+};
+</code></pre></p>
+
+### ResolvedArraySortExpr
+<a id="ResolvedArraySortExpr"></a>
+
+<a href="#ResolvedNode">ResolvedNode</a> &rsaquo; <a href="#ResolvedExpr">ResolvedExpr</a>  &rsaquo; ResolvedArraySortExpr
+ &nbsp;(<a href="#ResolvedArraySortExpr-toc">tree</a>)
+
+<p><pre><code class="lang-c++"><font color="brown">// An ARRAY_SORT expression with an ORDER BY clause, as in
+// ARRAY_SORT(array_expr [AS alias] ORDER BY ...). ARRAY_SORT calls without
+// an ORDER BY clause are represented as a <a href="#ResolvedFunctionCall">ResolvedFunctionCall</a> instead.
+//
+// Returns the elements of &lt;array_expr&gt; ordered by &lt;order_by_item_list&gt;,
+// which is never empty. The sort is stable: elements with equal sort keys
+// keep their relative order from &lt;array_expr&gt;. If &lt;array_expr&gt; is NULL, the
+// result is NULL. The result has the same type as &lt;array_expr&gt;.
+//
+// The input array is evaluated once, in &lt;array_expr&gt;.
+// &lt;order_by_item_list&gt; is evaluated once for each element of &lt;array_expr&gt;,
+// in the scope of &lt;element_column&gt;.
+// &lt;computed_column_list&gt; contains intermediate computed expressions
+// referenced in &lt;order_by_item_list&gt;.
+// &lt;element_column&gt; and the columns in &lt;computed_column_list&gt; are not
+// visible outside this node.
+// &lt;error_mode&gt; indicates whether errors raised while sorting are converted
+// to NULL, as in SAFE.ARRAY_SORT(...).
+// See (broken link).
+// Enabled by LanguageFeature::FEATURE_ARRAY_SORT.</font>
+class ResolvedArraySortExpr : public <a href="#ResolvedExpr">ResolvedExpr</a> {
+  static const ResolvedNodeKind TYPE = RESOLVED_ARRAY_SORT_EXPR;
+
+<font color="brown">  // The input array expression to be sorted.</font>
+  const <a href="#ResolvedExpr">ResolvedExpr</a>* array_expr() const;
+
+<font color="brown">  // The synthetic column representing an individual element of array_expr.</font>
+  const <a href="#ResolvedColumn">ResolvedColumn</a>&amp; element_column() const;
+
+<font color="brown">  // List of order-by items evaluated on element_column.</font>
+  const std::vector&lt;std::unique_ptr&lt;const <a href="#ResolvedOrderByItem">ResolvedOrderByItem</a>&gt;&gt;&amp; order_by_item_list() const;
+  int order_by_item_list_size() const;
+  const <a href="#ResolvedOrderByItem">ResolvedOrderByItem</a>* order_by_item_list(int i) const;
+
+<font color="brown">  // Computed expressions referenced in order_by_item_list.</font>
+  const std::vector&lt;std::unique_ptr&lt;const <a href="#ResolvedComputedColumn">ResolvedComputedColumn</a>&gt;&gt;&amp; computed_column_list() const;
+  int computed_column_list_size() const;
+  const <a href="#ResolvedComputedColumn">ResolvedComputedColumn</a>* computed_column_list(int i) const;
+
+<font color="brown">  // If error_mode=SAFE_ERROR_MODE, and if evaluating this expression
+  // returns a semantic error (based on input data, not transient
+  // server problems), return NULL instead of an error. This is used
+  // when ARRAY_SORT is called using SAFE, as in
+  // SAFE.ARRAY_SORT(array_expr ORDER BY ...).
+  //
+  // Only errors raised while evaluating &lt;computed_column_list&gt;,
+  // &lt;order_by_item_list&gt; and the sort itself are converted to NULL.
+  // Errors raised while evaluating &lt;array_expr&gt; are not affected,
+  // consistent with SAFE function calls, where errors from evaluating
+  // the arguments are not suppressed.</font>
+  <a href="#ResolvedFunctionCallBase">ResolvedFunctionCallBase</a>::ErrorMode error_mode() const;
 };
 </code></pre></p>
 
@@ -9544,7 +9683,14 @@ class ResolvedWithinBounds : public <a href="#ResolvedArgument">ResolvedArgument
 //
 // The output column_list includes (a subset of) one column per
 // partitioning_expression, one column for the aligned_timestamp and one
-// column per estimator_function.</font>
+// column per metric.
+//
+// Invariants:
+// - Every `metric_list` expression references at least one column from
+//   `estimator_function_list`, and every `estimator_function_list` column
+//   is referenced by at least one `metric_list` expression.
+// - When `metric_list` is non-empty, rows where all `metric_list`
+//   expressions evaluate to NULL are pruned.</font>
 class ResolvedAlignScan : public <a href="#ResolvedScan">ResolvedScan</a> {
   static const ResolvedNodeKind TYPE = RESOLVED_ALIGN_SCAN;
 
@@ -9582,17 +9728,23 @@ class ResolvedAlignScan : public <a href="#ResolvedScan">ResolvedScan</a> {
   const <a href="#ResolvedColumnRef">ResolvedColumnRef</a>* partition_by_list(int i) const;
 
 <font color="brown">  // The new column created to store the computed aligned timestamp for
-  // each row. This column must appear in the `column_list` of this
-  // scan.</font>
+  // each row.</font>
   const <a href="#ResolvedColumn">ResolvedColumn</a>&amp; aligned_timestamp_column() const;
 
 <font color="brown">  // The estimator functions computed by this scan for the METRICS
-  // clause. This contains a list of <a href="#ResolvedEstimatorFunctionCall">ResolvedEstimatorFunctionCalls</a>.
-  // Any scalar operations on top of these functions to will be
-  // represented by a later <a href="#ResolvedProjectScan">ResolvedProjectScan</a> with computed columns.</font>
+  // clause. Each entry must be a <a href="#ResolvedComputedColumn">ResolvedComputedColumn</a> whose
+  // expression is a <a href="#ResolvedEstimatorFunctionCall">ResolvedEstimatorFunctionCall</a>.</font>
   const std::vector&lt;std::unique_ptr&lt;const <a href="#ResolvedComputedColumnBase">ResolvedComputedColumnBase</a>&gt;&gt;&amp; estimator_function_list() const;
   int estimator_function_list_size() const;
   const <a href="#ResolvedComputedColumnBase">ResolvedComputedColumnBase</a>* estimator_function_list(int i) const;
+
+<font color="brown">  // The METRICS expressions computed by this scan. Each
+  // expression may reference columns from `partition_by_list`,
+  // `aligned_timestamp_column`, and `estimator_function_list` (as
+  // well as correlated outer columns).</font>
+  const std::vector&lt;std::unique_ptr&lt;const <a href="#ResolvedComputedColumn">ResolvedComputedColumn</a>&gt;&gt;&amp; metric_list() const;
+  int metric_list_size() const;
+  const <a href="#ResolvedComputedColumn">ResolvedComputedColumn</a>* metric_list(int i) const;
 };
 </code></pre></p>
 

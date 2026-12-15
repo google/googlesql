@@ -13575,12 +13575,12 @@ MakeUserDefinedAggregateFunction(
       function_name, ignores_null);
 }
 
-static ::googlesql_base::StatusBuilder DistanceFunctionResultConverter(
+static googlesql_base::StatusBuilder DistanceFunctionResultConverter(
     const absl::Status& original_status) {
   if (!original_status.ok()) {
     return ::googlesql_base::OutOfRangeErrorBuilder() << original_status.message();
   }
-  return ::googlesql_base::StatusBuilder(original_status);
+  return googlesql_base::StatusBuilder(original_status);
 }
 
 namespace {

@@ -2707,3 +2707,42 @@ FROM MultipleColumns
 ERROR: Pipe AGGREGATE cannot include non-aggregate expressions [at 2:14]
 |> AGGREGATE **COLUMNS(['int_a']), COUNT(*)
              ^
+==
+
+FROM TestStructValueTable
+|> AGGREGATE COUNT(*) GROUP BY **COLUMNS(['a'])
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.a#3 AS a [INT32]
+| +-$aggregate.$agg1#2 AS `$col1` [INT64]
++-query=
+  +-AggregateScan
+    +-column_list=[$groupby.a#3, $aggregate.$agg1#2]
+    +-input_scan=
+    | +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
+    +-group_by_list=
+    | +-a#3 :=
+    |   +-GetStructField
+    |     +-type=INT32
+    |     +-expr=
+    |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    |     +-field_idx=0
+    +-aggregate_list=
+      +-$agg1#2 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+
+[SQLBUILDER_OUTPUT]
+FROM
+  TestStructValueTable
+|> SELECT
+     TestStructValueTable AS a_1
+|> AS teststructvaluetable_2
+|> EXTEND
+     teststructvaluetable_2.a_1.a AS a_3
+|> AGGREGATE
+     COUNT(*) AS a_4
+   GROUP BY a_3
+|> AS aggregatescan_5
+|> SELECT
+     aggregatescan_5.a_3 AS a,
+     aggregatescan_5.a_4 AS a_4;

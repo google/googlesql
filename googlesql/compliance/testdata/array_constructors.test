@@ -1061,6 +1061,61 @@ SELECT
 --
 ERROR: generic::out_of_range: STRING(5) has maximum length 5 but got a value with length 6
 ==
+[name=construct_variant_array_supertyping]
+[required_features=VARIANT_TYPE,TYPEOF_FUNCTION]
+WITH t AS (
+  SELECT
+    ['1', CAST(1.5 AS VARIANT), true] AS spec_arr,
+    [x, s, STRUCT(x AS a), [1, 2], CAST(NULL AS INT64), CAST(99 AS VARIANT)]
+      AS col_arr
+  FROM UNNEST([STRUCT(42 AS x, 'hi' AS s)])
+)
+SELECT
+  TYPEOF(spec_arr) AS spec_type,
+  VARIANT_TYPE(spec_arr[OFFSET(0)]) AS s0_type,
+  VARIANT_QUERY_STRING(spec_arr[OFFSET(0)]) AS s0_val,
+  VARIANT_TYPE(spec_arr[OFFSET(1)]) AS s1_type,
+  VARIANT_TYPE(spec_arr[OFFSET(2)]) AS s2_type,
+  VARIANT_QUERY_STRING(spec_arr[OFFSET(2)]) AS s2_val,
+  TYPEOF(col_arr) AS col_type,
+  VARIANT_TYPE(col_arr[OFFSET(0)]) AS c0_type,
+  VARIANT_QUERY_STRING(col_arr[OFFSET(0)]) AS c0_val,
+  VARIANT_TYPE(col_arr[OFFSET(2)]) AS c2_type,
+  VARIANT_QUERY_STRING(col_arr[OFFSET(2)], '$.a') AS c2_a,
+  VARIANT_TYPE(col_arr[OFFSET(3)]) AS c3_type,
+  VARIANT_QUERY_STRING(col_arr[OFFSET(3)], '$[1]') AS c3_1,
+  col_arr[OFFSET(4)] IS NULL AS c4_is_null
+FROM t;
+--
+ARRAY<STRUCT<spec_type STRING,
+             s0_type STRING,
+             s0_val STRING,
+             s1_type STRING,
+             s2_type STRING,
+             s2_val STRING,
+             col_type STRING,
+             c0_type STRING,
+             c0_val STRING,
+             c2_type STRING,
+             c2_a STRING,
+             c3_type STRING,
+             c3_1 STRING,
+             c4_is_null BOOL>>
+[{"ARRAY<VARIANT>",
+  "STRING",
+  "1",
+  "DOUBLE",
+  "BOOL",
+  "true",
+  "ARRAY<VARIANT>",
+  "INT64",
+  "42",
+  "OBJECT",
+  "42",
+  "ARRAY",
+  "2",
+  true}]
+==
 # TODO: Introduce these queries to test WITH ORDINALITY
 # [name=select_string_array_constructed_unnest_with_ordinality]
 # SELECT arr

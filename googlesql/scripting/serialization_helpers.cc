@@ -114,9 +114,11 @@ DeserializeProcedureDefinitionProto(
     if (proto.has_extension()) {
       extension = std::make_unique<ProcedureExtension>(proto.extension());
     }
-    return std::make_unique<ProcedureDefinition>(
+    auto procedure_definition = std::make_unique<ProcedureDefinition>(
         proto.name(), *function_signature, std::move(argument_name_list),
         proto.body(), nullptr, std::move(extension));
+    procedure_definition->set_is_private(proto.is_private());
+    return procedure_definition;
   }
 }
 
@@ -132,6 +134,9 @@ absl::Status SerializeProcedureDefinitionProto(
       procedure_definition.argument_name_list().end()};
   proto->set_body(procedure_definition.body());
   proto->set_is_dynamic_sql(procedure_definition.is_dynamic_sql());
+  if (procedure_definition.is_private()) {
+    proto->set_is_private(true);
+  }
   if (procedure_definition.extension() != nullptr) {
     *proto->mutable_extension() = *procedure_definition.extension();
   }

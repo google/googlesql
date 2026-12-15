@@ -14,6 +14,7 @@
 // limitations under the License.
 //
 
+{% from './resolved_ast_visitor_methods.h.template.import' import visitor_methods %}
 // resolved_ast_visitor.h GENERATED FROM resolved_ast_visitor.h.template
 #ifndef GOOGLESQL_RESOLVED_AST_RESOLVED_AST_VISITOR_H_
 #define GOOGLESQL_RESOLVED_AST_RESOLVED_AST_VISITOR_H_
@@ -37,6 +38,10 @@ absl::Status AcceptCorrelationChild(
     ResolvedASTVisitor* visitor);
 }  // namespace resolved_ast_internal
 
+// Base class for read-only traversal of a Resolved AST.
+// For a templated variant that threads scoped per-subtree `DataT` through
+// traversal without a manual stack, see `ResolvedASTDataVisitor<DataT>` in
+// `googlesql/resolved_ast/resolved_ast_data_visitor.h`.
 class ResolvedASTVisitor {
  public:
   struct Options {
@@ -58,70 +63,7 @@ class ResolvedASTVisitor {
   ResolvedASTVisitor& operator=(const ResolvedASTVisitor&) = delete;
   virtual ~ResolvedASTVisitor() {}
 
-  // This is the default visit method called for any node that doesn't have an
-  // override for the node specific Visit... method.
-  // Users may want to override this to change traversal order, give errors on
-  // unhandled nodes or stop traversing after errors.
-  //
-  // The default implementation just visits the child nodes recursively.
-  // Children of a node are visited in an undefined order.
-  virtual absl::Status DefaultVisit(const ResolvedNode* node) {
-    return node->ChildrenAccept(this);
-  }
-
-  virtual absl::Status DefaultVisit(const ResolvedColumn& column) {
-    return VisitResolvedColumn(column);
-  }
-
-  virtual absl::Status DefaultVisit(const Type* type) {
-    return VisitType(type);
-  }
-
-  virtual absl::Status VisitResolvedColumn(const ResolvedColumn& column) {
-    return absl::OkStatus();
-  }
-
-  virtual absl::Status VisitType(const Type* type) {
-    return absl::OkStatus();
-  }
-
-# for node in nodes
-  virtual absl::Status Visit{{node.name}}(const {{node.name}}* node) {
-    return DefaultVisit(node);
-  }
-# endfor
-
-  // Returns the current nesting depth of active correlation scopes (0 outside
-  // any correlation boundary, 1 inside the outermost boundary, etc.).
-  // Incremented before EnterCorrelationScope() and decremented after
-  // ExitCorrelationScope() (including on error).
-  int correlation_scope_depth() const { return correlation_scope_depth_; }
-
-  // Called by ChildrenAccept() when entering and exiting a correlation-scope
-  // boundary (e.g., ResolvedSubqueryExpr::subquery, ResolvedInlineLambda::body,
-  // lateral ResolvedJoinScan::right_scan, or ResolvedGraphCallScan::subquery).
-  // Both hooks receive a read-only view of the boundary node's `parameter_list`
-  // (accessed untracked so field-access tracking is unaffected). Sibling fields
-  // outside the correlation boundary (e.g., parameter_list, in_expr, hint_list,
-  // left_scan, join_expr, non-lateral right_scan, and input_scan) are visited
-  // in the enclosing scope in field-declaration order without triggering these
-  // hooks (unlike ResolvedASTRewriteVisitor, which defers `parameter_list`
-  // visitation until after ExitCorrelationScope()).
-  //
-  // Note: If a subclass overrides Visit...() (or DefaultVisit()) without
-  // calling DefaultVisit() or ChildrenAccept(), ChildrenAccept() will not run
-  // and these hooks will not be triggered. ExitCorrelationScope() is not called
-  // if EnterCorrelationScope() or visiting the inner child returns non-OK.
-  virtual absl::Status EnterCorrelationScope(
-      absl::Span<const std::unique_ptr<const ResolvedColumnRef>>
-          parameter_list) {
-    return absl::OkStatus();
-  }
-  virtual absl::Status ExitCorrelationScope(
-      absl::Span<const std::unique_ptr<const ResolvedColumnRef>>
-          parameter_list) {
-    return absl::OkStatus();
-  }
+{{ visitor_methods(nodes, with_data=False) }}
 
  private:
   // Friended internal helper rather than a private or public instance method:
@@ -134,6 +76,15 @@ class ResolvedASTVisitor {
       bool enters_scope, const ResolvedNode* child,
       absl::Span<const std::unique_ptr<const ResolvedColumnRef>> parameter_list,
       ResolvedASTVisitor* visitor);
+
+  // Dispatches a correlation-scope child after AcceptCorrelationChild() has
+  // checked `options_.visit_correlation_children` and incremented
+  // `correlation_scope_depth_`. Overridden by ResolvedASTDataVisitor's internal
+  // adapter to thread scoped `DataT` through Enter/ExitCorrelationScope.
+  virtual absl::Status VisitCorrelationChild(
+      const ResolvedNode* child,
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>>
+          parameter_list);
 
   // Configuration fixed at construction time (kept private so subclasses cannot
   // mutate traversal options mid-walk).

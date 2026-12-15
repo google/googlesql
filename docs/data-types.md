@@ -2625,9 +2625,9 @@ The range type doesn't support arithmetic operators.
 </tbody>
 </table>
 
-Input string values must be UTF-8 encoded and output string values will be UTF-8
-encoded. Alternate encodings like CESU-8 and Modified UTF-8 aren't treated as
-valid UTF-8.
+Input `STRING` values must be UTF-8 encoded, and output `STRING` values are
+UTF-8 encoded. Alternate encodings like CESU-8 and Modified UTF-8 aren't treated
+as valid UTF-8.
 
 All functions and operators that act on string values operate on Unicode
 characters rather than bytes. For example, functions like `SUBSTR` and `LENGTH`
@@ -2638,15 +2638,19 @@ Lower code points are assigned to lower characters. When characters are
 compared, the code points determine which characters are less than or greater
 than other characters.
 
-Most functions on strings are also defined on bytes. The bytes version
-operates on raw bytes rather than Unicode characters. Strings and bytes are
-separate types that can't be used interchangeably. There is no implicit casting
-in either direction. Explicit casting between string and bytes does
-UTF-8 encoding and decoding. Casting bytes to string returns an error if the
-bytes aren't valid UTF-8.
+Most functions on `STRING` values are also defined on [`BYTES`
+values][bytes-type]. The `BYTES` versions of these functions operate on raw
+bytes rather than Unicode characters. The `STRING` and `BYTES` data types are
+separate and can't be used interchangeably. There's no implicit casting in
+either direction. When you explicitly cast a `STRING` value to `BYTES`, the
+characters are encoded as UTF-8. When you cast a `BYTES` value to `STRING`, the
+bytes are decoded as UTF-8, and the cast returns an error if the bytes aren't
+valid UTF-8.
 
 To learn more about the literal representation of a string type,
 see [String literals][string-literals].
+
+[bytes-type]: #bytes_type
 
 [string-literals]: https://github.com/google/googlesql/blob/master/docs/lexical.md#string_and_bytes_literals
 

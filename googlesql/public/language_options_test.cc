@@ -118,7 +118,7 @@ TEST(LanguageOptions, GetLanguageFeaturesForVersion) {
     }
 
     // Make sure LanguageVersion enums match expected format.
-    const std::string version_name = LanguageVersion_Name(version);
+    const std::string version_name(LanguageVersion_Name(version));
     EXPECT_EQ("VERSION_", version_name.substr(0, 8));
 
     // Make sure the result from `GetLanguageFeaturesForVersion(X)` matches the

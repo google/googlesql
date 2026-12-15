@@ -660,7 +660,6 @@ QueryStmt
     +-input_scan=
     | +-OrderByScan
     |   +-column_list=[KeyValue.Key#1]
-    |   +-is_ordered=TRUE
     |   +-input_scan=
     |   | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
     |   +-order_by_item_list=
@@ -704,7 +703,6 @@ QueryStmt
       | |       +-input_scan=
       | |       | +-OrderByScan
       | |       |   +-column_list=[KeyValue.Key#1]
-      | |       |   +-is_ordered=TRUE
       | |       |   +-input_scan=
       | |       |   | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
       | |       |   +-order_by_item_list=

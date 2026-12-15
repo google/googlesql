@@ -27,7 +27,6 @@
 #include "googlesql/analyzer/rewriters/measure_type_rewriter_util.h"
 #include "googlesql/common/type_visitors.h"
 #include "googlesql/public/catalog.h"
-#include "googlesql/public/function.h"
 #include "googlesql/public/types/annotation.h"
 #include "googlesql/public/types/struct_type.h"
 #include "googlesql/public/types/type.h"
@@ -238,14 +237,12 @@ WrapInputScanWithPendingComputedColumns(
 class MeasureColumnRewriter : public ResolvedASTRewriteVisitor {
  public:
   MeasureColumnRewriter(MeasureCollector& measure_collector,
-                        const Function* any_value_fn,
                         FunctionCallBuilder& function_call_builder,
                         const LanguageOptions& language_options,
                         ColumnFactory& column_factory,
                         TypeFactory& type_factory,
                         AnnotationPropagator& annotation_propagator)
       : measure_collector_(measure_collector),
-        any_value_fn_(any_value_fn),
         function_call_builder_(function_call_builder),
         language_options_(language_options),
         column_factory_(column_factory),
@@ -275,7 +272,8 @@ class MeasureColumnRewriter : public ResolvedASTRewriteVisitor {
     if (!IsMeasureAggFunction(&node)) {
       return absl::OkStatus();
     }
-    // We do not support nested AGG calls currently.
+    // TODO: Support nested AGG calls or reject them cleanly
+    // instead of hitting a GOOGLESQL_RET_CHECK.
     GOOGLESQL_RET_CHECK(active_measure_type_ == nullptr);
     GOOGLESQL_RET_CHECK(node.argument_list().size() == 1);
     const ResolvedExpr* arg = node.argument_list()[0].get();
@@ -303,6 +301,11 @@ class MeasureColumnRewriter : public ResolvedASTRewriteVisitor {
     // `temp_closure_struct_ref` is a temporary column reference to the
     // created computed column. It does not need to persist because
     // `RewriteMeasureExpr` creates its own copy of it.
+    // TODO: Guard hoisted non-column-ref AGG arguments on
+    // `where_filter_ref` so computed expressions on filtered-out rows are not
+    // evaluated. Until then, `UnsupportedQueryShapeFinder` rejects filtered
+    // AGG calls whose argument is not a pure field-access chain rooted at a
+    // column reference.
     std::unique_ptr<const ResolvedColumnRef> temp_closure_struct_ref;
     GOOGLESQL_ASSIGN_OR_RETURN(const ResolvedColumnRef* closure_struct_ref,
                      ComputeClosureStructRef(arg, temp_closure_struct_ref));
@@ -310,12 +313,15 @@ class MeasureColumnRewriter : public ResolvedASTRewriteVisitor {
     GOOGLESQL_RET_CHECK(closure_struct_ref->type() ==
               measure_info.closure_struct_annotated_type.type);
 
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<const ResolvedColumnRef> where_filter_ref,
+                     ComputeWhereFilterColumnRef(node->where_expr()));
+
     GOOGLESQL_ASSIGN_OR_RETURN(
         RewriteMeasureExprResult result,
-        RewriteMeasureExpr(measure_type, closure_struct_ref, measure_collector_,
-                           any_value_fn_, function_call_builder_,
-                           language_options_, column_factory_, type_factory_,
-                           annotation_propagator_));
+        RewriteMeasureExpr(
+            measure_type, closure_struct_ref, where_filter_ref.get(),
+            measure_collector_, function_call_builder_, language_options_,
+            column_factory_, type_factory_, annotation_propagator_));
     for (auto& cc : result.closure_computed_columns) {
       pending_computed_columns_stack_.back().push_back(std::move(cc));
     }
@@ -734,7 +740,6 @@ class MeasureColumnRewriter : public ResolvedASTRewriteVisitor {
   }
 
   MeasureCollector& measure_collector_;
-  const Function* any_value_fn_;
   FunctionCallBuilder& function_call_builder_;
   const LanguageOptions& language_options_;
   ColumnFactory& column_factory_;
@@ -771,6 +776,43 @@ class MeasureColumnRewriter : public ResolvedASTRewriteVisitor {
     return arg->GetAs<ResolvedColumnRef>();
   }
 
+  // Returns nullptr if `where_expr` is nullptr; otherwise normalizes it to a
+  // ResolvedColumnRef. If `where_expr` is not already a ResolvedColumnRef,
+  // creates a ResolvedComputedColumn to evaluate the WHERE filter expression
+  // once on the input scan of the AggregateScan (even for single-aggregate
+  // measures) so that: (1) volatile expressions evaluate once, (2) internal
+  // ResolvedColumns (subqueries, WITH, lambdas) and unique `RowType*` pointers
+  // are not duplicated across constituent aggregates, and (3) errors evaluate
+  // eagerly before `<closure_struct> IS NOT NULL` on unmatched outer-join rows
+  // (for direct column-ref `AGG` arguments), matching `FilteredArgAccumulator`.
+  // Returns a temporary ResolvedColumnRef to the normalized column.
+  absl::StatusOr<std::unique_ptr<const ResolvedColumnRef>>
+  ComputeWhereFilterColumnRef(const ResolvedExpr* where_expr) {
+    if (where_expr == nullptr) {
+      return nullptr;
+    }
+
+    if (where_expr->Is<ResolvedColumnRef>()) {
+      return ResolvedASTDeepCopyVisitor::Copy(
+          where_expr->GetAs<ResolvedColumnRef>());
+    }
+
+    ResolvedColumn filter_col = column_factory_.MakeCol(
+        "$aggregate", "agg_filter", where_expr->annotated_type());
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ResolvedExpr> where_expr_copy,
+                     ResolvedASTDeepCopyVisitor::Copy(where_expr));
+    auto computed_col =
+        MakeResolvedComputedColumn(filter_col, std::move(where_expr_copy));
+    pending_computed_columns_stack_.back().push_back(std::move(computed_col));
+
+    return MakeResolvedColumnRef(
+        filter_col.type(), filter_col,
+        // The created ResolvedComputedColumn will be added to a ProjectScan
+        // that wraps the `input_scan` of the `AggregateScan`, so for the AGG
+        // call that column is always local.
+        /*is_correlated=*/false);
+  }
+
   // Holds information about rewritten AGG(m) calls under an AggregateScan.
   struct ConstituentAggregates {
     // Constituent aggregates from rewritten AGG(m) calls.
@@ -784,12 +826,12 @@ class MeasureColumnRewriter : public ResolvedASTRewriteVisitor {
 
   // The top of the stack is the list of pending computed columns to be added to
   // the `input_scan` of the current `AggregateScan`. These computed columns are
-  // created for each `AGG(expr)` calls of the current AggregateScan where
-  // `expr` is not a column reference. If a computed column depends on another
-  // column, the dependency column is guaranteed to appear before it.
+  // created for non-column-ref `AGG(expr)` arguments, non-column-ref `WHERE`
+  // filters, and transitive derived-measure closure expressions of the current
+  // AggregateScan. If a computed column depends on another column, the
+  // dependency column is guaranteed to appear before it.
   //
-  // This allows us to rewrite `AGG(expr)` into `AGG(m)` where m is a single
-  // column reference.
+  // This normalizes `AGG` inputs and filters into single column references.
   std::vector<std::vector<std::unique_ptr<const ResolvedComputedColumn>>>
       pending_computed_columns_stack_;
 };
@@ -798,13 +840,13 @@ class MeasureColumnRewriter : public ResolvedASTRewriteVisitor {
 
 absl::StatusOr<std::unique_ptr<const ResolvedNode>> RewriteMeasureColumns(
     std::unique_ptr<const ResolvedNode> resolved_ast,
-    MeasureCollector& measure_collector, const Function* any_value_fn,
+    MeasureCollector& measure_collector,
     FunctionCallBuilder& function_call_builder,
     const LanguageOptions& language_options, ColumnFactory& column_factory,
     TypeFactory& type_factory, AnnotationPropagator& annotation_propagator) {
-  MeasureColumnRewriter rewriter(
-      measure_collector, any_value_fn, function_call_builder, language_options,
-      column_factory, type_factory, annotation_propagator);
+  MeasureColumnRewriter rewriter(measure_collector, function_call_builder,
+                                 language_options, column_factory, type_factory,
+                                 annotation_propagator);
   return rewriter.VisitAll(std::move(resolved_ast));
 }
 

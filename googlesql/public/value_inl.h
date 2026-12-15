@@ -243,7 +243,7 @@ class Value::GraphElementValue final
   // Returns the value of the property that is valid in the element, with the
   // given `name`; otherwise, returns an error.
   absl::StatusOr<Value> FindValidPropertyValueByName(
-      const std::string& name) const {
+      absl::string_view name) const {
     auto it = valid_property_name_to_index_.find(name);
     if (it != valid_property_name_to_index_.end()) {
       return properties_.values().at(it->second);
@@ -253,7 +253,7 @@ class Value::GraphElementValue final
 
   // Returns the value of the property that is part of the union-ed graph
   // element type, with the given `name`; otherwise, returns an error.
-  absl::StatusOr<Value> FindPropertyByName(const std::string& name) const {
+  absl::StatusOr<Value> FindPropertyByName(absl::string_view name) const {
     int index;
     GOOGLESQL_ASSIGN_OR_RETURN(Type::FindFieldResult find_result, type_->FindField(name));
     index = find_result.field_id;
@@ -278,8 +278,7 @@ class Value::GraphElementValue final
 
   // Returns the value of the static property with given name; returns an error
   // status if no property with such name found.
-  absl::StatusOr<Value> FindStaticPropertyByName(
-      const std::string& name) const {
+  absl::StatusOr<Value> FindStaticPropertyByName(absl::string_view name) const {
     auto it = valid_property_name_to_index_.find(name);
     // A static property must have an index in `property_name_to_index_` that is
     // less than the number of static properties recorded in the

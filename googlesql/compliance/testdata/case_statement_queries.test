@@ -654,3 +654,86 @@ ARRAY<STRUCT<RANGE<TIMESTAMP>>>[known order:
      6010-01-01 00:00:00+00
    )}
 ]
+==
+[required_features=VARIANT_TYPE,JSON_TYPE,TYPEOF_FUNCTION]
+[name=conditional_variant_supertyping]
+WITH t AS (
+  SELECT
+    IF(b, x, CAST(s AS VARIANT)) AS if_true,
+    IF(NOT b, x, CAST(s AS VARIANT)) AS if_false,
+    CASE
+      WHEN x = 1 THEN x
+      WHEN x = 2 THEN s
+      ELSE CAST(true AS VARIANT)
+    END AS searched_case,
+    COALESCE(n, x, CAST(s AS VARIANT)) AS coalesce_non_null,
+    COALESCE(CAST(JSON 'null' AS VARIANT), x) AS coalesce_variant_null,
+    COALESCE(CAST(NULL AS VARIANT), x) AS coalesce_sql_null,
+    IFNULL(n, CAST(x AS VARIANT)) AS ifnull_fallback,
+    IFNULL(s, CAST(x AS VARIANT)) AS ifnull_present,
+    IF(b, STRUCT(x AS a, s AS label),
+       STRUCT(CAST(s AS VARIANT) AS a, 'other' AS label)) AS struct_super
+  FROM UNNEST([STRUCT(true AS b, 2 AS x, 'two' AS s,
+                      CAST(NULL AS STRING) AS n)])
+)
+SELECT
+  TYPEOF(if_true) AS if_type,
+  VARIANT_TYPE(if_true) AS if_true_vtype,
+  VARIANT_QUERY_STRING(if_true) AS if_true_val,
+  VARIANT_TYPE(if_false) AS if_false_vtype,
+  VARIANT_QUERY_STRING(if_false) AS if_false_val,
+  VARIANT_TYPE(searched_case) AS case_vtype,
+  VARIANT_QUERY_STRING(searched_case) AS case_val,
+  VARIANT_TYPE(coalesce_non_null) AS coal_vtype,
+  VARIANT_QUERY_STRING(coalesce_non_null) AS coal_val,
+  IS_VARIANT_NULL(coalesce_variant_null) AS coal_vnull,
+  coalesce_variant_null IS NULL AS coal_vnull_sql_null,
+  VARIANT_QUERY_STRING(coalesce_sql_null) AS coal_snull_val,
+  VARIANT_QUERY_STRING(ifnull_fallback) AS ifnull_fb_val,
+  VARIANT_QUERY_STRING(ifnull_present) AS ifnull_pr_val,
+  TYPEOF(struct_super) AS struct_type,
+  VARIANT_TYPE(struct_super.a) AS struct_a_vtype,
+  VARIANT_QUERY_STRING(struct_super.a) AS struct_a_val,
+  struct_super.label AS struct_label
+FROM t;
+--
+ARRAY<STRUCT<
+        if_type STRING,
+        if_true_vtype STRING,
+        if_true_val STRING,
+        if_false_vtype STRING,
+        if_false_val STRING,
+        case_vtype STRING,
+        case_val STRING,
+        coal_vtype STRING,
+        coal_val STRING,
+        coal_vnull BOOL,
+        coal_vnull_sql_null BOOL,
+        coal_snull_val STRING,
+        ifnull_fb_val STRING,
+        ifnull_pr_val STRING,
+        struct_type STRING,
+        struct_a_vtype STRING,
+        struct_a_val STRING,
+        struct_label STRING
+      >>
+[{
+   "VARIANT",
+   "INT64",
+   "2",
+   "STRING",
+   "two",
+   "STRING",
+   "two",
+   "INT64",
+   "2",
+   true,
+   false,
+   "2",
+   "2",
+   "two",
+   "STRUCT<a VARIANT, label STRING>",
+   "INT64",
+   "2",
+   "two"
+ }]

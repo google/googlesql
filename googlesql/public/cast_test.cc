@@ -4416,6 +4416,39 @@ TEST(IsTypeCastableToVariantTest, TypeCastableToVariant) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(map_measure_type,
                        factory.MakeMapType(types::StringType(), measure_type));
   EXPECT_FALSE(IsTypeCastableToVariant(map_measure_type, options_enabled));
+
+  // Declarative types delegate castability to their backing type.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      const Type* declarative_bytes_type,
+      factory.MakeDeclarativeType(
+          DeclarativeTypeDescriptor()
+              .set_type_id({"NS", "decl_bytes"})
+              .set_display_name("decl_bytes")
+              .set_backing_type(types::BytesType())
+              .set_coercion_from_backing_type(
+                  DeclarativeTypeDescriptor::AllowCoercionMode::kNoCoercion)
+              .set_coercion_to_backing_type(
+                  DeclarativeTypeDescriptor::AllowCoercionMode::kNoCoercion)));
+  EXPECT_FALSE(
+      IsTypeCastableToVariant(declarative_bytes_type, options_disabled));
+  EXPECT_TRUE(IsTypeCastableToVariant(declarative_bytes_type, options_enabled));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      const Type* declarative_row_type,
+      factory.MakeDeclarativeType(DeclarativeTypeDescriptor()
+                                      .set_type_id({"NS", "decl_row"})
+                                      .set_display_name("decl_row")
+                                      .set_backing_type(row_type)));
+  EXPECT_FALSE(IsTypeCastableToVariant(declarative_row_type, options_enabled));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      const Type* declarative_measure_type,
+      factory.MakeDeclarativeType(DeclarativeTypeDescriptor()
+                                      .set_type_id({"NS", "decl_measure"})
+                                      .set_display_name("decl_measure")
+                                      .set_backing_type(measure_type)));
+  EXPECT_FALSE(
+      IsTypeCastableToVariant(declarative_measure_type, options_enabled));
 }
 
 TEST(IsTypeCastableToVariantTest, ExtendedTypeCastToVariant) {

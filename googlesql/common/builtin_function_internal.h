@@ -686,6 +686,10 @@ void GetArrayReduceFunctions(TypeFactory* type_factory,
                              const GoogleSQLBuiltinFunctionOptions& options,
                              NameToFunctionMap* functions);
 
+absl::Status GetArraySortFunctions(
+    TypeFactory* type_factory, const GoogleSQLBuiltinFunctionOptions& options,
+    NameToFunctionMap* functions);
+
 absl::Status GetArrayZipFunctions(
     TypeFactory* type_factory, const GoogleSQLBuiltinFunctionOptions& options,
     NameToFunctionMap* functions, NameToTypeMap* types);

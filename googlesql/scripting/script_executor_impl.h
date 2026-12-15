@@ -624,6 +624,12 @@ class ScriptExecutorImpl : public ScriptExecutor {
   // CheckIfExceptionHandled() previously returned true).
   absl::Status DispatchException(const ScriptException& exception);
 
+  // Returns the exception to expose to the caller of the private procedure
+  // <procedure_name>, after the procedure has been exited due to an exception.
+  // See ProcedureDefinition::is_private().
+  absl::StatusOr<ScriptException> RedactExceptionForCaller(
+      absl::string_view procedure_name);
+
   // Executes the side effects in a control-flow edge.  This includes destroying
   // out-of-scope variables and entering/exiting exception handlers.
   //

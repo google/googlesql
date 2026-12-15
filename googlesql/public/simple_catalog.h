@@ -505,7 +505,7 @@ class SimpleCatalog : public EnumerableCatalog {
   int RemoveFunctions(std::function<bool(const Function*)> predicate,
                       std::vector<std::unique_ptr<const Function>>& removed)
       ABSL_LOCKS_EXCLUDED(mutex_) {
-    absl::MutexLock l(&mutex_);
+    absl::MutexLock l(mutex_);
     return RemoveFunctionsLocked(predicate, removed);
   }
 
@@ -525,7 +525,7 @@ class SimpleCatalog : public EnumerableCatalog {
   int RemoveTables(std::function<bool(const Table*)> predicate,
                    std::vector<std::unique_ptr<const Table>>& removed)
       ABSL_LOCKS_EXCLUDED(mutex_) {
-    absl::MutexLock l(&mutex_);
+    absl::MutexLock l(mutex_);
     return RemoveTablesLocked(predicate, removed);
   }
 
@@ -545,7 +545,7 @@ class SimpleCatalog : public EnumerableCatalog {
   int RemoveConstants(std::function<bool(const Constant*)> predicate,
                       std::vector<std::unique_ptr<const Constant>>& removed)
       ABSL_LOCKS_EXCLUDED(mutex_) {
-    absl::MutexLock l(&mutex_);
+    absl::MutexLock l(mutex_);
     return RemoveConstantsLocked(predicate, removed);
   }
 
@@ -759,7 +759,7 @@ class SimpleCatalog : public EnumerableCatalog {
       std::function<bool(const TableValuedFunction*)> predicate,
       std::vector<std::unique_ptr<const TableValuedFunction>>& removed)
       ABSL_LOCKS_EXCLUDED(mutex_) {
-    absl::MutexLock l(&mutex_);
+    absl::MutexLock l(mutex_);
     return RemoveTableValuedFunctionsLocked(predicate, removed);
   }
   int RemoveTableValuedFunctionsLocked(

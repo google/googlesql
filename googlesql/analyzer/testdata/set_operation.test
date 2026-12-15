@@ -3709,9 +3709,9 @@ QueryStmt
             +-output_column_list=[$union_all2_cast.$col1#6]
 ==
 
-# VARIANT is not a supertype of any type except itself. Literals, query
-# parameters, untyped NULL and untyped [] coerce to a VARIANT column. Other
-# columns must be explicitly cast to VARIANT.
+# supertype(VARIANT, T) is VARIANT when at least one input is VARIANT. Literals,
+# query parameters, untyped NULL, untyped [], and non-literal expressions of any
+# supported type coerce to VARIANT in UNION ALL.
 # TODO: Remove [no_run_sqlbuilder], [no_run_deserializer] and [no_java] once VARIANT support is implemented in SQLBuilder, serializer and Java.
 [language_features=NONE,+VARIANT_TYPE]
 [no_run_sqlbuilder]
@@ -3913,8 +3913,8 @@ QueryStmt
         +-output_column_list=[$union_all2.$col1#21]
 ==
 
-# A non-literal, including a literal with an explicit type, does not coerce to
-# VARIANT in UNION ALL.
+# Non-literals, explicitly typed literals, and complex types coerce to VARIANT
+# in UNION ALL when at least one branch is VARIANT.
 # TODO: Remove [no_run_sqlbuilder], [no_run_deserializer] and [no_java] once VARIANT support is implemented in SQLBuilder, serializer and Java.
 [language_features=NONE,+VARIANT_TYPE]
 [no_run_sqlbuilder]
@@ -3926,32 +3926,188 @@ select {{`int64` from SimpleTypes|cast(2 as INT64)|DATE '2020-01-01'|STRUCT(1 as
 --
 ALTERNATION GROUP: `int64` from SimpleTypes
 --
-ERROR: Column 1 in UNION ALL has incompatible types: VARIANT, INT64 [at 3:1]
-select `int64` from SimpleTypes
-^
+QueryStmt
++-output_column_list=
+| +-$union_all.variant_col#21 AS variant_col [VARIANT]
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.variant_col#21]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=[VariantTable.variant_col#1]
+      | |   +-input_scan=
+      | |     +-TableScan(column_list=[VariantTable.variant_col#1], table=VariantTable, column_index_list=[0])
+      | +-output_column_list=[VariantTable.variant_col#1]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=[$union_all2_cast.int64#22]
+        |   +-expr_list=
+        |   | +-int64#22 :=
+        |   |   +-Cast(INT64 -> VARIANT)
+        |   |     +-ColumnRef(type=INT64, column=SimpleTypes.int64#3)
+        |   +-input_scan=
+        |     +-ProjectScan
+        |       +-column_list=[SimpleTypes.int64#3]
+        |       +-input_scan=
+        |         +-TableScan(column_list=[SimpleTypes.int64#3], table=SimpleTypes, column_index_list=[1])
+        +-output_column_list=[$union_all2_cast.int64#22]
 --
 ALTERNATION GROUP: cast(2 as INT64)
 --
-ERROR: Column 1 in UNION ALL has incompatible types: VARIANT, INT64 [at 3:1]
-select cast(2 as INT64)
-^
+QueryStmt
++-output_column_list=
+| +-$union_all.variant_col#3 AS variant_col [VARIANT]
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.variant_col#3]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=[VariantTable.variant_col#1]
+      | |   +-input_scan=
+      | |     +-TableScan(column_list=[VariantTable.variant_col#1], table=VariantTable, column_index_list=[0])
+      | +-output_column_list=[VariantTable.variant_col#1]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=[$union_all2_cast.$col1#4]
+        |   +-expr_list=
+        |   | +-$col1#4 := Literal(type=VARIANT, value=2, has_explicit_type=TRUE)
+        |   +-input_scan=
+        |     +-ProjectScan
+        |       +-column_list=[$union_all2.$col1#2]
+        |       +-expr_list=
+        |       | +-$col1#2 := Literal(type=INT64, value=2, has_explicit_type=TRUE)
+        |       +-input_scan=
+        |         +-SingleRowScan
+        +-output_column_list=[$union_all2_cast.$col1#4]
 --
 ALTERNATION GROUP: DATE '2020-01-01'
 --
-ERROR: Column 1 in UNION ALL has incompatible types: VARIANT, DATE [at 3:1]
-select DATE '2020-01-01'
-^
+QueryStmt
++-output_column_list=
+| +-$union_all.variant_col#3 AS variant_col [VARIANT]
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.variant_col#3]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=[VariantTable.variant_col#1]
+      | |   +-input_scan=
+      | |     +-TableScan(column_list=[VariantTable.variant_col#1], table=VariantTable, column_index_list=[0])
+      | +-output_column_list=[VariantTable.variant_col#1]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=[$union_all2_cast.$col1#4]
+        |   +-expr_list=
+        |   | +-$col1#4 := Literal(type=VARIANT, value=2020-01-01, has_explicit_type=TRUE)
+        |   +-input_scan=
+        |     +-ProjectScan
+        |       +-column_list=[$union_all2.$col1#2]
+        |       +-expr_list=
+        |       | +-$col1#2 := Literal(type=DATE, value=2020-01-01, has_explicit_type=TRUE)
+        |       +-input_scan=
+        |         +-SingleRowScan
+        +-output_column_list=[$union_all2_cast.$col1#4]
 --
 ALTERNATION GROUP: STRUCT(1 as a)
 --
-ERROR: Column 1 in UNION ALL has incompatible types: VARIANT, STRUCT<a INT64> [at 3:1]
-select STRUCT(1 as a)
-^
+QueryStmt
++-output_column_list=
+| +-$union_all.variant_col#3 AS variant_col [VARIANT]
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.variant_col#3]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=[VariantTable.variant_col#1]
+      | |   +-input_scan=
+      | |     +-TableScan(column_list=[VariantTable.variant_col#1], table=VariantTable, column_index_list=[0])
+      | +-output_column_list=[VariantTable.variant_col#1]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=[$union_all2_cast.$col1#4]
+        |   +-expr_list=
+        |   | +-$col1#4 := Literal(type=VARIANT, value={"a": 1})
+        |   +-input_scan=
+        |     +-ProjectScan
+        |       +-column_list=[$union_all2.$col1#2]
+        |       +-expr_list=
+        |       | +-$col1#2 := Literal(type=STRUCT<a INT64>, value={a:1})
+        |       +-input_scan=
+        |         +-SingleRowScan
+        +-output_column_list=[$union_all2_cast.$col1#4]
 --
 ALTERNATION GROUP: [1, 2]
 --
-ERROR: Column 1 in UNION ALL has incompatible types: VARIANT, ARRAY<INT64> [at 3:1]
-select [1, 2]
+QueryStmt
++-output_column_list=
+| +-$union_all.variant_col#3 AS variant_col [VARIANT]
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.variant_col#3]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=[VariantTable.variant_col#1]
+      | |   +-input_scan=
+      | |     +-TableScan(column_list=[VariantTable.variant_col#1], table=VariantTable, column_index_list=[0])
+      | +-output_column_list=[VariantTable.variant_col#1]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=[$union_all2_cast.$col1#4]
+        |   +-expr_list=
+        |   | +-$col1#4 := Literal(type=VARIANT, value=[1, 2])
+        |   +-input_scan=
+        |     +-ProjectScan
+        |       +-column_list=[$union_all2.$col1#2]
+        |       +-expr_list=
+        |       | +-$col1#2 := Literal(type=ARRAY<INT64>, value=[1, 2])
+        |       +-input_scan=
+        |         +-SingleRowScan
+        +-output_column_list=[$union_all2_cast.$col1#4]
+==
+
+# Set operations requiring grouping/comparison (UNION DISTINCT, INTERSECT,
+# EXCEPT) still reject VARIANT even when supertyped from INT64 and VARIANT.
+[language_features=NONE,+VARIANT_TYPE]
+select `int64` from SimpleTypes
+{{union distinct|intersect all|except distinct}}
+select variant_col from VariantTable
+--
+ALTERNATION GROUP: union distinct
+--
+ERROR: Column 1 in UNION DISTINCT has type that does not support set operation comparisons: VARIANT [at 3:1]
+select variant_col from VariantTable
+^
+--
+ALTERNATION GROUP: intersect all
+--
+ERROR: Column 1 in INTERSECT ALL has type that does not support set operation comparisons: VARIANT [at 3:1]
+select variant_col from VariantTable
+^
+--
+ALTERNATION GROUP: except distinct
+--
+ERROR: Column 1 in EXCEPT DISTINCT has type that does not support set operation comparisons: VARIANT [at 3:1]
+select variant_col from VariantTable
 ^
 ==
 

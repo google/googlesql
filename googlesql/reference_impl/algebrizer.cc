@@ -2302,6 +2302,12 @@ Algebrizer::AlgebrizeAggregateFnWithAlgebrizedArguments(
     const ResolvedExpr* measure_expr) {
   switch (expr->node_kind()) {
     case RESOLVED_AGGREGATE_FUNCTION_CALL:
+      if (expr->GetAs<ResolvedAggregateFunctionCall>()->context_shift() !=
+          nullptr) {
+        return absl::UnimplementedError(
+            "AT clause is not supported by the reference implementation");
+      }
+      break;
     case RESOLVED_ANALYTIC_FUNCTION_CALL:
     case RESOLVED_ESTIMATOR_FUNCTION_CALL:
       break;
@@ -5873,10 +5879,21 @@ absl::StatusOr<std::unique_ptr<RelationalOp>> Algebrizer::AlgebrizeAlignScan(
     estimators.push_back(std::move(estimator_arg));
   }
 
+  // Algebrize METRICS expressions.
+  std::vector<std::unique_ptr<ExprArg>> metrics;
+  metrics.reserve(align_scan->metric_list_size());
+  for (const auto& computed_col : align_scan->metric_list()) {
+    const VariableId var =
+        column_to_variable_->AssignNewVariableToColumn(computed_col->column());
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<ValueExpr> expr,
+                     AlgebrizeExpression(computed_col->expr()));
+    metrics.push_back(std::make_unique<ExprArg>(var, std::move(expr)));
+  }
+
   return AlignOp::Create(std::move(input), timestamp_var, std::move(period),
                          std::move(origin), std::move(output_within),
                          std::move(partition_keys), aligned_timestamp_var,
-                         std::move(estimators));
+                         std::move(estimators), std::move(metrics));
 }
 
 absl::StatusOr<std::unique_ptr<EstimatorArg>>

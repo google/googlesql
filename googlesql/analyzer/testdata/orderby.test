@@ -424,7 +424,6 @@ QueryStmt
     |     | +-scan=
     |     | | +-OrderByScan
     |     | |   +-column_list=[TestTable.key#1, $union_all1.$col2#4, $union_all1.$col3#5]
-    |     | |   +-is_ordered=TRUE
     |     | |   +-input_scan=
     |     | |   | +-ProjectScan
     |     | |   |   +-column_list=[TestTable.key#1, $union_all1.$col2#4, $union_all1.$col3#5]
@@ -450,7 +449,6 @@ QueryStmt
     |       +-scan=
     |       | +-LimitOffsetScan
     |       |   +-column_list=[TestTable.key#6, $union_all2.$col2#9, $union_all2.$col3#10]
-    |       |   +-is_ordered=TRUE
     |       |   +-input_scan=
     |       |   | +-OrderByScan
     |       |   |   +-column_list=[TestTable.key#6, $union_all2.$col2#9, $union_all2.$col3#10]
@@ -1743,7 +1741,6 @@ QueryStmt
     |     | +-scan=
     |     | | +-OrderByScan
     |     | |   +-column_list=[$distinct.Key#3]
-    |     | |   +-is_ordered=TRUE
     |     | |   +-input_scan=
     |     | |   | +-AggregateScan
     |     | |   |   +-column_list=[$distinct.Key#3]
@@ -1760,7 +1757,6 @@ QueryStmt
     |       +-scan=
     |       | +-OrderByScan
     |       |   +-column_list=[$distinct.Key#6]
-    |       |   +-is_ordered=TRUE
     |       |   +-input_scan=
     |       |   | +-AggregateScan
     |       |   |   +-column_list=[$distinct.Key#6]
@@ -1808,7 +1804,6 @@ QueryStmt
     |     | +-scan=
     |     | | +-OrderByScan
     |     | |   +-column_list=[$distinct.Key#3]
-    |     | |   +-is_ordered=TRUE
     |     | |   +-input_scan=
     |     | |   | +-AggregateScan
     |     | |   |   +-column_list=[$distinct.Key#3]
@@ -1825,7 +1820,6 @@ QueryStmt
     |     | +-scan=
     |     | | +-OrderByScan
     |     | |   +-column_list=[KeyValue.Key#4]
-    |     | |   +-is_ordered=TRUE
     |     | |   +-input_scan=
     |     | |   | +-TableScan(column_list=[KeyValue.Key#4], table=KeyValue, column_index_list=[0])
     |     | |   +-order_by_item_list=
@@ -1837,7 +1831,6 @@ QueryStmt
     |       +-scan=
     |       | +-OrderByScan
     |       |   +-column_list=[$distinct.Key#8]
-    |       |   +-is_ordered=TRUE
     |       |   +-input_scan=
     |       |   | +-AggregateScan
     |       |   |   +-column_list=[$distinct.Key#8]

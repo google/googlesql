@@ -4233,7 +4233,7 @@ CatalogRegistry() {
 struct RegisterForSampleCatalog {
   explicit RegisterForSampleCatalog(
       absl::FunctionRef<void(googlesql::SimpleCatalog* catalog)> fn) {
-    absl::MutexLock lock(&catalog_registry_mu);
+    absl::MutexLock lock(catalog_registry_mu);
     ABSL_CHECK(!catalog_registry_closed)
         << "Cannot add new registrations functions for the sample catalog "
            "after one was already created.";
@@ -4244,7 +4244,7 @@ struct RegisterForSampleCatalog {
 
 void SampleCatalogImpl::LoadAllRegisteredCatalogChanges() {
   if (!catalog_registry_closed) {
-    absl::MutexLock lock(&catalog_registry_mu);
+    absl::MutexLock lock(catalog_registry_mu);
     catalog_registry_closed = true;
   }
   for (auto const& fn : CatalogRegistry()) {
@@ -15753,6 +15753,19 @@ absl::Status SampleCatalogImpl::LoadRowTypeObjects(
       Table::ColumnListMode::FIND_ONLY);
   key_value_find_only_table->SetContents(key_value_contents);
   AddOwnedTable(key_value_find_only_table);
+
+  // Copy of table `KeyValue` with a `_FILE_NAME` pseudo-column, like many
+  // file-backed tables. LAZY makes it a ROW-typed scan, so the pseudo-column
+  // is reached through RowType field lookup, while still allowing `SELECT *`.
+  auto key_value_lazy_pseudo_column_table = std::make_unique<SimpleTable>(
+      "KeyValueLazyWithPseudoColumn", key_value_columns);
+  key_value_lazy_pseudo_column_table->set_column_list_mode(
+      Table::ColumnListMode::LAZY);
+  GOOGLESQL_RETURN_IF_ERROR(key_value_lazy_pseudo_column_table->AddColumn(
+      std::make_unique<SimpleColumn>(
+          "KeyValueLazyWithPseudoColumn", "_FILE_NAME", types_->get_string(),
+          SimpleColumn::Attributes{.is_pseudo_column = true})));
+  AddOwnedTable(std::move(key_value_lazy_pseudo_column_table));
 
   // Objects below this reference ROW types, so aren't valid if not enabled.
   if (!language_options.LanguageFeatureEnabled(FEATURE_ROW_TYPE)) {

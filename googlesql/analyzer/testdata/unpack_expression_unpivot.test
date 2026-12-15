@@ -1242,3 +1242,12 @@ FROM KeyValue
 ERROR: Name Key provided to ** refers to a column of an outer query; ** can only expand columns of the current query [at 2:31]
         UNPIVOT(v FOR n IN (**COLUMNS(['Key']))))
                               ^
+==
+
+# UNPIVOT rejects value tables before resolving the IN list, so ** never
+# expands to a value table field there.
+SELECT * FROM TestStructValueTable UNPIVOT(v FOR n IN (**COLUMNS(['a'])))
+--
+ERROR: UNPIVOT is not allowed on value tables [at 1:36]
+SELECT * FROM TestStructValueTable UNPIVOT(v FOR n IN (**COLUMNS(['a'])))
+                                   ^

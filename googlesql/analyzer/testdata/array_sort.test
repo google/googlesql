@@ -1,0 +1,3343 @@
+# Without FEATURE_ARRAY_SORT, the ARRAY_SORT function is not found.
+[language_features=MAXIMUM{{,-ARRAY_SORT|,+ARRAY_SORT}}]
+SELECT ARRAY_SORT([3, 1, 2] AS x ORDER BY x DESC);
+--
+ALTERNATION GROUP: ,-ARRAY_SORT
+--
+ERROR: Function not found: ARRAY_SORT; Did you mean array_first? [at 1:8]
+SELECT ARRAY_SORT([3, 1, 2] AS x ORDER BY x DESC);
+       ^
+--
+ALTERNATION GROUP: ,+ARRAY_SORT
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#2]
+    +-expr_list=
+    | +-$col1#2 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-element_column=$array.x#1
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array.x#1)
+    |         +-is_descending=TRUE
+    +-input_scan=
+      +-SingleRowScan
+==
+
+[default enabled_ast_rewrites=DEFAULTS]
+[default language_features=MAXIMUM,+ARRAY_SORT]
+
+################################################################################
+#
+# ORDER BY form: ARRAY_SORT(array_expression [AS alias] ORDER BY ...)
+#
+# This form resolves to a ResolvedArraySortExpr. This section covers basic
+# ordering.
+#
+################################################################################
+#
+# ASC is the default when the direction is omitted.
+SELECT ARRAY_SORT([3, 1, 2] AS x ORDER BY x);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#2]
+    +-expr_list=
+    | +-$col1#2 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-element_column=$array.x#1
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |           +-ColumnRef(type=INT64, column=$array.x#1)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# NULLS FIRST overrides the default NULL placement for DESC.
+SELECT ARRAY_SORT([3, NULL, 1] AS x ORDER BY x DESC NULLS FIRST);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#2]
+    +-expr_list=
+    | +-$col1#2 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=[3, NULL, 1])
+    |     +-element_column=$array.x#1
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array.x#1)
+    |         +-is_descending=TRUE
+    |         +-null_order=NULLS_FIRST
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# NULLS LAST overrides the default NULL placement for ASC.
+SELECT ARRAY_SORT([3, NULL, 1] AS x ORDER BY x ASC NULLS LAST);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#2]
+    +-expr_list=
+    | +-$col1#2 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=[3, NULL, 1])
+    |     +-element_column=$array.x#1
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array.x#1)
+    |         +-null_order=NULLS_LAST
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# An ORDER BY expression is computed in computed_column_list, while a plain
+# reference to the element is used directly. Later items break ties.
+SELECT ARRAY_SORT(['apple', 'kiwi', 'banana', 'fig'] AS s
+                  ORDER BY LENGTH(s) DESC, s ASC);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [ARRAY<STRING>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#3]
+    +-expr_list=
+    | +-$col1#3 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<STRING>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<STRING>, value=["apple", "kiwi", "banana", "fig"])
+    |     +-element_column=$array.s#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     | | +-column_ref=
+    |     | | | +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#2)
+    |     | | +-is_descending=TRUE
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |     +-ColumnRef(type=STRING, column=$array.s#1)
+    |     +-computed_column_list=
+    |       +-$orderbycol1#2 :=
+    |         +-FunctionCall(GoogleSQL:length(STRING) -> INT64)
+    |           +-ColumnRef(type=STRING, column=$array.s#1)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# NULLS FIRST on a computed ORDER BY expression.
+SELECT ARRAY_SORT(['apple', NULL, 'banana'] AS s
+                  ORDER BY LENGTH(s) DESC NULLS FIRST);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [ARRAY<STRING>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#3]
+    +-expr_list=
+    | +-$col1#3 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<STRING>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<STRING>, value=["apple", NULL, "banana"])
+    |     +-element_column=$array.s#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |   | +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#2)
+    |     |   +-is_descending=TRUE
+    |     |   +-null_order=NULLS_FIRST
+    |     +-computed_column_list=
+    |       +-$orderbycol1#2 :=
+    |         +-FunctionCall(GoogleSQL:length(STRING) -> INT64)
+    |           +-ColumnRef(type=STRING, column=$array.s#1)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+################################################################################
+#
+# ORDER BY form: element naming and scoping
+#
+################################################################################
+#
+# Without an alias, the fields of a STRUCT element can be referenced directly.
+# The SQLBuilder output has no alias either.
+[show_sqlbuilder_output]
+SELECT ARRAY_SORT(
+  [STRUCT<x INT64, y INT64>(-3, 4), STRUCT<x INT64, y INT64>(3, 1)]
+  ORDER BY x DESC, y ASC);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#4 AS `$col1` [ARRAY<STRUCT<x INT64, y INT64>>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#4]
+    +-expr_list=
+    | +-$col1#4 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<STRUCT<x INT64, y INT64>>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<STRUCT<x INT64, y INT64>>, value=[{x:-3, y:4}, {x:3, y:1}], has_explicit_type=TRUE)
+    |     +-element_column=$array.$element#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     | | +-column_ref=
+    |     | | | +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#2)
+    |     | | +-is_descending=TRUE
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |     +-ColumnRef(type=INT64, column=$orderby.$orderbycol2#3)
+    |     +-computed_column_list=
+    |       +-$orderbycol1#2 :=
+    |       | +-GetStructField
+    |       |   +-type=INT64
+    |       |   +-expr=
+    |       |   | +-ColumnRef(type=STRUCT<x INT64, y INT64>, column=$array.$element#1)
+    |       |   +-field_idx=0
+    |       +-$orderbycol2#3 :=
+    |         +-GetStructField
+    |           +-type=INT64
+    |           +-expr=
+    |           | +-ColumnRef(type=STRUCT<x INT64, y INT64>, column=$array.$element#1)
+    |           +-field_idx=1
+    +-input_scan=
+      +-SingleRowScan
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_SORT(ARRAY< STRUCT< x INT64, y INT64 > >[STRUCT< x INT64, y INT64 > (-3, 4), STRUCT< x INT64, y INT64 >
+    (3, 1)]
+    ORDER BY x DESC, y) AS a_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_SORT(ARRAY< STRUCT< x INT64, y INT64 > >[STRUCT< x INT64, y INT64 > (-3, 4), STRUCT< x INT64, y INT64 >
+    (3, 1)]
+    ORDER BY x DESC, y) AS a_1;
+==
+
+# Unqualified field references, with a different NULL placement per item.
+SELECT ARRAY_SORT(
+  [STRUCT<x INT64, y INT64>(1, NULL), STRUCT<x INT64, y INT64>(2, 3)]
+  ORDER BY y ASC NULLS LAST, x DESC NULLS FIRST);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#4 AS `$col1` [ARRAY<STRUCT<x INT64, y INT64>>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#4]
+    +-expr_list=
+    | +-$col1#4 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<STRUCT<x INT64, y INT64>>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<STRUCT<x INT64, y INT64>>, value=[{x:1, y:NULL}, {x:2, y:3}], has_explicit_type=TRUE)
+    |     +-element_column=$array.$element#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     | | +-column_ref=
+    |     | | | +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#2)
+    |     | | +-null_order=NULLS_LAST
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |   | +-ColumnRef(type=INT64, column=$orderby.$orderbycol2#3)
+    |     |   +-is_descending=TRUE
+    |     |   +-null_order=NULLS_FIRST
+    |     +-computed_column_list=
+    |       +-$orderbycol1#2 :=
+    |       | +-GetStructField
+    |       |   +-type=INT64
+    |       |   +-expr=
+    |       |   | +-ColumnRef(type=STRUCT<x INT64, y INT64>, column=$array.$element#1)
+    |       |   +-field_idx=1
+    |       +-$orderbycol2#3 :=
+    |         +-GetStructField
+    |           +-type=INT64
+    |           +-expr=
+    |           | +-ColumnRef(type=STRUCT<x INT64, y INT64>, column=$array.$element#1)
+    |           +-field_idx=0
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# With an alias, fields can be qualified with the alias.
+SELECT ARRAY_SORT(
+  [STRUCT<x INT64, y INT64>(1, NULL), STRUCT<x INT64, y INT64>(2, 3)] AS s
+  ORDER BY s.y ASC NULLS LAST, s.x DESC NULLS FIRST);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#4 AS `$col1` [ARRAY<STRUCT<x INT64, y INT64>>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#4]
+    +-expr_list=
+    | +-$col1#4 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<STRUCT<x INT64, y INT64>>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<STRUCT<x INT64, y INT64>>, value=[{x:1, y:NULL}, {x:2, y:3}], has_explicit_type=TRUE)
+    |     +-element_column=$array.s#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     | | +-column_ref=
+    |     | | | +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#2)
+    |     | | +-null_order=NULLS_LAST
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |   | +-ColumnRef(type=INT64, column=$orderby.$orderbycol2#3)
+    |     |   +-is_descending=TRUE
+    |     |   +-null_order=NULLS_FIRST
+    |     +-computed_column_list=
+    |       +-$orderbycol1#2 :=
+    |       | +-GetStructField
+    |       |   +-type=INT64
+    |       |   +-expr=
+    |       |   | +-ColumnRef(type=STRUCT<x INT64, y INT64>, column=$array.s#1)
+    |       |   +-field_idx=1
+    |       +-$orderbycol2#3 :=
+    |         +-GetStructField
+    |           +-type=INT64
+    |           +-expr=
+    |           | +-ColumnRef(type=STRUCT<x INT64, y INT64>, column=$array.s#1)
+    |           +-field_idx=0
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# With an alias, qualified and unqualified field references can be mixed.
+SELECT ARRAY_SORT(
+  [STRUCT<x INT64, y INT64>(1, NULL), STRUCT<x INT64, y INT64>(2, 3)] AS s
+  ORDER BY s.y ASC, x DESC);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#4 AS `$col1` [ARRAY<STRUCT<x INT64, y INT64>>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#4]
+    +-expr_list=
+    | +-$col1#4 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<STRUCT<x INT64, y INT64>>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<STRUCT<x INT64, y INT64>>, value=[{x:1, y:NULL}, {x:2, y:3}], has_explicit_type=TRUE)
+    |     +-element_column=$array.s#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     | | +-column_ref=
+    |     | |   +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#2)
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |   | +-ColumnRef(type=INT64, column=$orderby.$orderbycol2#3)
+    |     |   +-is_descending=TRUE
+    |     +-computed_column_list=
+    |       +-$orderbycol1#2 :=
+    |       | +-GetStructField
+    |       |   +-type=INT64
+    |       |   +-expr=
+    |       |   | +-ColumnRef(type=STRUCT<x INT64, y INT64>, column=$array.s#1)
+    |       |   +-field_idx=1
+    |       +-$orderbycol2#3 :=
+    |         +-GetStructField
+    |           +-type=INT64
+    |           +-expr=
+    |           | +-ColumnRef(type=STRUCT<x INT64, y INT64>, column=$array.s#1)
+    |           +-field_idx=0
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Without an alias, the fields of a PROTO element can be referenced directly.
+# The element type doesn't need to support ordering when ORDER BY is present.
+SELECT ARRAY_SORT([CAST(NULL AS googlesql_test.KitchenSinkPB)]
+                  ORDER BY int64_key_1 DESC);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [ARRAY<PROTO<googlesql_test.KitchenSinkPB>>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#3]
+    +-expr_list=
+    | +-$col1#3 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<PROTO<googlesql_test.KitchenSinkPB>>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<PROTO<googlesql_test.KitchenSinkPB>>, value=[NULL], has_explicit_type=TRUE)
+    |     +-element_column=$array.$element#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |   | +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#2)
+    |     |   +-is_descending=TRUE
+    |     +-computed_column_list=
+    |       +-$orderbycol1#2 :=
+    |         +-GetProtoField
+    |           +-type=INT64
+    |           +-expr=
+    |           | +-ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=$array.$element#1)
+    |           +-field_descriptor=int64_key_1
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# When the array is a path expression, its last name is an implicit alias.
+SELECT ARRAY_SORT(x ORDER BY x DESC) FROM (SELECT [3, 1, 2] AS x);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#3]
+    +-expr_list=
+    | +-$col1#3 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-ColumnRef(type=ARRAY<INT64>, column=$subquery1.x#1)
+    |     +-element_column=$array.x#2
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array.x#2)
+    |         +-is_descending=TRUE
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$subquery1.x#1]
+        +-expr_list=
+        | +-x#1 := Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+        +-input_scan=
+          +-SingleRowScan
+==
+
+# The implicit alias is the last name of a multi-part path expression.
+SELECT ARRAY_SORT(t.x ORDER BY x DESC) FROM (SELECT [3, 1, 2] AS x) AS t;
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#3]
+    +-expr_list=
+    | +-$col1#3 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-ColumnRef(type=ARRAY<INT64>, column=t.x#1)
+    |     +-element_column=$array.x#2
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array.x#2)
+    |         +-is_descending=TRUE
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[t.x#1]
+        +-expr_list=
+        | +-x#1 := Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+        +-input_scan=
+          +-SingleRowScan
+==
+
+# Chained call syntax with ORDER BY. The base path expression gives the element
+# an implicit alias.
+SELECT (arr).ARRAY_SORT(ORDER BY arr DESC) FROM (SELECT [3, 1, 2] AS arr);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#3]
+    +-expr_list=
+    | +-$col1#3 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-ColumnRef(type=ARRAY<INT64>, column=$subquery1.arr#1)
+    |     +-element_column=$array.arr#2
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array.arr#2)
+    |         +-is_descending=TRUE
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$subquery1.arr#1]
+        +-expr_list=
+        | +-arr#1 := Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+        +-input_scan=
+          +-SingleRowScan
+==
+
+# Chained call syntax with a non-path base. The element has no alias, so only
+# its fields can be referenced. Use ARRAY_SORT(array_expression AS alias ...)
+# to name the element.
+SELECT ([STRUCT(2 AS a), STRUCT(1 AS a)]).ARRAY_SORT(ORDER BY a);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [ARRAY<STRUCT<a INT64>>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#3]
+    +-expr_list=
+    | +-$col1#3 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<STRUCT<a INT64>>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<STRUCT<a INT64>>, value=[{a:2}, {a:1}])
+    |     +-element_column=$array.$element#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |     +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#2)
+    |     +-computed_column_list=
+    |       +-$orderbycol1#2 :=
+    |         +-GetStructField
+    |           +-type=INT64
+    |           +-expr=
+    |           | +-ColumnRef(type=STRUCT<a INT64>, column=$array.$element#1)
+    |           +-field_idx=0
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# The implicit alias also works for a proto field path from a table.
+SELECT ARRAY_SORT(KitchenSink.repeated_int64_val
+                  ORDER BY repeated_int64_val DESC)
+FROM TestTable;
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#5 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#5]
+    +-expr_list=
+    | +-$col1#5 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-GetProtoField
+    |     |   +-type=ARRAY<INT64>
+    |     |   +-expr=
+    |     |   | +-ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#3)
+    |     |   +-field_descriptor=repeated_int64_val
+    |     |   +-default_value=[]
+    |     +-element_column=$array.repeated_int64_val#4
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array.repeated_int64_val#4)
+    |         +-is_descending=TRUE
+    +-input_scan=
+      +-TableScan(column_list=[TestTable.KitchenSink#3], table=TestTable, column_index_list=[2])
+==
+
+# `_` is allowed as an explicit alias.
+SELECT ARRAY_SORT([3, 1, 2] AS _ ORDER BY _ DESC);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#2]
+    +-expr_list=
+    | +-$col1#2 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-element_column=$array._#1
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array._#1)
+    |         +-is_descending=TRUE
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# There is no default element name such as `_`.
+SELECT ARRAY_SORT([3, 1, 2] ORDER BY _ DESC);
+--
+ERROR: Unrecognized name: _ [at 1:38]
+SELECT ARRAY_SORT([3, 1, 2] ORDER BY _ DESC);
+                                     ^
+==
+
+# The internal name of the element column can't be referenced.
+SELECT ARRAY_SORT([3, 1, 2] ORDER BY `$element` DESC);
+--
+ERROR: Unrecognized name: `$element` [at 1:38]
+SELECT ARRAY_SORT([3, 1, 2] ORDER BY `$element` DESC);
+                                     ^
+==
+
+# The array is not a path expression, so there is no implicit alias for its
+# element.
+SELECT ARRAY_SORT(ARRAY_FILTER([1, 2, 3], e -> e > 1) ORDER BY e DESC);
+--
+ERROR: Unrecognized name: e [at 1:64]
+SELECT ARRAY_SORT(ARRAY_FILTER([1, 2, 3], e -> e > 1) ORDER BY e DESC);
+                                                               ^
+==
+
+# An explicit alias makes the element of a non-path array referenceable.
+# Rewrites are disabled to hide the unrelated ARRAY_FILTER rewrite.
+[enabled_ast_rewrites=NONE]
+SELECT ARRAY_SORT(ARRAY_FILTER([1, 2, 3], e -> e > 1) AS e ORDER BY e DESC);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#3]
+    +-expr_list=
+    | +-$col1#3 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-FunctionCall(GoogleSQL:array_filter(ARRAY<INT64> array_to_filter, FUNCTION<INT64->BOOL> condition) -> ARRAY<INT64>)
+    |     |   +-FunctionArgument
+    |     |   | +-expr=
+    |     |   |   +-Literal(type=ARRAY<INT64>, value=[1, 2, 3])
+    |     |   +-FunctionArgument
+    |     |     +-inline_lambda=
+    |     |       +-InlineLambda
+    |     |         +-argument_list=[$lambda_arg.e#1]
+    |     |         +-body=
+    |     |           +-FunctionCall(GoogleSQL:$greater(INT64, INT64) -> BOOL)
+    |     |             +-ColumnRef(type=INT64, column=$lambda_arg.e#1)
+    |     |             +-Literal(type=INT64, value=1)
+    |     +-element_column=$array.e#2
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array.e#2)
+    |         +-is_descending=TRUE
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Duplicate field names in the element STRUCT make the reference ambiguous.
+SELECT ARRAY_SORT([STRUCT(1 AS a, 2 AS a)] ORDER BY a);
+--
+ERROR: Column name a is ambiguous [at 1:53]
+SELECT ARRAY_SORT([STRUCT(1 AS a, 2 AS a)] ORDER BY a);
+                                                    ^
+==
+
+# The element alias takes precedence over a field with the same name, so `x`
+# is the STRUCT element here, which doesn't support ordering.
+SELECT ARRAY_SORT([STRUCT(2 AS x), STRUCT(1 AS x)] AS x ORDER BY x);
+--
+ERROR: ORDER BY does not support expressions of type STRUCT<x INT64> [at 1:66]
+SELECT ARRAY_SORT([STRUCT(2 AS x), STRUCT(1 AS x)] AS x ORDER BY x);
+                                                                 ^
+==
+
+# A field of the element takes precedence over an outer column with the same
+# name.
+SELECT ARRAY_SORT(arr ORDER BY x DESC)
+FROM (SELECT 10 AS x, [STRUCT(1 AS x), STRUCT(2 AS x)] AS arr);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#5 AS `$col1` [ARRAY<STRUCT<x INT64>>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#5]
+    +-expr_list=
+    | +-$col1#5 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<STRUCT<x INT64>>
+    |     +-array_expr=
+    |     | +-ColumnRef(type=ARRAY<STRUCT<x INT64>>, column=$subquery1.arr#2)
+    |     +-element_column=$array.arr#3
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |   | +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#4)
+    |     |   +-is_descending=TRUE
+    |     +-computed_column_list=
+    |       +-$orderbycol1#4 :=
+    |         +-GetStructField
+    |           +-type=INT64
+    |           +-expr=
+    |           | +-ColumnRef(type=STRUCT<x INT64>, column=$array.arr#3)
+    |           +-field_idx=0
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=$subquery1.[x#1, arr#2]
+        +-expr_list=
+        | +-x#1 := Literal(type=INT64, value=10)
+        | +-arr#2 := Literal(type=ARRAY<STRUCT<x INT64>>, value=[{x:1}, {x:2}])
+        +-input_scan=
+          +-SingleRowScan
+==
+
+# The element alias takes precedence over an outer column with the same name.
+SELECT ARRAY_SORT(arr AS x ORDER BY x DESC)
+FROM (SELECT 100 AS x, [3, 1, 2] AS arr);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#4 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#4]
+    +-expr_list=
+    | +-$col1#4 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-ColumnRef(type=ARRAY<INT64>, column=$subquery1.arr#2)
+    |     +-element_column=$array.x#3
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array.x#3)
+    |         +-is_descending=TRUE
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=$subquery1.[x#1, arr#2]
+        +-expr_list=
+        | +-x#1 := Literal(type=INT64, value=100)
+        | +-arr#2 := Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+        +-input_scan=
+          +-SingleRowScan
+==
+
+# Query parameters can be referenced in ORDER BY.
+SELECT ARRAY_SORT([3, 1, 2] AS x ORDER BY x * @test_param_int64);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#3]
+    +-expr_list=
+    | +-$col1#3 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-element_column=$array.x#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |     +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#2)
+    |     +-computed_column_list=
+    |       +-$orderbycol1#2 :=
+    |         +-FunctionCall(GoogleSQL:$multiply(INT64, INT64) -> INT64)
+    |           +-ColumnRef(type=INT64, column=$array.x#1)
+    |           +-Parameter(type=INT64, name="test_param_int64")
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# The WITH rewriter moves ARRAY_SORT into a subquery. The element column stays
+# local to ARRAY_SORT and is not added to the subquery's parameter_list.
+SELECT WITH(a AS [3, 1, 2], ARRAY_SORT(a AS e ORDER BY e DESC));
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#3]
+    +-expr_list=
+    | +-$col1#3 :=
+    |   +-WithExpr
+    |     +-type=ARRAY<INT64>
+    |     +-assignment_list=
+    |     | +-a#1 := Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-expr=
+    |       +-ArraySortExpr
+    |         +-type=ARRAY<INT64>
+    |         +-array_expr=
+    |         | +-ColumnRef(type=ARRAY<INT64>, column=$with_expr.a#1)
+    |         +-element_column=$array.e#2
+    |         +-order_by_item_list=
+    |           +-OrderByItem
+    |             +-column_ref=
+    |             | +-ColumnRef(type=INT64, column=$array.e#2)
+    |             +-is_descending=TRUE
+    +-input_scan=
+      +-SingleRowScan
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#3]
+    +-expr_list=
+    | +-$col1#3 :=
+    |   +-SubqueryExpr
+    |     +-type=ARRAY<INT64>
+    |     +-subquery_type=SCALAR
+    |     +-subquery=
+    |       +-ProjectScan
+    |         +-column_list=[$with_expr.injected#4]
+    |         +-expr_list=
+    |         | +-injected#4 :=
+    |         |   +-ArraySortExpr
+    |         |     +-type=ARRAY<INT64>
+    |         |     +-array_expr=
+    |         |     | +-ColumnRef(type=ARRAY<INT64>, column=$with_expr.a#1)
+    |         |     +-element_column=$array.e#2
+    |         |     +-order_by_item_list=
+    |         |       +-OrderByItem
+    |         |         +-column_ref=
+    |         |         | +-ColumnRef(type=INT64, column=$array.e#2)
+    |         |         +-is_descending=TRUE
+    |         +-input_scan=
+    |           +-ProjectScan
+    |             +-column_list=[$with_expr.a#1]
+    |             +-expr_list=
+    |             | +-a#1 := Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |             +-input_scan=
+    |               +-SingleRowScan
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# The computed ORDER BY columns also stay local to ARRAY_SORT when the WITH
+# rewriter moves it into a subquery.
+SELECT WITH(a AS [3, 1, 2], ARRAY_SORT(a AS e ORDER BY ABS(e - 2)));
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#4 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#4]
+    +-expr_list=
+    | +-$col1#4 :=
+    |   +-WithExpr
+    |     +-type=ARRAY<INT64>
+    |     +-assignment_list=
+    |     | +-a#1 := Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-expr=
+    |       +-ArraySortExpr
+    |         +-type=ARRAY<INT64>
+    |         +-array_expr=
+    |         | +-ColumnRef(type=ARRAY<INT64>, column=$with_expr.a#1)
+    |         +-element_column=$array.e#2
+    |         +-order_by_item_list=
+    |         | +-OrderByItem
+    |         |   +-column_ref=
+    |         |     +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#3)
+    |         +-computed_column_list=
+    |           +-$orderbycol1#3 :=
+    |             +-FunctionCall(GoogleSQL:abs(INT64) -> INT64)
+    |               +-FunctionCall(GoogleSQL:$subtract(INT64, INT64) -> INT64)
+    |                 +-ColumnRef(type=INT64, column=$array.e#2)
+    |                 +-Literal(type=INT64, value=2)
+    +-input_scan=
+      +-SingleRowScan
+
+[REWRITTEN AST]
+QueryStmt
++-output_column_list=
+| +-$query.$col1#4 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#4]
+    +-expr_list=
+    | +-$col1#4 :=
+    |   +-SubqueryExpr
+    |     +-type=ARRAY<INT64>
+    |     +-subquery_type=SCALAR
+    |     +-subquery=
+    |       +-ProjectScan
+    |         +-column_list=[$with_expr.injected#5]
+    |         +-expr_list=
+    |         | +-injected#5 :=
+    |         |   +-ArraySortExpr
+    |         |     +-type=ARRAY<INT64>
+    |         |     +-array_expr=
+    |         |     | +-ColumnRef(type=ARRAY<INT64>, column=$with_expr.a#1)
+    |         |     +-element_column=$array.e#2
+    |         |     +-order_by_item_list=
+    |         |     | +-OrderByItem
+    |         |     |   +-column_ref=
+    |         |     |     +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#3)
+    |         |     +-computed_column_list=
+    |         |       +-$orderbycol1#3 :=
+    |         |         +-FunctionCall(GoogleSQL:abs(INT64) -> INT64)
+    |         |           +-FunctionCall(GoogleSQL:$subtract(INT64, INT64) -> INT64)
+    |         |             +-ColumnRef(type=INT64, column=$array.e#2)
+    |         |             +-Literal(type=INT64, value=2)
+    |         +-input_scan=
+    |           +-ProjectScan
+    |             +-column_list=[$with_expr.a#1]
+    |             +-expr_list=
+    |             | +-a#1 := Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |             +-input_scan=
+    |               +-SingleRowScan
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Non-correlated reference to a FROM clause column in the ORDER BY expression.
+[allow_internal_error_todo_bug=b/556072380 - Column references from ARRAY_SORT ORDER BY to the enclosing scope are not supported yet]
+SELECT ARRAY_SORT(arr AS a ORDER BY a + outer_col DESC)
+FROM (SELECT 10 AS outer_col, [1, 2, 3] AS arr);
+--
+ERROR: generic::internal: RET_CHECK failure (<location redacted>) is_correlated || uncorrelated_expr_info == expr_resolution_info Is correlated? 0, expr_resolution_info is observing? 0 for target: INT64 ($subquery1.outer_col#1)
+==
+
+# Reference to a lambda argument in the ORDER BY expression.
+[allow_internal_error_todo_bug=b/556072380 - Column references from ARRAY_SORT ORDER BY to the enclosing scope are not supported yet]
+SELECT ARRAY_TRANSFORM(
+  [1, 2], e -> ARRAY_SORT([3, 1] AS y ORDER BY y * e)[OFFSET(0)]);
+--
+ERROR: generic::internal: RET_CHECK failure (<location redacted>) is_correlated || uncorrelated_expr_info == expr_resolution_info Is correlated? 0, expr_resolution_info is observing? 0 for target: INT64 ($lambda_arg.e#1)
+==
+
+# An unknown name in ORDER BY is an error.
+SELECT ARRAY_SORT(arr AS a ORDER BY nonexistent DESC)
+FROM (SELECT [1, 2] AS arr);
+--
+ERROR: Unrecognized name: nonexistent [at 1:37]
+SELECT ARRAY_SORT(arr AS a ORDER BY nonexistent DESC)
+                                    ^
+==
+
+# A reserved keyword alias is quoted in the SQLBuilder output.
+[show_sqlbuilder_output]
+SELECT ARRAY_SORT([3, 1, 2] AS `order` ORDER BY `order` DESC);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#2]
+    +-expr_list=
+    | +-$col1#2 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-element_column=$array.order#1
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array.order#1)
+    |         +-is_descending=TRUE
+    +-input_scan=
+      +-SingleRowScan
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_SORT(ARRAY< INT64 >[3, 1, 2] AS `order`
+    ORDER BY `order` DESC) AS a_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_SORT(ARRAY< INT64 >[3, 1, 2] AS `order`
+    ORDER BY `order` DESC) AS a_1;
+==
+
+################################################################################
+#
+# ORDER BY form: array input expressions
+#
+################################################################################
+#
+# The array can be the result of a function call.
+SELECT ARRAY_SORT(ARRAY_CONCAT(arr1, arr2) AS x ORDER BY x ASC)
+FROM (SELECT [3, 1] AS arr1, [2, 4] AS arr2);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#4 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#4]
+    +-expr_list=
+    | +-$col1#4 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-FunctionCall(GoogleSQL:array_concat(ARRAY<INT64>, repeated(1) ARRAY<INT64>) -> ARRAY<INT64>)
+    |     |   +-ColumnRef(type=ARRAY<INT64>, column=$subquery1.arr1#1)
+    |     |   +-ColumnRef(type=ARRAY<INT64>, column=$subquery1.arr2#2)
+    |     +-element_column=$array.x#3
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |           +-ColumnRef(type=INT64, column=$array.x#3)
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=$subquery1.[arr1#1, arr2#2]
+        +-expr_list=
+        | +-arr1#1 := Literal(type=ARRAY<INT64>, value=[3, 1])
+        | +-arr2#2 := Literal(type=ARRAY<INT64>, value=[2, 4])
+        +-input_scan=
+          +-SingleRowScan
+==
+
+# The array can be the result of an aggregate function.
+SELECT ARRAY_SORT(ARRAY_AGG(x) AS e ORDER BY e DESC)
+FROM UNNEST([3, 1, 2]) AS x;
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#5 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#5]
+    +-expr_list=
+    | +-$col1#5 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-ColumnRef(type=ARRAY<INT64>, column=$aggregate.$agg1#2)
+    |     +-element_column=$array.e#4
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array.e#4)
+    |         +-is_descending=TRUE
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$aggregate.$agg1#2]
+        +-input_scan=
+        | +-ArrayScan
+        |   +-column_list=[$array.x#1]
+        |   +-array_expr_list=
+        |   | +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+        |   +-element_column_list=[$array.x#1]
+        +-aggregate_list=
+          +-$agg1#2 :=
+            +-AggregateFunctionCall(GoogleSQL:array_agg(INT64) -> ARRAY<INT64>)
+              +-ColumnRef(type=INT64, column=$array.x#1)
+==
+
+# Nested ARRAY_SORT calls with distinct element aliases.
+SELECT ARRAY_SORT(ARRAY_SORT(arr AS a ORDER BY a ASC) AS b ORDER BY b DESC)
+FROM (SELECT [3, 1, 2] AS arr);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#4 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#4]
+    +-expr_list=
+    | +-$col1#4 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-ArraySortExpr
+    |     |   +-type=ARRAY<INT64>
+    |     |   +-array_expr=
+    |     |   | +-ColumnRef(type=ARRAY<INT64>, column=$subquery1.arr#1)
+    |     |   +-element_column=$array.a#2
+    |     |   +-order_by_item_list=
+    |     |     +-OrderByItem
+    |     |       +-column_ref=
+    |     |         +-ColumnRef(type=INT64, column=$array.a#2)
+    |     +-element_column=$array.b#3
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array.b#3)
+    |         +-is_descending=TRUE
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$subquery1.arr#1]
+        +-expr_list=
+        | +-arr#1 := Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+        +-input_scan=
+          +-SingleRowScan
+==
+
+# ARRAY_SORT in a SQL function body. The implicit alias `a` refers to the
+# element, and hides the function argument `a` in ORDER BY.
+CREATE FUNCTION f(a ARRAY<INT64>) AS (ARRAY_SORT(a ORDER BY a DESC));
+--
+CreateFunctionStmt
++-name_path=f
++-return_type=ARRAY<INT64>
++-argument_name_list=[a]
++-signature=(ARRAY<INT64> a) -> ARRAY<INT64>
++-language="SQL"
++-code="ARRAY_SORT(a ORDER BY a DESC)"
++-function_expression=
+  +-ArraySortExpr
+    +-type=ARRAY<INT64>
+    +-array_expr=
+    | +-ArgumentRef(type=ARRAY<INT64>, name="a")
+    +-element_column=$array.a#1
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+        | +-ColumnRef(type=INT64, column=$array.a#1)
+        +-is_descending=TRUE
+==
+
+# A NULL array input.
+SELECT ARRAY_SORT(CAST(NULL AS ARRAY<INT64>) AS a ORDER BY a DESC);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#2]
+    +-expr_list=
+    | +-$col1#2 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=NULL, has_explicit_type=TRUE)
+    |     +-element_column=$array.a#1
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array.a#1)
+    |         +-is_descending=TRUE
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# An empty array input.
+SELECT ARRAY_SORT([] AS a ORDER BY a DESC);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#2]
+    +-expr_list=
+    | +-$col1#2 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=[])
+    |     +-element_column=$array.a#1
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=INT64, column=$array.a#1)
+    |         +-is_descending=TRUE
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# An array of STRUCTs from the FROM clause, with NULL field values.
+SELECT ARRAY_SORT(arr AS s ORDER BY s.b DESC NULLS LAST, s.a ASC)
+FROM (SELECT [STRUCT(1 AS a, 2 AS b),
+              STRUCT(3 AS a, CAST(NULL AS INT64) AS b)] AS arr);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#5 AS `$col1` [ARRAY<STRUCT<a INT64, b INT64>>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#5]
+    +-expr_list=
+    | +-$col1#5 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<STRUCT<a INT64, b INT64>>
+    |     +-array_expr=
+    |     | +-ColumnRef(type=ARRAY<STRUCT<a INT64, b INT64>>, column=$subquery1.arr#1)
+    |     +-element_column=$array.s#2
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     | | +-column_ref=
+    |     | | | +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#3)
+    |     | | +-is_descending=TRUE
+    |     | | +-null_order=NULLS_LAST
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |     +-ColumnRef(type=INT64, column=$orderby.$orderbycol2#4)
+    |     +-computed_column_list=
+    |       +-$orderbycol1#3 :=
+    |       | +-GetStructField
+    |       |   +-type=INT64
+    |       |   +-expr=
+    |       |   | +-ColumnRef(type=STRUCT<a INT64, b INT64>, column=$array.s#2)
+    |       |   +-field_idx=1
+    |       +-$orderbycol2#4 :=
+    |         +-GetStructField
+    |           +-type=INT64
+    |           +-expr=
+    |           | +-ColumnRef(type=STRUCT<a INT64, b INT64>, column=$array.s#2)
+    |           +-field_idx=0
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$subquery1.arr#1]
+        +-expr_list=
+        | +-arr#1 :=
+        |   +-FunctionCall(GoogleSQL:$make_array(repeated(2) STRUCT<a INT64, b INT64>) -> ARRAY<STRUCT<a INT64, b INT64>>)
+        |     +-Literal(type=STRUCT<a INT64, b INT64>, value={a:1, b:2})
+        |     +-MakeStruct
+        |       +-type=STRUCT<a INT64, b INT64>
+        |       +-field_list=
+        |         +-Literal(type=INT64, value=3)
+        |         +-Literal(type=INT64, value=NULL, has_explicit_type=TRUE)
+        +-input_scan=
+          +-SingleRowScan
+==
+
+################################################################################
+#
+# ORDER BY form: restrictions on ORDER BY expressions
+#
+################################################################################
+#
+# Ordinals are not allowed.
+SELECT ARRAY_SORT(arr AS a ORDER BY 1 DESC)
+FROM (SELECT [1, 2] AS arr);
+--
+ERROR: ORDER BY ordinal is not allowed in ARRAY_SORT ORDER BY [at 1:37]
+SELECT ARRAY_SORT(arr AS a ORDER BY 1 DESC)
+                                    ^
+==
+
+# Literals with an explicit type are not ordinals. The SQLBuilder keeps the
+# explicit type, so that the output is not read back as an ordinal.
+[show_sqlbuilder_output]
+SELECT ARRAY_SORT([3, 1, 2] AS a ORDER BY CAST(1 AS INT64), CAST('a' AS STRING),
+                                          CAST(NULL AS INT64));
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#5 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#5]
+    +-expr_list=
+    | +-$col1#5 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-element_column=$array.a#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     | | +-column_ref=
+    |     | |   +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#2)
+    |     | +-OrderByItem
+    |     | | +-column_ref=
+    |     | |   +-ColumnRef(type=STRING, column=$orderby.$orderbycol2#3)
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |     +-ColumnRef(type=INT64, column=$orderby.$orderbycol3#4)
+    |     +-computed_column_list=
+    |       +-$orderbycol1#2 := Literal(type=INT64, value=1, has_explicit_type=TRUE)
+    |       +-$orderbycol2#3 := Literal(type=STRING, value="a", has_explicit_type=TRUE)
+    |       +-$orderbycol3#4 := Literal(type=INT64, value=NULL, has_explicit_type=TRUE)
+    +-input_scan=
+      +-SingleRowScan
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_SORT(ARRAY< INT64 >[3, 1, 2] AS a
+    ORDER BY CAST(1 AS INT64), CAST("a" AS STRING), CAST(NULL AS INT64)) AS a_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_SORT(ARRAY< INT64 >[3, 1, 2] AS a
+    ORDER BY CAST(1 AS INT64), CAST("a" AS STRING), CAST(NULL AS INT64)) AS a_1;
+==
+
+# Estimator functions are not allowed.
+[language_features=MAXIMUM,+ARRAY_SORT,+ALIGN_OPERATOR,+INTERVAL_TYPE,+PIPES]
+FROM TimeseriesTable
+|> ALIGN (
+  TIMESTAMP ts_col
+  PERIOD INTERVAL 1 MINUTE
+  ORIGIN TIMESTAMP('2000-01-01')
+  METRICS ARRAY_LENGTH(
+    ARRAY_SORT([1, 2] AS e
+      ORDER BY SUM(requests) WITHIN (1 PERIOD PRECEDING))) AS total_requests
+)
+--
+ERROR: Estimator functions are not allowed in ARRAY_SORT ORDER BY [at 8:16]
+      ORDER BY SUM(requests) WITHIN (1 PERIOD PRECEDING))) AS total_requests
+               ^
+==
+
+# An unpack expression in the ORDER BY.
+[language_features=MAXIMUM,+ARRAY_SORT,+COLUMN_LIST_SPEC]
+[use_constant_evaluator]
+SELECT ARRAY_SORT([STRUCT(2 AS a)] AS s ORDER BY **COLUMNS({{['s']|[]}}));
+--
+ALTERNATION GROUP: ['s']
+--
+ERROR: Name s provided to ** does not refer to a column or field [at 1:52]
+SELECT ARRAY_SORT([STRUCT(2 AS a)] AS s ORDER BY **COLUMNS(['s']));
+                                                   ^
+--
+ALTERNATION GROUP: []
+--
+ERROR: ORDER BY in ARRAY_SORT would expand to zero columns [at 1:41]
+SELECT ARRAY_SORT([STRUCT(2 AS a)] AS s ORDER BY **COLUMNS([]));
+                                        ^
+==
+
+# ARRAY_SORT with ORDER BY is not a constant expression.
+SELECT 1 LIMIT ARRAY_LENGTH(ARRAY_SORT([2, 1] AS e ORDER BY e));
+--
+ERROR: LIMIT expression must be constant [at 1:16]
+SELECT 1 LIMIT ARRAY_LENGTH(ARRAY_SORT([2, 1] AS e ORDER BY e));
+               ^
+==
+
+# Same for a window frame bound, which uses the constness level of the
+# expression.
+[language_features=MAXIMUM,+ARRAY_SORT,+QUERY_CONSTANT_WINDOW_FRAME_EXPRESSIONS]
+SELECT SUM(x) OVER (
+  ORDER BY x
+  ROWS BETWEEN ARRAY_LENGTH(ARRAY_SORT([2, 1] AS e ORDER BY e)) PRECEDING
+  AND CURRENT ROW)
+FROM (SELECT 1 AS x);
+--
+ERROR: Window framing expression must be constant within the local query scope [at 3:16]
+  ROWS BETWEEN ARRAY_LENGTH(ARRAY_SORT([2, 1] AS e ORDER BY e)) PRECEDING
+               ^
+==
+
+# An ORDER BY expression that doesn't resolve in the element scope is not
+# retried against an equivalent GROUP BY expression of the enclosing query,
+# including in clauses without GROUP BY state, such as WHERE or a SQL function
+# body.
+SELECT 1 FROM (SELECT 1 AS a)
+WHERE ARRAY_SORT([STRUCT('s' AS a)] ORDER BY a + 1) IS NOT NULL;
+--
+ERROR: No matching signature for operator +
+  Argument types: STRING, INT64
+  Signature: INT64 + INT64
+    Argument 1: Unable to coerce type STRING to expected type INT64
+  Signature: UINT64 + UINT64
+    Argument 1: Unable to coerce type STRING to expected type UINT64
+  Signature: DOUBLE + DOUBLE
+    Argument 1: Unable to coerce type STRING to expected type DOUBLE
+  Signature: NUMERIC + NUMERIC
+    Argument 1: Unable to coerce type STRING to expected type NUMERIC
+  Signature: BIGNUMERIC + BIGNUMERIC
+    Argument 1: Unable to coerce type STRING to expected type BIGNUMERIC
+  Signature: DATE + INT64
+    Argument 1: Unable to coerce type STRING to expected type DATE
+  Signature: INT64 + DATE
+    Argument 1: Unable to coerce type STRING to expected type INT64
+  Signature: TIMESTAMP + INTERVAL
+    Argument 1: Unable to coerce type STRING to expected type TIMESTAMP
+  Signature: INTERVAL + TIMESTAMP
+    Argument 1: Unable to coerce type STRING to expected type INTERVAL
+  Signature: DATE + INTERVAL
+    Argument 1: Unable to coerce type STRING to expected type DATE
+  Signature: INTERVAL + DATE
+    Argument 1: Unable to coerce type STRING to expected type INTERVAL
+  Signature: DATETIME + INTERVAL
+    Argument 1: Unable to coerce type STRING to expected type DATETIME
+  Signature: INTERVAL + DATETIME
+    Argument 1: Unable to coerce type STRING to expected type INTERVAL
+  Signature: INTERVAL + INTERVAL
+    Argument 1: Unable to coerce type STRING to expected type INTERVAL [at 2:46]
+WHERE ARRAY_SORT([STRUCT('s' AS a)] ORDER BY a + 1) IS NOT NULL;
+                                             ^
+==
+
+[supported_statement_kinds=CREATE_FUNCTION]
+CREATE TEMP FUNCTION f(a INT64) AS (
+  ARRAY_SORT([STRUCT('s' AS a)] ORDER BY a + 1));
+--
+ERROR: No matching signature for operator +
+  Argument types: STRING, INT64
+  Signature: INT64 + INT64
+    Argument 1: Unable to coerce type STRING to expected type INT64
+  Signature: UINT64 + UINT64
+    Argument 1: Unable to coerce type STRING to expected type UINT64
+  Signature: DOUBLE + DOUBLE
+    Argument 1: Unable to coerce type STRING to expected type DOUBLE
+  Signature: NUMERIC + NUMERIC
+    Argument 1: Unable to coerce type STRING to expected type NUMERIC
+  Signature: BIGNUMERIC + BIGNUMERIC
+    Argument 1: Unable to coerce type STRING to expected type BIGNUMERIC
+  Signature: DATE + INT64
+    Argument 1: Unable to coerce type STRING to expected type DATE
+  Signature: INT64 + DATE
+    Argument 1: Unable to coerce type STRING to expected type INT64
+  Signature: TIMESTAMP + INTERVAL
+    Argument 1: Unable to coerce type STRING to expected type TIMESTAMP
+  Signature: INTERVAL + TIMESTAMP
+    Argument 1: Unable to coerce type STRING to expected type INTERVAL
+  Signature: DATE + INTERVAL
+    Argument 1: Unable to coerce type STRING to expected type DATE
+  Signature: INTERVAL + DATE
+    Argument 1: Unable to coerce type STRING to expected type INTERVAL
+  Signature: DATETIME + INTERVAL
+    Argument 1: Unable to coerce type STRING to expected type DATETIME
+  Signature: INTERVAL + DATETIME
+    Argument 1: Unable to coerce type STRING to expected type INTERVAL
+  Signature: INTERVAL + INTERVAL
+    Argument 1: Unable to coerce type STRING to expected type INTERVAL [at 2:42]
+  ARRAY_SORT([STRUCT('s' AS a)] ORDER BY a + 1));
+                                         ^
+==
+
+# With GROUP BY, the field `a` of the element still hides the GROUP BY
+# expression `a + 1`, rather than matching it.
+SELECT a + 1 AS k
+FROM (SELECT 1 AS a)
+GROUP BY a + 1
+ORDER BY ARRAY_LENGTH(ARRAY_SORT([STRUCT('s' AS a)] ORDER BY a + 1));
+--
+ERROR: No matching signature for operator +
+  Argument types: STRING, INT64
+  Signature: INT64 + INT64
+    Argument 1: Unable to coerce type STRING to expected type INT64
+  Signature: UINT64 + UINT64
+    Argument 1: Unable to coerce type STRING to expected type UINT64
+  Signature: DOUBLE + DOUBLE
+    Argument 1: Unable to coerce type STRING to expected type DOUBLE
+  Signature: NUMERIC + NUMERIC
+    Argument 1: Unable to coerce type STRING to expected type NUMERIC
+  Signature: BIGNUMERIC + BIGNUMERIC
+    Argument 1: Unable to coerce type STRING to expected type BIGNUMERIC
+  Signature: DATE + INT64
+    Argument 1: Unable to coerce type STRING to expected type DATE
+  Signature: INT64 + DATE
+    Argument 1: Unable to coerce type STRING to expected type INT64
+  Signature: TIMESTAMP + INTERVAL
+    Argument 1: Unable to coerce type STRING to expected type TIMESTAMP
+  Signature: INTERVAL + TIMESTAMP
+    Argument 1: Unable to coerce type STRING to expected type INTERVAL
+  Signature: DATE + INTERVAL
+    Argument 1: Unable to coerce type STRING to expected type DATE
+  Signature: INTERVAL + DATE
+    Argument 1: Unable to coerce type STRING to expected type INTERVAL
+  Signature: DATETIME + INTERVAL
+    Argument 1: Unable to coerce type STRING to expected type DATETIME
+  Signature: INTERVAL + DATETIME
+    Argument 1: Unable to coerce type STRING to expected type INTERVAL
+  Signature: INTERVAL + INTERVAL
+    Argument 1: Unable to coerce type STRING to expected type INTERVAL [at 4:62]
+ORDER BY ARRAY_LENGTH(ARRAY_SORT([STRUCT('s' AS a)] ORDER BY a + 1));
+                                                             ^
+==
+
+# ORDER BY is still rejected on other scalar functions.
+SELECT ARRAY_REVERSE([1, 2] ORDER BY 1);
+--
+ERROR: ORDER BY in arguments is not supported on scalar functions [at 1:29]
+SELECT ARRAY_REVERSE([1, 2] ORDER BY 1);
+                            ^
+==
+
+# A nested ARRAY_SORT in the ORDER BY of another one.
+[show_sqlbuilder_output]
+SELECT ARRAY_SORT([3, 1, 2] AS x
+                  ORDER BY ARRAY_SORT([x, 0] AS y ORDER BY y DESC)[OFFSET(0)]);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#4 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#4]
+    +-expr_list=
+    | +-$col1#4 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-element_column=$array.x#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |     +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#3)
+    |     +-computed_column_list=
+    |       +-$orderbycol1#3 :=
+    |         +-FunctionCall(GoogleSQL:$array_at_offset(ARRAY<INT64>, INT64) -> INT64)
+    |           +-ArraySortExpr
+    |           | +-type=ARRAY<INT64>
+    |           | +-array_expr=
+    |           | | +-FunctionCall(GoogleSQL:$make_array(repeated(2) INT64) -> ARRAY<INT64>)
+    |           | |   +-ColumnRef(type=INT64, column=$array.x#1)
+    |           | |   +-Literal(type=INT64, value=0)
+    |           | +-element_column=$array.y#2
+    |           | +-order_by_item_list=
+    |           |   +-OrderByItem
+    |           |     +-column_ref=
+    |           |     | +-ColumnRef(type=INT64, column=$array.y#2)
+    |           |     +-is_descending=TRUE
+    |           +-Literal(type=INT64, value=0)
+    +-input_scan=
+      +-SingleRowScan
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_SORT(ARRAY< INT64 >[3, 1, 2] AS x
+    ORDER BY ARRAY_SORT(ARRAY< INT64 >[x, 0] AS y
+      ORDER BY y DESC)[OFFSET(0)]) AS a_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_SORT(ARRAY< INT64 >[3, 1, 2] AS x
+    ORDER BY ARRAY_SORT(ARRAY< INT64 >[x, 0] AS y
+      ORDER BY y DESC)[OFFSET(0)]) AS a_1;
+==
+
+# The properties of an anonymous graph element can be referenced directly. The
+# SQLBuilder output references them without a prefix.
+[language_features=MAXIMUM,+ARRAY_SORT,+SQL_GRAPH,+SQL_GRAPH_ADVANCED_QUERY,+SQL_GRAPH_PATH_TYPE]
+[no_show_resolved_ast]
+[show_sqlbuilder_output]
+[enabled_ast_rewrites=NONE]
+SELECT *
+FROM GRAPH_TABLE(
+  aml
+  MATCH p = (a)-[e]->(b)
+  COLUMNS (ARRAY_LENGTH(ARRAY_SORT(NODES(p) ORDER BY id)) AS c)
+);
+--
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  aml_1.a_6 AS c
+FROM
+  GRAPH_TABLE(
+    aml
+    MATCH
+      a_2 = (a_3 IS (% | ! %))
+      -[a_4 IS (% | ! %)]->
+      (a_5 IS (% | ! %))
+    COLUMNS(
+      ARRAY_LENGTH(ARRAY_SORT(NODES(a_2)
+          ORDER BY id)) AS a_6
+    )
+  ) AS aml_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+FROM
+  GRAPH_TABLE(
+    aml
+    MATCH
+      a_2 = (a_3 IS (% | ! %))
+      -[a_4 IS (% | ! %)]->
+      (a_5 IS (% | ! %))
+    COLUMNS(
+      ARRAY_LENGTH(ARRAY_SORT(NODES(a_2)
+          ORDER BY id)) AS a_6
+    )
+  ) AS aml_1
+|> SELECT
+     aml_1.a_6 AS c;
+==
+
+# ResolvedArraySortExpr never infers an implicit alias, so passing it as an
+# anonymous ARGUMENT_ALIASED argument (e.g. to ARRAY_ZIP) does not wrap it in
+# `CASE WHEN TRUE THEN ... END`.
+[language_features=MAXIMUM,+ARRAY_SORT,+ARRAY_ZIP]
+[no_show_resolved_ast]
+[show_sqlbuilder_output]
+[enabled_ast_rewrites=NONE]
+SELECT ARRAY_ZIP(ARRAY_SORT([2, 1] AS x ORDER BY x), [3, 4]);
+--
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_ZIP(ARRAY_SORT(ARRAY< INT64 >[2, 1] AS x
+      ORDER BY x), ARRAY< INT64 >[3, 4], mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_ZIP(ARRAY_SORT(ARRAY< INT64 >[2, 1] AS x
+      ORDER BY x), ARRAY< INT64 >[3, 4], mode  => CAST("STRICT" AS ARRAY_ZIP_MODE)) AS a_1;
+==
+
+# Setup for the next test: a templated SQL function using ARRAY_SORT with
+# ORDER BY.
+[prepare_database=array_sort_templated_db]
+CREATE FUNCTION sort_desc(a ANY TYPE) AS (ARRAY_SORT(a AS e ORDER BY e DESC));
+--
+CreateFunctionStmt(name_path=sort_desc, return_type=STRUCT<>, argument_name_list=[a], signature=(ANY TYPE a) -> ANY TYPE, language="SQL", code="ARRAY_SORT(a AS e ORDER BY e DESC)")
+==
+
+[use_database=array_sort_templated_db]
+SELECT sort_desc([3, 1, 2]);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(Templated_SQL_Function:sort_desc(ARRAY<INT64> a) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    +-input_scan=
+      +-SingleRowScan
+
+With Templated SQL function call:
+  Templated_SQL_Function:sort_desc(ARRAY<INT64> a) -> ARRAY<INT64>
+containing resolved templated expression:
+ArraySortExpr
++-type=ARRAY<INT64>
++-array_expr=
+| +-ArgumentRef(type=ARRAY<INT64>, name="a")
++-element_column=$array.e#1
++-order_by_item_list=
+  +-OrderByItem
+    +-column_ref=
+    | +-ColumnRef(type=INT64, column=$array.e#1)
+    +-is_descending=TRUE
+==
+
+# Aggregate functions are not allowed.
+SELECT ARRAY_SORT([1, 2] AS x ORDER BY COUNT(*));
+--
+ERROR: Aggregate function COUNT(*) not allowed in ARRAY_SORT ORDER BY [at 1:40]
+SELECT ARRAY_SORT([1, 2] AS x ORDER BY COUNT(*));
+                                       ^
+==
+
+# Arguments of an aggregate function are resolved outside the element scope,
+# so the element alias is not visible in them.
+SELECT ARRAY_SORT([1, 2] AS x ORDER BY SUM(x));
+--
+ERROR: Unrecognized name: x [at 1:44]
+SELECT ARRAY_SORT([1, 2] AS x ORDER BY SUM(x));
+                                           ^
+==
+
+# Analytic functions are not allowed.
+SELECT ARRAY_SORT([1, 2] AS x ORDER BY COUNT(*) OVER());
+--
+ERROR: Analytic function not allowed in ARRAY_SORT ORDER BY [at 1:40]
+SELECT ARRAY_SORT([1, 2] AS x ORDER BY COUNT(*) OVER());
+                                       ^
+==
+
+# Each ORDER BY expression must support ordering.
+SELECT ARRAY_SORT([CAST(NULL AS googlesql_test.KitchenSinkPB)]
+                  ORDER BY nested_value);
+--
+ERROR: ORDER BY does not support expressions of type googlesql_test.KitchenSinkPB.Nested [at 2:28]
+                  ORDER BY nested_value);
+                           ^
+==
+
+# An uncorrelated scalar subquery.
+SELECT ARRAY_SORT(
+  [1, 2, 3]
+  ORDER BY (SELECT COUNT(*) FROM (SELECT 1 UNION ALL SELECT 2)) DESC);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#7 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#7]
+    +-expr_list=
+    | +-$col1#7 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=[1, 2, 3])
+    |     +-element_column=$array.$element#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |   | +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#6)
+    |     |   +-is_descending=TRUE
+    |     +-computed_column_list=
+    |       +-$orderbycol1#6 :=
+    |         +-SubqueryExpr
+    |           +-type=INT64
+    |           +-subquery_type=SCALAR
+    |           +-subquery=
+    |             +-ProjectScan
+    |               +-column_list=[$aggregate.$agg1#5]
+    |               +-input_scan=
+    |                 +-AggregateScan
+    |                   +-column_list=[$aggregate.$agg1#5]
+    |                   +-input_scan=
+    |                   | +-SetOperationScan
+    |                   |   +-column_list=[$union_all.$col1#4]
+    |                   |   +-op_type=UNION_ALL
+    |                   |   +-input_item_list=
+    |                   |     +-SetOperationItem
+    |                   |     | +-scan=
+    |                   |     | | +-ProjectScan
+    |                   |     | |   +-column_list=[$union_all1.$col1#2]
+    |                   |     | |   +-expr_list=
+    |                   |     | |   | +-$col1#2 := Literal(type=INT64, value=1)
+    |                   |     | |   +-input_scan=
+    |                   |     | |     +-SingleRowScan
+    |                   |     | +-output_column_list=[$union_all1.$col1#2]
+    |                   |     +-SetOperationItem
+    |                   |       +-scan=
+    |                   |       | +-ProjectScan
+    |                   |       |   +-column_list=[$union_all2.$col1#3]
+    |                   |       |   +-expr_list=
+    |                   |       |   | +-$col1#3 := Literal(type=INT64, value=2)
+    |                   |       |   +-input_scan=
+    |                   |       |     +-SingleRowScan
+    |                   |       +-output_column_list=[$union_all2.$col1#3]
+    |                   +-aggregate_list=
+    |                     +-$agg1#5 := AggregateFunctionCall(GoogleSQL:$count_star() -> INT64)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# A scalar subquery that references the element.
+SELECT ARRAY_SORT([3, 1, 2] AS x ORDER BY (SELECT x * -1));
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#4 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#4]
+    +-expr_list=
+    | +-$col1#4 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-element_column=$array.x#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |     +-ColumnRef(type=INT64, column=$orderby.$orderbycol1#3)
+    |     +-computed_column_list=
+    |       +-$orderbycol1#3 :=
+    |         +-SubqueryExpr
+    |           +-type=INT64
+    |           +-subquery_type=SCALAR
+    |           +-parameter_list=
+    |           | +-ColumnRef(type=INT64, column=$array.x#1)
+    |           +-subquery=
+    |             +-ProjectScan
+    |               +-column_list=[$expr_subquery.$col1#2]
+    |               +-expr_list=
+    |               | +-$col1#2 :=
+    |               |   +-FunctionCall(GoogleSQL:$multiply(INT64, INT64) -> INT64)
+    |               |     +-ColumnRef(type=INT64, column=$array.x#1, is_correlated=TRUE)
+    |               |     +-Literal(type=INT64, value=-1)
+    |               +-input_scan=
+    |                 +-SingleRowScan
+    +-input_scan=
+      +-SingleRowScan
+==
+
+################################################################################
+#
+# ORDER BY form: collation
+#
+################################################################################
+#
+# A COLLATE clause in ORDER BY.
+SELECT ARRAY_SORT(['a', 'B', 'c'] AS x ORDER BY x COLLATE 'und:ci');
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2 AS `$col1` [ARRAY<STRING>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#2]
+    +-expr_list=
+    | +-$col1#2 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<STRING>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<STRING>, value=["a", "B", "c"])
+    |     +-element_column=$array.x#1
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=STRING, column=$array.x#1)
+    |         +-collation_name=
+    |           +-Literal(type=STRING, value="und:ci")
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# The collation of the input array is propagated to the element column, the
+# ORDER BY item, and the result.
+[language_features=MAXIMUM,+ARRAY_SORT,+COLLATION_SUPPORT]
+SELECT ARRAY_SORT([COLLATE('a', 'und:ci'), COLLATE('B', 'und:ci')] AS x
+                  ORDER BY x);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2<{Collation:"und:ci"}> AS `$col1` [ARRAY<STRING>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#2<{Collation:"und:ci"}>]
+    +-expr_list=
+    | +-$col1#2 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<STRING>
+    |     +-type_annotation_map=<{Collation:"und:ci"}>
+    |     +-array_expr=
+    |     | +-FunctionCall(GoogleSQL:$make_array(repeated(2) STRING) -> ARRAY<STRING>)
+    |     |   +-type_annotation_map=<{Collation:"und:ci"}>
+    |     |   +-FunctionCall(GoogleSQL:collate(STRING, STRING) -> STRING)
+    |     |   | +-type_annotation_map={Collation:"und:ci"}
+    |     |   | +-Literal(type=STRING, value="a")
+    |     |   | +-Literal(type=STRING, value="und:ci", preserve_in_literal_remover=TRUE)
+    |     |   +-FunctionCall(GoogleSQL:collate(STRING, STRING) -> STRING)
+    |     |     +-type_annotation_map={Collation:"und:ci"}
+    |     |     +-Literal(type=STRING, value="B")
+    |     |     +-Literal(type=STRING, value="und:ci", preserve_in_literal_remover=TRUE)
+    |     +-element_column=$array.x#1{Collation:"und:ci"}
+    |     +-order_by_item_list=
+    |       +-OrderByItem
+    |         +-column_ref=
+    |         | +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$array.x#1{Collation:"und:ci"})
+    |         +-collation=und:ci
+    +-input_scan=
+      +-SingleRowScan
+==
+
+################################################################################
+#
+# ORDER BY form: rejected argument forms
+#
+################################################################################
+#
+# An element alias requires ORDER BY.
+SELECT ARRAY_SORT([1, 2] AS x);
+--
+ERROR: Unexpected function call argument alias found at ARRAY_SORT [at 1:26]
+SELECT ARRAY_SORT([1, 2] AS x);
+                         ^
+==
+
+# An element alias is not allowed with a sort order argument.
+SELECT ARRAY_SORT([1, 2] AS x, 'DESC');
+--
+ERROR: Unexpected function call argument alias found at ARRAY_SORT [at 1:26]
+SELECT ARRAY_SORT([1, 2] AS x, 'DESC');
+                         ^
+==
+
+# ORDER BY is not allowed with a sort order argument.
+SELECT ARRAY_SORT([1, 2], 'DESC' ORDER BY 1);
+--
+ERROR: ORDER BY is not supported when sort order or null order argument is specified [at 1:34]
+SELECT ARRAY_SORT([1, 2], 'DESC' ORDER BY 1);
+                                 ^
+==
+
+# ORDER BY is not allowed with a null order argument.
+SELECT ARRAY_SORT([1, 2], 'NULLS_FIRST' ORDER BY 1);
+--
+ERROR: ORDER BY is not supported when sort order or null order argument is specified [at 1:41]
+SELECT ARRAY_SORT([1, 2], 'NULLS_FIRST' ORDER BY 1);
+                                        ^
+==
+
+# DISTINCT is not allowed.
+SELECT ARRAY_SORT(DISTINCT [1, 2]);
+--
+ERROR: Non-aggregate function ARRAY_SORT cannot be called with DISTINCT [at 1:8]
+SELECT ARRAY_SORT(DISTINCT [1, 2]);
+       ^
+==
+
+# LIMIT is not allowed.
+SELECT ARRAY_SORT([1, 2] LIMIT 1);
+--
+ERROR: LIMIT in arguments is not supported on scalar functions [at 1:26]
+SELECT ARRAY_SORT([1, 2] LIMIT 1);
+                         ^
+==
+
+# The array argument is positional-only, so it can't be passed by name.
+SELECT ARRAY_SORT(input_array => [STRUCT(2 AS a), STRUCT(1 AS a)] ORDER BY a);
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: input_array => ARRAY<STRUCT<a INT64>>
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Named argument `input_array` does not exist in signature
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Named argument `input_array` does not exist in signature
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Named argument `input_array` does not exist in signature
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Named argument `input_array` does not exist in signature [at 1:8]
+SELECT ARRAY_SORT(input_array => [STRUCT(2 AS a), STRUCT(1 AS a)] ORDER BY a);
+       ^
+==
+
+# Hints are not supported on the ORDER BY clause of ARRAY_SORT.
+SELECT ARRAY_SORT([3, 1, 2] AS x ORDER @{hint=1} BY x);
+--
+ERROR: Hints are not supported on ORDER BY in ARRAY_SORT [at 1:40]
+SELECT ARRAY_SORT([3, 1, 2] AS x ORDER @{hint=1} BY x);
+                                       ^
+==
+
+# Hints are not supported on an ARRAY_SORT call with ORDER BY.
+SELECT ARRAY_SORT([3, 1, 2] AS x ORDER BY x) @{hint=1};
+--
+ERROR: Hints are not supported on ARRAY_SORT with ORDER BY [at 1:46]
+SELECT ARRAY_SORT([3, 1, 2] AS x ORDER BY x) @{hint=1};
+                                             ^
+==
+
+################################################################################
+#
+# Natural sort: ARRAY_SORT(array_expression)
+#
+# Without ORDER BY or enum arguments, ARRAY_SORT resolves to a regular function
+# call.
+#
+################################################################################
+#
+# Natural sort of a primitive array.
+SELECT ARRAY_SORT([3, 1, 2]);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Natural sort of a NULL array.
+SELECT ARRAY_SORT(CAST(NULL AS ARRAY<INT64>));
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=NULL, has_explicit_type=TRUE)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Natural sort of an empty array.
+SELECT ARRAY_SORT([]);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[])
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Natural sort of a path expression. The implicit alias of the array only names
+# the element in the ORDER BY form, so the function call doesn't keep it, and
+# the SQLBuilder output has no alias.
+[show_sqlbuilder_output]
+SELECT ARRAY_SORT(arr) FROM (SELECT [3, 1, 2] AS arr);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#2]
+    +-expr_list=
+    | +-$col1#2 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array) -> ARRAY<INT64>)
+    |     +-ColumnRef(type=ARRAY<INT64>, column=$subquery1.arr#1)
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$subquery1.arr#1]
+        +-expr_list=
+        | +-arr#1 := Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+        +-input_scan=
+          +-SingleRowScan
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY_SORT(projectscan_2.a_1) AS a_3
+FROM
+  (
+    SELECT
+      ARRAY< INT64 >[3, 1, 2] AS a_1
+  ) AS projectscan_2;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  ARRAY< INT64 >[3, 1, 2] AS a_1
+|> AS projectscan_2
+|> SELECT
+     ARRAY_SORT(projectscan_2.a_1) AS a_3;
+==
+
+# Natural sort uses the collation of the array elements.
+[language_features=MAXIMUM,+ARRAY_SORT,+COLLATION_SUPPORT]
+SELECT ARRAY_SORT([COLLATE('b', 'und:ci'), COLLATE('A', 'und:ci')]);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1<{Collation:"und:ci"}> AS `$col1` [ARRAY<STRING>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1<{Collation:"und:ci"}>]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<STRING> input_array) -> ARRAY<STRING>)
+    |     +-type_annotation_map=<{Collation:"und:ci"}>
+    |     +-FunctionCall(GoogleSQL:$make_array(repeated(2) STRING) -> ARRAY<STRING>)
+    |     | +-type_annotation_map=<{Collation:"und:ci"}>
+    |     | +-FunctionCall(GoogleSQL:collate(STRING, STRING) -> STRING)
+    |     | | +-type_annotation_map={Collation:"und:ci"}
+    |     | | +-Literal(type=STRING, value="b")
+    |     | | +-Literal(type=STRING, value="und:ci", preserve_in_literal_remover=TRUE)
+    |     | +-FunctionCall(GoogleSQL:collate(STRING, STRING) -> STRING)
+    |     |   +-type_annotation_map={Collation:"und:ci"}
+    |     |   +-Literal(type=STRING, value="A")
+    |     |   +-Literal(type=STRING, value="und:ci", preserve_in_literal_remover=TRUE)
+    |     +-collation_list=[und:ci]
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# A hint on natural sort stays on the function call, as for other function
+# calls.
+SELECT ARRAY_SORT([3, 1, 2]) @{hint=1};
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-hint_list=
+    |       +-hint := Literal(type=INT64, value=1)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Without ORDER BY, the array is a regular argument, so the call matches the
+# same expression in GROUP BY.
+SELECT ARRAY_SORT(arr)
+FROM (SELECT [3, 1, 2] AS arr)
+GROUP BY ARRAY_SORT(arr);
+--
+QueryStmt
++-output_column_list=
+| +-$groupby.$groupbycol1#2 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$groupby.$groupbycol1#2]
+    +-input_scan=
+      +-AggregateScan
+        +-column_list=[$groupby.$groupbycol1#2]
+        +-input_scan=
+        | +-ProjectScan
+        |   +-column_list=[$subquery1.arr#1]
+        |   +-expr_list=
+        |   | +-arr#1 := Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+        |   +-input_scan=
+        |     +-SingleRowScan
+        +-group_by_list=
+          +-$groupbycol1#2 :=
+            +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array) -> ARRAY<INT64>)
+              +-ColumnRef(type=ARRAY<INT64>, column=$subquery1.arr#1)
+==
+
+# The call is also not constant when the array is a column.
+[language_features=MAXIMUM,+ARRAY_SORT,+QUERY_CONSTANT_WINDOW_FRAME_EXPRESSIONS]
+SELECT SUM(x) OVER (
+  ORDER BY x
+  ROWS BETWEEN ARRAY_LENGTH(ARRAY_SORT(arr)) PRECEDING AND CURRENT ROW)
+FROM (SELECT 1 AS x, [1] AS arr);
+--
+ERROR: Window framing expression must be constant within the local query scope [at 3:16]
+  ROWS BETWEEN ARRAY_LENGTH(ARRAY_SORT(arr)) PRECEDING AND CURRENT ROW)
+               ^
+==
+
+# Natural sort requires an element type that supports ordering.
+SELECT ARRAY_SORT([CAST(NULL AS googlesql_test.KitchenSinkPB)]);
+--
+ERROR: ARRAY_SORT cannot be used on argument of type ARRAY<googlesql_test.KitchenSinkPB> because the array's element type does not support ordering [at 1:8]
+SELECT ARRAY_SORT([CAST(NULL AS googlesql_test.KitchenSinkPB)]);
+       ^
+==
+
+# STRUCT elements don't support ordering.
+SELECT ARRAY_SORT([STRUCT(2 AS a, 'b' AS b), STRUCT(1 AS a, 'a' AS b)]);
+--
+ERROR: ARRAY_SORT cannot be used on argument of type ARRAY<STRUCT<a INT64, b STRING>> because the array's element type does not support ordering [at 1:8]
+SELECT ARRAY_SORT([STRUCT(2 AS a, 'b' AS b), STRUCT(1 AS a, 'a' AS b)]);
+       ^
+==
+
+# GEOGRAPHY elements don't support ordering.
+SELECT ARRAY_SORT([ST_GEOGPOINT(1, 1)]);
+--
+ERROR: ARRAY_SORT cannot be used on argument of type ARRAY<GEOGRAPHY> because the array's element type does not support ordering [at 1:8]
+SELECT ARRAY_SORT([ST_GEOGPOINT(1, 1)]);
+       ^
+==
+
+# An untyped NULL or empty array input.
+SELECT ARRAY_SORT(NULL), ARRAY_SORT(NULL AS x ORDER BY x),
+       ARRAY_SORT(NULL, 'DESC'), ARRAY_SORT([], 'DESC');
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2 AS `$col1` [ARRAY<INT64>]
+| +-$query.$col2#3 AS `$col2` [ARRAY<INT64>]
+| +-$query.$col3#4 AS `$col3` [ARRAY<INT64>]
+| +-$query.$col4#5 AS `$col4` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[$col1#2, $col2#3, $col3#4, $col4#5]
+    +-expr_list=
+    | +-$col1#2 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=NULL)
+    | +-$col2#3 :=
+    | | +-ArraySortExpr
+    | |   +-type=ARRAY<INT64>
+    | |   +-array_expr=
+    | |   | +-Literal(type=ARRAY<INT64>, value=NULL)
+    | |   +-element_column=$array.x#1
+    | |   +-order_by_item_list=
+    | |     +-OrderByItem
+    | |       +-column_ref=
+    | |         +-ColumnRef(type=INT64, column=$array.x#1)
+    | +-$col3#4 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=NULL)
+    | |   +-Literal(type=ENUM<SORT_ORDER>, value=DESC)
+    | +-$col4#5 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[])
+    |     +-Literal(type=ENUM<SORT_ORDER>, value=DESC)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+################################################################################
+#
+# Enum-argument form: ARRAY_SORT(array_expression[, sort_order][, null_order])
+#
+# This form resolves to a regular function call.
+#
+################################################################################
+#
+# A sort order argument. The string literal is coerced to SORT_ORDER.
+SELECT ARRAY_SORT([3, 1, 2], 'ASC'), ARRAY_SORT([3, 1, 2], 'DESC');
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
+| +-$query.$col2#2 AS `$col2` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[$col1#1, $col2#2]
+    +-expr_list=
+    | +-$col1#1 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Literal(type=ENUM<SORT_ORDER>, value=ASC)
+    | +-$col2#2 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-Literal(type=ENUM<SORT_ORDER>, value=DESC)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# A null order argument without a sort order argument.
+SELECT
+  ARRAY_SORT([3, NULL, 1], 'NULLS_FIRST'),
+  ARRAY_SORT([3, NULL, 1], 'NULLS_LAST');
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
+| +-$query.$col2#2 AS `$col2` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[$col1#1, $col2#2]
+    +-expr_list=
+    | +-$col1#1 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, NULL, 1])
+    | |   +-Literal(type=ENUM<NULL_ORDER>, value=NULLS_FIRST)
+    | +-$col2#2 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, NULL, 1])
+    |     +-Literal(type=ENUM<NULL_ORDER>, value=NULLS_LAST)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Sort order and null order arguments: DESC, NULLS_FIRST.
+SELECT ARRAY_SORT([3, NULL, 1], 'DESC', 'NULLS_FIRST');
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, NULL, 1])
+    |     +-Literal(type=ENUM<SORT_ORDER>, value=DESC)
+    |     +-Literal(type=ENUM<NULL_ORDER>, value=NULLS_FIRST)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Sort order and null order arguments: DESC, NULLS_LAST.
+SELECT ARRAY_SORT([3, NULL, 1], 'DESC', 'NULLS_LAST');
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, NULL, 1])
+    |     +-Literal(type=ENUM<SORT_ORDER>, value=DESC)
+    |     +-Literal(type=ENUM<NULL_ORDER>, value=NULLS_LAST)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Sort order and null order arguments: ASC, NULLS_FIRST.
+SELECT ARRAY_SORT([3, NULL, 1], 'ASC', 'NULLS_FIRST');
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, NULL, 1])
+    |     +-Literal(type=ENUM<SORT_ORDER>, value=ASC)
+    |     +-Literal(type=ENUM<NULL_ORDER>, value=NULLS_FIRST)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Sort order and null order arguments: ASC, NULLS_LAST.
+SELECT ARRAY_SORT([3, NULL, 1], 'ASC', 'NULLS_LAST');
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, NULL, 1])
+    |     +-Literal(type=ENUM<SORT_ORDER>, value=ASC)
+    |     +-Literal(type=ENUM<NULL_ORDER>, value=NULLS_LAST)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# An explicit CAST to SORT_ORDER is accepted. The CAST is not folded.
+SELECT ARRAY_SORT([3, 1, 2], CAST('DESC' AS SORT_ORDER));
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-Cast(STRING -> ENUM<SORT_ORDER>)
+    |       +-Literal(type=STRING, value="DESC")
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# An explicit CAST to NULL_ORDER is accepted.
+SELECT ARRAY_SORT([3, NULL, 1], CAST('NULLS_LAST' AS NULL_ORDER));
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, NULL, 1])
+    |     +-Cast(STRING -> ENUM<NULL_ORDER>)
+    |       +-Literal(type=STRING, value="NULLS_LAST")
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# A NULL of the enum type is accepted for the sort order and the null order.
+SELECT
+  ARRAY_SORT([3, 1, 2], CAST(NULL AS SORT_ORDER)),
+  ARRAY_SORT([3, NULL, 1], 'ASC', CAST(NULL AS NULL_ORDER));
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
+| +-$query.$col2#2 AS `$col2` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[$col1#1, $col2#2]
+    +-expr_list=
+    | +-$col1#1 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Literal(type=ENUM<SORT_ORDER>, value=NULL, has_explicit_type=TRUE)
+    | +-$col2#2 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, NULL, 1])
+    |     +-Literal(type=ENUM<SORT_ORDER>, value=ASC)
+    |     +-Literal(type=ENUM<NULL_ORDER>, value=NULL, has_explicit_type=TRUE)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# In the 3-argument signature, untyped NULL is unambiguous and accepted.
+SELECT
+  ARRAY_SORT([3, 1, 2], 'DESC', NULL),
+  ARRAY_SORT([3, 1, 2], NULL, 'NULLS_LAST'),
+  ARRAY_SORT([3, 1, 2], NULL, NULL);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
+| +-$query.$col2#2 AS `$col2` [ARRAY<INT64>]
+| +-$query.$col3#3 AS `$col3` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[$col1#1, $col2#2, $col3#3]
+    +-expr_list=
+    | +-$col1#1 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Literal(type=ENUM<SORT_ORDER>, value=DESC)
+    | |   +-Literal(type=ENUM<NULL_ORDER>, value=NULL)
+    | +-$col2#2 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Literal(type=ENUM<SORT_ORDER>, value=NULL)
+    | |   +-Literal(type=ENUM<NULL_ORDER>, value=NULLS_LAST)
+    | +-$col3#3 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-Literal(type=ENUM<SORT_ORDER>, value=NULL)
+    |     +-Literal(type=ENUM<NULL_ORDER>, value=NULL)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# A CAST of a NULL is accepted too. Unlike CAST(NULL AS SORT_ORDER), it is not
+# folded into a literal.
+SELECT ARRAY_SORT([3, 1, 2], CAST(CAST(NULL AS STRING) AS SORT_ORDER));
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-Cast(STRING -> ENUM<SORT_ORDER>)
+    |       +-Literal(type=STRING, value=NULL, has_explicit_type=TRUE)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Any expression of type SORT_ORDER or NULL_ORDER is accepted (dynamic CASTs,
+# conditional expressions, columns, struct fields, named constants, and typed
+# query parameters).
+SELECT
+  ARRAY_SORT([3, 1, 2], CAST(o AS SORT_ORDER)),
+  ARRAY_SORT([3, NULL, 1], IF(TRUE, CAST('ASC' AS SORT_ORDER),
+                              CAST('DESC' AS SORT_ORDER)),
+             CAST(n AS NULL_ORDER)),
+  ARRAY_SORT([3, 1, 2], CAST(@test_param_string AS SORT_ORDER)),
+  ARRAY_SORT([3, 1, 2], CAST(CONCAT('D', 'ESC') AS SORT_ORDER)),
+  ARRAY_SORT([3, 1, 2], CAST(CAST('DESC' AS SORT_ORDER) AS SORT_ORDER)),
+  ARRAY_SORT([3, 1, 2], SAFE_CAST('garbage' AS SORT_ORDER)),
+  ARRAY_SORT([3, 1, 2], STRUCT(CAST('DESC' AS SORT_ORDER) AS o).o),
+  ARRAY_SORT([3, NULL, 1], 'DESC',
+             STRUCT(CAST('NULLS_LAST' AS NULL_ORDER) AS o).o)
+FROM (SELECT 'DESC' AS o, 'NULLS_LAST' AS n);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [ARRAY<INT64>]
+| +-$query.$col2#4 AS `$col2` [ARRAY<INT64>]
+| +-$query.$col3#5 AS `$col3` [ARRAY<INT64>]
+| +-$query.$col4#6 AS `$col4` [ARRAY<INT64>]
+| +-$query.$col5#7 AS `$col5` [ARRAY<INT64>]
+| +-$query.$col6#8 AS `$col6` [ARRAY<INT64>]
+| +-$query.$col7#9 AS `$col7` [ARRAY<INT64>]
+| +-$query.$col8#10 AS `$col8` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[$col1#3, $col2#4, $col3#5, $col4#6, $col5#7, $col6#8, $col7#9, $col8#10]
+    +-expr_list=
+    | +-$col1#3 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Cast(STRING -> ENUM<SORT_ORDER>)
+    | |     +-ColumnRef(type=STRING, column=$subquery1.o#1)
+    | +-$col2#4 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, NULL, 1])
+    | |   +-FunctionCall(GoogleSQL:if(BOOL, ENUM<SORT_ORDER>, ENUM<SORT_ORDER>) -> ENUM<SORT_ORDER>)
+    | |   | +-Literal(type=BOOL, value=true)
+    | |   | +-Cast(STRING -> ENUM<SORT_ORDER>)
+    | |   | | +-Literal(type=STRING, value="ASC")
+    | |   | +-Cast(STRING -> ENUM<SORT_ORDER>)
+    | |   |   +-Literal(type=STRING, value="DESC")
+    | |   +-Cast(STRING -> ENUM<NULL_ORDER>)
+    | |     +-ColumnRef(type=STRING, column=$subquery1.n#2)
+    | +-$col3#5 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Cast(STRING -> ENUM<SORT_ORDER>)
+    | |     +-Parameter(type=STRING, name="test_param_string")
+    | +-$col4#6 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Cast(STRING -> ENUM<SORT_ORDER>)
+    | |     +-FunctionCall(GoogleSQL:concat(STRING, repeated(1) STRING) -> STRING)
+    | |       +-Literal(type=STRING, value="D")
+    | |       +-Literal(type=STRING, value="ESC")
+    | +-$col5#7 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Cast(STRING -> ENUM<SORT_ORDER>)
+    | |     +-Literal(type=STRING, value="DESC")
+    | +-$col6#8 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Cast(STRING -> ENUM<SORT_ORDER>)
+    | |     +-Literal(type=STRING, value="garbage")
+    | |     +-return_null_on_error=TRUE
+    | +-$col7#9 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-GetStructField
+    | |     +-type=ENUM<SORT_ORDER>
+    | |     +-expr=
+    | |     | +-MakeStruct
+    | |     |   +-type=STRUCT<o ENUM<SORT_ORDER>>
+    | |     |   +-field_list=
+    | |     |     +-Cast(STRING -> ENUM<SORT_ORDER>)
+    | |     |       +-Literal(type=STRING, value="DESC")
+    | |     +-field_idx=0
+    | +-$col8#10 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, NULL, 1])
+    |     +-Literal(type=ENUM<SORT_ORDER>, value=DESC)
+    |     +-GetStructField
+    |       +-type=ENUM<NULL_ORDER>
+    |       +-expr=
+    |       | +-MakeStruct
+    |       |   +-type=STRUCT<o ENUM<NULL_ORDER>>
+    |       |   +-field_list=
+    |       |     +-Cast(STRING -> ENUM<NULL_ORDER>)
+    |       |       +-Literal(type=STRING, value="NULLS_LAST")
+    |       +-field_idx=0
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=$subquery1.[o#1, n#2]
+        +-expr_list=
+        | +-o#1 := Literal(type=STRING, value="DESC")
+        | +-n#2 := Literal(type=STRING, value="NULLS_LAST")
+        +-input_scan=
+          +-SingleRowScan
+==
+
+# Typed query parameters of type SORT_ORDER and NULL_ORDER are accepted and
+# disambiguated by their type.
+[parameter_mode=positional]
+[positional_parameter_types=SORT_ORDER,NULL_ORDER]
+SELECT ARRAY_SORT([3, 1, 2], ?), ARRAY_SORT([3, NULL, 1], ?);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
+| +-$query.$col2#2 AS `$col2` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[$col1#1, $col2#2]
+    +-expr_list=
+    | +-$col1#1 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Parameter(type=ENUM<SORT_ORDER>, position=1)
+    | +-$col2#2 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, NULL, 1])
+    |     +-Parameter(type=ENUM<NULL_ORDER>, position=2)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Explicit CASTs with invalid string values are not checked at analysis time;
+# CAST validates them at runtime.
+SELECT
+  ARRAY_SORT([3, 1, 2], CAST('desc' AS SORT_ORDER)),
+  ARRAY_SORT([3, 1, 2], CAST('garbage' AS SORT_ORDER)),
+  ARRAY_SORT([3, NULL, 1], 'ASC', CAST('nulls_last' AS NULL_ORDER));
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
+| +-$query.$col2#2 AS `$col2` [ARRAY<INT64>]
+| +-$query.$col3#3 AS `$col3` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[$col1#1, $col2#2, $col3#3]
+    +-expr_list=
+    | +-$col1#1 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Cast(STRING -> ENUM<SORT_ORDER>)
+    | |     +-Literal(type=STRING, value="desc")
+    | +-$col2#2 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Cast(STRING -> ENUM<SORT_ORDER>)
+    | |     +-Literal(type=STRING, value="garbage")
+    | +-$col3#3 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, NULL, 1])
+    |     +-Literal(type=ENUM<SORT_ORDER>, value=ASC)
+    |     +-Cast(STRING -> ENUM<NULL_ORDER>)
+    |       +-Literal(type=STRING, value="nulls_last")
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# In PRODUCT_INTERNAL, CAST from INT64 to opaque enum is allowed at analysis
+# time; in PRODUCT_EXTERNAL it is rejected by CAST.
+[product_mode={{internal|external}}]
+SELECT ARRAY_SORT([3, 1, 2], CAST(@test_param_int64 AS SORT_ORDER));
+--
+ALTERNATION GROUP: internal
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-Cast(INT64 -> ENUM<SORT_ORDER>)
+    |       +-Parameter(type=INT64, name="test_param_int64")
+    +-input_scan=
+      +-SingleRowScan
+--
+ALTERNATION GROUP: external
+--
+ERROR: Invalid cast from INT64 to SORT_ORDER [at 1:35]
+SELECT ARRAY_SORT([3, 1, 2], CAST(@test_param_int64 AS SORT_ORDER));
+                                  ^
+==
+
+# Literal removal replaces enum literals with typed query parameters, which
+# remain valid ARRAY_SORT arguments.
+[parse_location_record_type=PARSE_LOCATION_RECORD_FULL_NODE_SCOPE]
+SELECT
+  ARRAY_SORT([3, 1, 2], 'DESC'),
+  ARRAY_SORT([3, NULL, 1], 'NULLS_LAST'),
+  ARRAY_SORT([3, 1, 2], CAST('DESC' AS SORT_ORDER));
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
+| +-$query.$col2#2 AS `$col2` [ARRAY<INT64>]
+| +-$query.$col3#3 AS `$col3` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-parse_location=0-133
+    +-column_list=$query.[$col1#1, $col2#2, $col3#3]
+    +-expr_list=
+    | +-$col1#1 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    | |   +-parse_location=9-38
+    | |   +-Literal(parse_location=20-29, type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Literal(parse_location=31-37, type=ENUM<SORT_ORDER>, value=DESC)
+    | +-$col2#2 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    | |   +-parse_location=42-80
+    | |   +-Literal(parse_location=53-65, type=ARRAY<INT64>, value=[3, NULL, 1])
+    | |   +-Literal(parse_location=67-79, type=ENUM<NULL_ORDER>, value=NULLS_LAST)
+    | +-$col3#3 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    |     +-parse_location=84-133
+    |     +-Literal(parse_location=95-104, type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-Cast(STRING -> ENUM<SORT_ORDER>)
+    |       +-parse_location=106-132
+    |       +-Literal(parse_location=111-117, type=STRING, value="DESC")
+    +-input_scan=
+      +-SingleRowScan
+
+[REPLACED_LITERALS]
+SELECT
+  ARRAY_SORT(@_p0_ARRAY, @_p1_ENUM),
+  ARRAY_SORT(@_p2_ARRAY, @_p3_ENUM),
+  ARRAY_SORT(@_p4_ARRAY, CAST(@_p5_STRING AS SORT_ORDER));
+==
+
+# The enum-argument signatures also use the collation of the array elements.
+[language_features=MAXIMUM,+ARRAY_SORT,+COLLATION_SUPPORT]
+SELECT
+  ARRAY_SORT(arr, 'DESC'),
+  ARRAY_SORT(arr, 'NULLS_LAST'),
+  ARRAY_SORT(arr, 'DESC', 'NULLS_LAST')
+FROM (SELECT [COLLATE('b', 'und:ci'), COLLATE('A', 'und:ci')] AS arr);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2<{Collation:"und:ci"}> AS `$col1` [ARRAY<STRING>]
+| +-$query.$col2#3<{Collation:"und:ci"}> AS `$col2` [ARRAY<STRING>]
+| +-$query.$col3#4<{Collation:"und:ci"}> AS `$col3` [ARRAY<STRING>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[$col1#2, $col2#3, $col3#4]
+    +-expr_list=
+    | +-$col1#2 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<STRING> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<STRING>)
+    | |   +-type_annotation_map=<{Collation:"und:ci"}>
+    | |   +-ColumnRef(type=ARRAY<STRING>, type_annotation_map=<{Collation:"und:ci"}>, column=$subquery1.arr#1<{Collation:"und:ci"}>)
+    | |   +-Literal(type=ENUM<SORT_ORDER>, value=DESC)
+    | |   +-collation_list=[und:ci]
+    | +-$col2#3 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<STRING> input_array, ENUM<NULL_ORDER> null_order) -> ARRAY<STRING>)
+    | |   +-type_annotation_map=<{Collation:"und:ci"}>
+    | |   +-ColumnRef(type=ARRAY<STRING>, type_annotation_map=<{Collation:"und:ci"}>, column=$subquery1.arr#1<{Collation:"und:ci"}>)
+    | |   +-Literal(type=ENUM<NULL_ORDER>, value=NULLS_LAST)
+    | |   +-collation_list=[und:ci]
+    | +-$col3#4 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<STRING> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<STRING>)
+    |     +-type_annotation_map=<{Collation:"und:ci"}>
+    |     +-ColumnRef(type=ARRAY<STRING>, type_annotation_map=<{Collation:"und:ci"}>, column=$subquery1.arr#1<{Collation:"und:ci"}>)
+    |     +-Literal(type=ENUM<SORT_ORDER>, value=DESC)
+    |     +-Literal(type=ENUM<NULL_ORDER>, value=NULLS_LAST)
+    |     +-collation_list=[und:ci]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$subquery1.arr#1<{Collation:"und:ci"}>]
+        +-expr_list=
+        | +-arr#1 :=
+        |   +-FunctionCall(GoogleSQL:$make_array(repeated(2) STRING) -> ARRAY<STRING>)
+        |     +-type_annotation_map=<{Collation:"und:ci"}>
+        |     +-FunctionCall(GoogleSQL:collate(STRING, STRING) -> STRING)
+        |     | +-type_annotation_map={Collation:"und:ci"}
+        |     | +-Literal(type=STRING, value="b")
+        |     | +-Literal(type=STRING, value="und:ci", preserve_in_literal_remover=TRUE)
+        |     +-FunctionCall(GoogleSQL:collate(STRING, STRING) -> STRING)
+        |       +-type_annotation_map={Collation:"und:ci"}
+        |       +-Literal(type=STRING, value="A")
+        |       +-Literal(type=STRING, value="und:ci", preserve_in_literal_remover=TRUE)
+        +-input_scan=
+          +-SingleRowScan
+==
+
+# The enum-argument form requires an element type that supports ordering.
+SELECT ARRAY_SORT([CAST(NULL AS googlesql_test.KitchenSinkPB)], 'DESC');
+--
+ERROR: ARRAY_SORT cannot be used on argument of type ARRAY<googlesql_test.KitchenSinkPB> because the array's element type does not support ordering [at 1:8]
+SELECT ARRAY_SORT([CAST(NULL AS googlesql_test.KitchenSinkPB)], 'DESC');
+       ^
+==
+
+# Same for the signature with only a null order argument.
+SELECT ARRAY_SORT([CAST(NULL AS googlesql_test.KitchenSinkPB)], 'NULLS_FIRST');
+--
+ERROR: ARRAY_SORT cannot be used on argument of type ARRAY<googlesql_test.KitchenSinkPB> because the array's element type does not support ordering [at 1:8]
+SELECT ARRAY_SORT([CAST(NULL AS googlesql_test.KitchenSinkPB)], 'NULLS_FIRST');
+       ^
+==
+
+################################################################################
+#
+# Enum-argument form: invalid arguments
+#
+################################################################################
+#
+# An invalid name for the sort order fails signature matching.
+SELECT ARRAY_SORT([1, 2], 'INVALID');
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, STRING
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid SORT_ORDER ('ASC' or 'DESC')
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Signature requires at least 3 arguments, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid NULL_ORDER ('NULLS_FIRST' or 'NULLS_LAST') [at 1:8]
+SELECT ARRAY_SORT([1, 2], 'INVALID');
+       ^
+==
+
+# An invalid name for the null order fails signature matching.
+SELECT ARRAY_SORT([1, 2], 'DESC', 'INVALID');
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, STRING, STRING
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 3 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Signature accepts at most 2 arguments, found 3 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Argument 3 to ARRAY_SORT must be a valid NULL_ORDER ('NULLS_FIRST' or 'NULLS_LAST')
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Signature accepts at most 2 arguments, found 3 arguments [at 1:8]
+SELECT ARRAY_SORT([1, 2], 'DESC', 'INVALID');
+       ^
+==
+
+# The sort order must come before the null order.
+SELECT ARRAY_SORT([1, 2], 'NULLS_FIRST', 'DESC');
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, STRING, STRING
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 3 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Signature accepts at most 2 arguments, found 3 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid SORT_ORDER ('ASC' or 'DESC')
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Signature accepts at most 2 arguments, found 3 arguments [at 1:8]
+SELECT ARRAY_SORT([1, 2], 'NULLS_FIRST', 'DESC');
+       ^
+==
+
+# Same with enum values: a NULL_ORDER can't be passed as the sort order.
+SELECT ARRAY_SORT([3, NULL, 1], CAST('NULLS_FIRST' AS NULL_ORDER),
+                  CAST('DESC' AS SORT_ORDER));
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, NULL_ORDER, SORT_ORDER
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 3 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Signature accepts at most 2 arguments, found 3 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Argument 2: Unable to coerce type NULL_ORDER to expected type SORT_ORDER
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Signature accepts at most 2 arguments, found 3 arguments [at 1:8]
+SELECT ARRAY_SORT([3, NULL, 1], CAST('NULLS_FIRST' AS NULL_ORDER),
+       ^
+==
+
+# The null order names use an underscore, so 'NULLS LAST' is not accepted.
+SELECT ARRAY_SORT([3, NULL, 1], 'NULLS LAST');
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, STRING
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid SORT_ORDER ('ASC' or 'DESC')
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Signature requires at least 3 arguments, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid NULL_ORDER ('NULLS_FIRST' or 'NULLS_LAST') [at 1:8]
+SELECT ARRAY_SORT([3, NULL, 1], 'NULLS LAST');
+       ^
+==
+
+# Enum names are case sensitive.
+SELECT ARRAY_SORT([3, 1, 2], 'desc');
+--
+ERROR: Could not cast literal "desc" to type SORT_ORDER; Did you mean 'DESC'? (Note: ENUM values are case sensitive) [at 1:30]
+SELECT ARRAY_SORT([3, 1, 2], 'desc');
+                             ^
+==
+
+# The null order name is case sensitive too.
+SELECT ARRAY_SORT([3, NULL, 1], 'ASC', 'nulls_first');
+--
+ERROR: Could not cast literal "nulls_first" to type NULL_ORDER; Did you mean 'NULLS_FIRST'? (Note: ENUM values are case sensitive) [at 1:40]
+SELECT ARRAY_SORT([3, NULL, 1], 'ASC', 'nulls_first');
+                                       ^
+==
+
+# Whitespace around the enum name is not ignored.
+SELECT ARRAY_SORT([3, 1, 2], ' DESC ');
+--
+ERROR: Could not cast literal " DESC " to type SORT_ORDER; Did you mean 'DESC'? [at 1:30]
+SELECT ARRAY_SORT([3, 1, 2], ' DESC ');
+                             ^
+==
+
+# The invalid value in the proto enum is not accepted as an un-casted literal.
+SELECT ARRAY_SORT([3, 1, 2], 'SORT_ORDER_INVALID');
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, STRING
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid SORT_ORDER ('ASC' or 'DESC')
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Signature requires at least 3 arguments, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid NULL_ORDER ('NULLS_FIRST' or 'NULLS_LAST') [at 1:8]
+SELECT ARRAY_SORT([3, 1, 2], 'SORT_ORDER_INVALID');
+       ^
+==
+
+# A non-string literal fails signature matching.
+SELECT ARRAY_SORT([1, 2], 1);
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, INT64
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid SORT_ORDER ('ASC' or 'DESC')
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Signature requires at least 3 arguments, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid NULL_ORDER ('NULLS_FIRST' or 'NULLS_LAST') [at 1:8]
+SELECT ARRAY_SORT([1, 2], 1);
+       ^
+==
+
+# A STRUCT can't be coerced to the enum.
+SELECT ARRAY_SORT([1, 2], STRUCT(1, 2));
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, STRUCT<INT64, INT64>
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Argument 2: Unable to coerce type STRUCT<INT64, INT64> to expected type SORT_ORDER
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Signature requires at least 3 arguments, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Argument 2: Unable to coerce type STRUCT<INT64, INT64> to expected type NULL_ORDER [at 1:8]
+SELECT ARRAY_SORT([1, 2], STRUCT(1, 2));
+       ^
+==
+
+# Non-enum query parameters are not accepted as enum arguments.
+SELECT ARRAY_SORT([1, 2], @test_param_int64);
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, INT64
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid SORT_ORDER ('ASC' or 'DESC')
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Signature requires at least 3 arguments, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid NULL_ORDER ('NULLS_FIRST' or 'NULLS_LAST') [at 1:8]
+SELECT ARRAY_SORT([1, 2], @test_param_int64);
+       ^
+==
+
+# STRING query parameters cannot disambiguate SORT_ORDER vs NULL_ORDER and are
+# rejected in both 2-argument and 3-argument calls (use CAST(... AS ...)).
+SELECT ARRAY_SORT([1, 2], @test_param_string);
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, STRING
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid SORT_ORDER ('ASC' or 'DESC')
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Signature requires at least 3 arguments, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid NULL_ORDER ('NULLS_FIRST' or 'NULLS_LAST') [at 1:8]
+SELECT ARRAY_SORT([1, 2], @test_param_string);
+       ^
+==
+
+# Same for STRING query parameters in the 3-argument signature.
+SELECT ARRAY_SORT([1, 2], 'ASC', @test_param_string);
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, STRING, STRING
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 3 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Signature accepts at most 2 arguments, found 3 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Argument 3 to ARRAY_SORT must be a valid NULL_ORDER ('NULLS_FIRST' or 'NULLS_LAST')
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Signature accepts at most 2 arguments, found 3 arguments [at 1:8]
+SELECT ARRAY_SORT([1, 2], 'ASC', @test_param_string);
+       ^
+==
+
+# A non-literal STRING expression can't be coerced to the enum.
+SELECT ARRAY_SORT([1, 2], CONCAT('D', 'ESC'));
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, STRING
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Argument 2: Unable to coerce type STRING to expected type SORT_ORDER
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Signature requires at least 3 arguments, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Argument 2: Unable to coerce type STRING to expected type NULL_ORDER [at 1:8]
+SELECT ARRAY_SORT([1, 2], CONCAT('D', 'ESC'));
+       ^
+==
+
+# Same for the null order argument.
+SELECT ARRAY_SORT([1, 2], 'ASC', CONCAT('NULLS_', 'FIRST'));
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, STRING, STRING
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 3 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Signature accepts at most 2 arguments, found 3 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Argument 3: Unable to coerce type STRING to expected type NULL_ORDER
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Signature accepts at most 2 arguments, found 3 arguments [at 1:8]
+SELECT ARRAY_SORT([1, 2], 'ASC', CONCAT('NULLS_', 'FIRST'));
+       ^
+==
+
+# A NULL of type STRING can't be coerced to the enum.
+SELECT ARRAY_SORT([1, 2], CAST(NULL AS STRING));
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, STRING
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Argument 2: Unable to coerce type STRING to expected type SORT_ORDER
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Signature requires at least 3 arguments, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Argument 2: Unable to coerce type STRING to expected type NULL_ORDER [at 1:8]
+SELECT ARRAY_SORT([1, 2], CAST(NULL AS STRING));
+       ^
+==
+
+# Same for the null order argument.
+SELECT ARRAY_SORT([1, 2], 'ASC', CAST(NULL AS STRING));
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, STRING, STRING
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 3 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Signature accepts at most 2 arguments, found 3 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Argument 3: Unable to coerce type STRING to expected type NULL_ORDER
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Signature accepts at most 2 arguments, found 3 arguments [at 1:8]
+SELECT ARRAY_SORT([1, 2], 'ASC', CAST(NULL AS STRING));
+       ^
+==
+
+# In the 2-argument form, an untyped NULL is ambiguous between SORT_ORDER and
+# NULL_ORDER and fails signature matching.
+SELECT ARRAY_SORT([3, 1, 2], NULL);
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, NULL
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid SORT_ORDER ('ASC' or 'DESC')
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Signature requires at least 3 arguments, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid NULL_ORDER ('NULLS_FIRST' or 'NULLS_LAST') [at 1:8]
+SELECT ARRAY_SORT([3, 1, 2], NULL);
+       ^
+==
+
+# Setup for the next test: a named constant of type SORT_ORDER.
+[prepare_database=array_sort_db]
+[use_constant_evaluator]
+CREATE CONSTANT sort_order_desc = CAST('DESC' AS SORT_ORDER);
+--
+CreateConstantStmt
++-name_path=sort_order_desc
++-expr=
+  +-Cast(STRING -> ENUM<SORT_ORDER>)
+    +-Literal(type=STRING, value="DESC")
+==
+
+# Named constants of type SORT_ORDER are accepted.
+[use_database=array_sort_db]
+[use_constant_evaluator]
+SELECT ARRAY_SORT([3, 1, 2], sort_order_desc);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#1]
+    +-expr_list=
+    | +-$col1#1 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-Constant(sort_order_desc, type=ENUM<SORT_ORDER>, value=DESC)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# Undeclared (untyped) query parameters are ambiguous in 2-argument calls and
+# rejected, but unambiguous in 3-argument calls where their types are inferred
+# as SORT_ORDER and NULL_ORDER.
+[allow_undeclared_parameters]
+SELECT ARRAY_SORT([3, 1, 2], @undeclared_p);
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, INT64
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid SORT_ORDER ('ASC' or 'DESC')
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Signature requires at least 3 arguments, found 2 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Argument 2 to ARRAY_SORT must be a valid NULL_ORDER ('NULLS_FIRST' or 'NULLS_LAST') [at 1:8]
+SELECT ARRAY_SORT([3, 1, 2], @undeclared_p);
+       ^
+==
+
+[allow_undeclared_parameters]
+SELECT
+  ARRAY_SORT([3, 1, 2], @p1, @p2),
+  ARRAY_SORT([3, 1, 2], 'DESC', @p3),
+  ARRAY_SORT([3, 1, 2], @p4, 'NULLS_LAST');
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
+| +-$query.$col2#2 AS `$col2` [ARRAY<INT64>]
+| +-$query.$col3#3 AS `$col3` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[$col1#1, $col2#2, $col3#3]
+    +-expr_list=
+    | +-$col1#1 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Parameter(parse_location=31-34, type=ENUM<SORT_ORDER>, name="p1")
+    | |   +-Parameter(parse_location=36-39, type=ENUM<NULL_ORDER>, name="p2")
+    | +-$col2#2 :=
+    | | +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | |   +-Literal(type=ENUM<SORT_ORDER>, value=DESC)
+    | |   +-Parameter(parse_location=74-77, type=ENUM<NULL_ORDER>, name="p3")
+    | +-$col3#3 :=
+    |   +-FunctionCall(GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order, ENUM<NULL_ORDER> null_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-Parameter(parse_location=104-107, type=ENUM<SORT_ORDER>, name="p4")
+    |     +-Literal(type=ENUM<NULL_ORDER>, value=NULLS_LAST)
+    +-input_scan=
+      +-SingleRowScan
+
+[UNDECLARED_PARAMETERS]
+p1: ENUM<SORT_ORDER>
+p2: ENUM<NULL_ORDER>
+p3: ENUM<NULL_ORDER>
+p4: ENUM<SORT_ORDER>
+==
+
+# An alias is not allowed on an enum argument.
+SELECT ARRAY_SORT([1, 2], 'DESC' AS o);
+--
+ERROR: Unexpected function call argument alias found at ARRAY_SORT [at 1:34]
+SELECT ARRAY_SORT([1, 2], 'DESC' AS o);
+                                 ^
+==
+
+# The enum arguments are positional-only, so they can't be passed by name.
+SELECT ARRAY_SORT([3, 1, 2], sort_order => 'DESC');
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, sort_order => STRING
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Named argument `sort_order` does not exist in signature
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Named argument `sort_order` does not exist in signature
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Named argument `sort_order` does not exist in signature
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Named argument `sort_order` does not exist in signature [at 1:8]
+SELECT ARRAY_SORT([3, 1, 2], sort_order => 'DESC');
+       ^
+==
+
+################################################################################
+#
+# Function signature errors that apply to all forms
+#
+################################################################################
+#
+# ARRAY_SORT requires at least one argument.
+SELECT ARRAY_SORT();
+--
+ERROR: No matching signature for function ARRAY_SORT with no arguments
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature requires at least 1 argument, found 0 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Signature requires at least 2 arguments, found 0 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Signature requires at least 3 arguments, found 0 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Signature requires at least 2 arguments, found 0 arguments [at 1:8]
+SELECT ARRAY_SORT();
+       ^
+==
+
+# ARRAY_SORT accepts at most three arguments.
+SELECT ARRAY_SORT([1, 2], 'DESC', 'NULLS_LAST', 'EXTRA');
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: ARRAY<INT64>, STRING, STRING, STRING
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Signature accepts at most 1 argument, found 4 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Signature accepts at most 2 arguments, found 4 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Signature accepts at most 3 arguments, found 4 arguments
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Signature accepts at most 2 arguments, found 4 arguments [at 1:8]
+SELECT ARRAY_SORT([1, 2], 'DESC', 'NULLS_LAST', 'EXTRA');
+       ^
+==
+
+# The first argument must be an array.
+SELECT ARRAY_SORT(1);
+--
+ERROR: No matching signature for function ARRAY_SORT
+  Argument types: INT64
+  Signature: ARRAY_SORT(ARRAY<T1>)
+    Argument 1: expected array type but found INT64
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER)
+    Signature requires at least 2 arguments, found 1 argument
+  Signature: ARRAY_SORT(ARRAY<T1>, SORT_ORDER, NULL_ORDER)
+    Signature requires at least 3 arguments, found 1 argument
+  Signature: ARRAY_SORT(ARRAY<T1>, NULL_ORDER)
+    Signature requires at least 2 arguments, found 1 argument [at 1:8]
+SELECT ARRAY_SORT(1);
+       ^
+==
+
+################################################################################
+#
+# SAFE error mode
+#
+################################################################################
+#
+# With ORDER BY, the SAFE error mode is stored on the ResolvedArraySortExpr.
+SELECT SAFE.ARRAY_SORT([3, 1, 2] AS e ORDER BY 1 / e);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#3 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#3]
+    +-expr_list=
+    | +-$col1#3 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-element_column=$array.e#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |     +-ColumnRef(type=DOUBLE, column=$orderby.$orderbycol1#2)
+    |     +-computed_column_list=
+    |     | +-$orderbycol1#2 :=
+    |     |   +-FunctionCall(GoogleSQL:$divide(DOUBLE, DOUBLE) -> DOUBLE)
+    |     |     +-Literal(type=DOUBLE, value=1)
+    |     |     +-Cast(INT64 -> DOUBLE)
+    |     |       +-ColumnRef(type=INT64, column=$array.e#1)
+    |     +-error_mode=SAFE_ERROR_MODE
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# The SQLBuilder output keeps the SAFE prefix and the element alias.
+[show_sqlbuilder_output]
+SELECT SAFE.ARRAY_SORT([3, 1, 2] AS e ORDER BY e DESC);
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#2 AS `$col1` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#2]
+    +-expr_list=
+    | +-$col1#2 :=
+    |   +-ArraySortExpr
+    |     +-type=ARRAY<INT64>
+    |     +-array_expr=
+    |     | +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-element_column=$array.e#1
+    |     +-order_by_item_list=
+    |     | +-OrderByItem
+    |     |   +-column_ref=
+    |     |   | +-ColumnRef(type=INT64, column=$array.e#1)
+    |     |   +-is_descending=TRUE
+    |     +-error_mode=SAFE_ERROR_MODE
+    +-input_scan=
+      +-SingleRowScan
+
+[SQLBUILDER_TARGET_SYNTAX_MODE standard]
+[SQLBUILDER_OUTPUT]
+SELECT
+  SAFE.ARRAY_SORT(ARRAY< INT64 >[3, 1, 2] AS e
+    ORDER BY e DESC) AS a_1;
+
+[SQLBUILDER_TARGET_SYNTAX_MODE pipe]
+[SQLBUILDER_OUTPUT]
+SELECT
+  SAFE.ARRAY_SORT(ARRAY< INT64 >[3, 1, 2] AS e
+    ORDER BY e DESC) AS a_1;
+==
+
+# Without ORDER BY, the SAFE error mode stays on the ResolvedFunctionCall.
+SELECT SAFE.ARRAY_SORT([3, 1, 2]), SAFE.ARRAY_SORT([3, 1, 2], 'DESC');
+--
+QueryStmt
++-output_column_list=
+| +-$query.$col1#1 AS `$col1` [ARRAY<INT64>]
+| +-$query.$col2#2 AS `$col2` [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[$col1#1, $col2#2]
+    +-expr_list=
+    | +-$col1#1 :=
+    | | +-FunctionCall({SAFE_ERROR_MODE} GoogleSQL:array_sort(ARRAY<INT64> input_array) -> ARRAY<INT64>)
+    | |   +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    | +-$col2#2 :=
+    |   +-FunctionCall({SAFE_ERROR_MODE} GoogleSQL:array_sort(ARRAY<INT64> input_array, ENUM<SORT_ORDER> sort_order) -> ARRAY<INT64>)
+    |     +-Literal(type=ARRAY<INT64>, value=[3, 1, 2])
+    |     +-Literal(type=ENUM<SORT_ORDER>, value=DESC)
+    +-input_scan=
+      +-SingleRowScan
+==
+
+# SAFE with ORDER BY requires FEATURE_SAFE_FUNCTION_CALL.
+[language_features=MAXIMUM,+ARRAY_SORT,-SAFE_FUNCTION_CALL]
+SELECT SAFE.ARRAY_SORT([3, 1, 2] AS e ORDER BY e);
+--
+ERROR: Function calls with SAFE are not supported [at 1:8]
+SELECT SAFE.ARRAY_SORT([3, 1, 2] AS e ORDER BY e);
+       ^

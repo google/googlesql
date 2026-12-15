@@ -75,6 +75,8 @@ gen_resolved_ast_files(
         "resolved_ast.cc.template",
         "resolved_ast.h.template",
         "resolved_ast_builder.h.template",
+        "resolved_ast_data_rewrite_visitor.h.template",
+        "resolved_ast_data_visitor.h.template",
         "resolved_ast_deep_copy_visitor.cc.template",
         "resolved_ast_deep_copy_visitor.h.template",
         "resolved_ast_rewrite_visitor.cc.template",
@@ -87,6 +89,8 @@ gen_resolved_ast_files(
         "resolved_ast.cc",
         "resolved_ast.h",
         "resolved_ast_builder.h",
+        "resolved_ast_data_rewrite_visitor.h",
+        "resolved_ast_data_visitor.h",
         "resolved_ast_deep_copy_visitor.cc",
         "resolved_ast_deep_copy_visitor.h",
         "resolved_ast_rewrite_visitor_{shard_num}.cc",
@@ -96,6 +100,8 @@ gen_resolved_ast_files(
     ],
     data = [
         "resolved_ast_field.h.template.import",
+        "resolved_ast_rewrite_visitor_methods.h.template.import",
+        "resolved_ast_visitor_methods.h.template.import",
     ],
     shard_count = 4,
 )
@@ -140,6 +146,7 @@ cc_library(
     hdrs = [
         "resolved_ast.h",
         "resolved_ast_deep_copy_visitor.h",
+        "resolved_ast_default_value.h",
         "resolved_ast_formatter.h",
         "resolved_ast_helper.h",
         "resolved_ast_visitor.h",
@@ -182,6 +189,7 @@ cc_library(
         "//googlesql/public/proto:type_annotation_cc_proto",
         "//googlesql/public/types",
         "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/cleanup",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/flags:flag",
@@ -194,6 +202,22 @@ cc_library(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
         "@com_google_protobuf//:protobuf",
+    ],
+)
+
+cc_library(
+    name = "resolved_ast_data_visitor",
+    hdrs = [
+        "resolved_ast_data_visitor.h",
+    ],
+    deps = [
+        ":resolved_ast",
+        "//googlesql/base:ret_check",
+        "//googlesql/base:status",
+        "//googlesql/public:type",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/types:span",
     ],
 )
 
@@ -242,7 +266,28 @@ cc_library(
         "//googlesql/base:status",
         "//googlesql/common:thread_stack",
         "//googlesql/public/types:type",
+        "@com_google_absl//absl/cleanup",
         "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/memory",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+cc_library(
+    name = "resolved_ast_data_rewrite_visitor",
+    hdrs = [
+        "resolved_ast_data_rewrite_visitor.h",
+    ],
+    deps = [
+        ":resolved_ast",
+        ":resolved_ast_rewrite_visitor",
+        ":resolved_node_kind_cc_proto",
+        "//googlesql/base:ret_check",
+        "//googlesql/base:status",
+        "//googlesql/public:type",
+        "//googlesql/public/types:type",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/types:span",
@@ -676,6 +721,35 @@ cc_test(
 )
 
 cc_test(
+    name = "resolved_ast_data_visitor_test",
+    size = "small",
+    srcs = ["resolved_ast_data_visitor_test.cc"],
+    deps = [
+        ":resolved_ast",
+        ":resolved_ast_builder",
+        ":resolved_ast_data_rewrite_visitor",
+        ":resolved_ast_data_visitor",
+        ":resolved_ast_rewrite_visitor",
+        "//googlesql/base:status",
+        "//googlesql/base/testing:googlesql_gtest_main",
+        "//googlesql/base/testing:status_matchers",
+        "//googlesql/public:analyzer",
+        "//googlesql/public:analyzer_options",
+        "//googlesql/public:analyzer_output",
+        "//googlesql/public:builtin_function_options",
+        "//googlesql/public:id_string",
+        "//googlesql/public:simple_catalog",
+        "//googlesql/public:type",
+        "//googlesql/public:value",
+        "//googlesql/public/types:type",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+cc_test(
     name = "resolved_ast_rewrite_visitor_test",
     size = "small",
     srcs = ["resolved_ast_rewrite_visitor_test.cc"],
@@ -717,6 +791,7 @@ cc_test(
         "//googlesql/base:status",
         "//googlesql/base/testing:googlesql_gtest_main",
         "//googlesql/base/testing:status_matchers",
+        "//googlesql/public:function_headers",
         "//googlesql/public:id_string",
         "//googlesql/public:type",
         "//googlesql/public:value",
@@ -931,6 +1006,7 @@ cc_test(
         "//googlesql/base/testing:googlesql_gtest_main",
         "//googlesql/base/testing:status_matchers",
         "//googlesql/public:analyzer_options",
+        "//googlesql/public:builtin_function_cc_proto",
         "//googlesql/public:catalog",
         "//googlesql/public:function",
         "//googlesql/public:function_cc_proto",

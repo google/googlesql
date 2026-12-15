@@ -107,8 +107,10 @@ absl::Status TemplatedSQLFunction::Serialize(
 
 TemplatedSQLFunctionCall::TemplatedSQLFunctionCall(
     std::unique_ptr<const ResolvedExpr> expr,
-    AggregateExpressionList aggregate_expr_list)
-    : expr_(expr.release()),
+    AggregateExpressionList aggregate_expr_list,
+    std::vector<std::shared_ptr<const Function>> owned_functions)
+    : owned_functions_(std::move(owned_functions)),
+      expr_(expr.release()),
       aggregate_expression_list_(std::move(aggregate_expr_list)) {}
 
 const TemplatedSQLFunctionCall::AggregateExpressionList&

@@ -857,3 +857,202 @@ MATCH_RECOGNIZE(
 ERROR: Name a provided to ** does not refer to a column or field [at 4:49]
   MEASURES ARRAY_AGG(Int64ValueTable ORDER BY **COLUMNS(['a'])) AS m
                                                 ^
+==
+
+SELECT * FROM TestStructValueTable MATCH_RECOGNIZE(
+  PARTITION BY **COLUMNS(['a'])
+  ORDER BY **COLUMNS(['b'])
+  MEASURES 1 AS m
+  PATTERN (x)
+  DEFINE x AS true)
+--
+QueryStmt
++-output_column_list=
+| +-$partitionby.a#2 AS a [INT32]
+| +-$match_recognize.m#7 AS m [INT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$partitionby.a#2, $match_recognize.m#7]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$partitionby.a#2, $match_recognize.m#7]
+        +-expr_list=
+        | +-m#7 := Literal(type=INT64, value=1)
+        +-input_scan=
+          +-MatchRecognizeScan
+            +-column_list=[$partitionby.a#2]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[TestStructValueTable.value#1, $partitionby.a#2, $orderby.b#3]
+            |   +-expr_list=
+            |   | +-a#2 :=
+            |   | | +-GetStructField
+            |   | |   +-type=INT32
+            |   | |   +-expr=
+            |   | |   | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+            |   | |   +-field_idx=0
+            |   | +-b#3 :=
+            |   |   +-GetStructField
+            |   |     +-type=STRING
+            |   |     +-expr=
+            |   |     | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+            |   |     +-field_idx=1
+            |   +-input_scan=
+            |     +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
+            +-analytic_function_group_list=
+            | +-AnalyticFunctionGroup
+            |   +-partition_by=
+            |   | +-WindowPartitioning
+            |   |   +-partition_by_list=
+            |   |     +-ColumnRef(type=INT32, column=$partitionby.a#2)
+            |   +-order_by=
+            |     +-WindowOrdering
+            |       +-order_by_item_list=
+            |         +-OrderByItem
+            |           +-column_ref=
+            |             +-ColumnRef(type=STRING, column=$orderby.b#3)
+            +-pattern_variable_definition_list=
+            | +-MatchRecognizeVariableDefinition
+            |   +-name="x"
+            |   +-predicate=
+            |     +-Literal(type=BOOL, value=true)
+            +-pattern=
+            | +-MatchRecognizePatternVariableRef(name="x")
+            +-after_match_skip_mode=END_OF_MATCH
+            +-match_number_column=$match_recognize.$match_number#4
+            +-match_row_number_column=$match_recognize.$match_row_number#5
+            +-classifier_column=$match_recognize.$classifier#6
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  matchrecognizescan_7.a_3 AS a,
+  1 AS m
+FROM
+  (
+    SELECT
+      teststructvaluetable_2.a_1 AS a_1,
+      teststructvaluetable_2.a_1.a AS a_3,
+      teststructvaluetable_2.a_1.b AS a_4
+    FROM
+      (
+        SELECT
+          TestStructValueTable AS a_1
+        FROM
+          TestStructValueTable
+      ) AS teststructvaluetable_2
+  ) AS projectscan_5 MATCH_RECOGNIZE(
+    PARTITION BY projectscan_5.a_3
+    ORDER BY projectscan_5.a_4
+    MEASURES
+      MATCH_NUMBER() AS a_6
+    AFTER MATCH SKIP PAST LAST ROW
+    PATTERN (x)
+    DEFINE
+      x AS true
+  )
+  AS matchrecognizescan_7;
+==
+
+# A pattern variable is not a column or a value table, so naming one in ** is an
+# error; the alias of a scalar value table names its single column.
+SELECT * FROM (SELECT AS VALUE Key FROM KeyValue) AS v
+MATCH_RECOGNIZE(
+  ORDER BY v
+  MEASURES ARRAY_AGG(v ORDER BY **COLUMNS(['{{a|v}}'])) AS m
+  PATTERN (a b)
+  DEFINE
+    a AS v < 10,
+    b AS v >= 10
+)
+--
+ALTERNATION GROUP: a
+--
+ERROR: Name a provided to ** does not refer to a column or field [at 4:35]
+  MEASURES ARRAY_AGG(v ORDER BY **COLUMNS(['a'])) AS m
+                                  ^
+--
+ALTERNATION GROUP: v
+--
+QueryStmt
++-output_column_list=
+| +-$match_recognize.m#7 AS m [ARRAY<INT64>]
++-query=
+  +-ProjectScan
+    +-column_list=[$match_recognize.m#7]
+    +-input_scan=
+      +-ProjectScan
+        +-column_list=[$match_recognize.m#7]
+        +-expr_list=
+        | +-m#7 := ColumnRef(type=ARRAY<INT64>, column=$aggregate.$agg1#6)
+        +-input_scan=
+          +-MatchRecognizeScan
+            +-column_list=[$aggregate.$agg1#6]
+            +-input_scan=
+            | +-ProjectScan
+            |   +-column_list=[KeyValue.Key#1]
+            |   +-input_scan=
+            |     +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+            +-analytic_function_group_list=
+            | +-AnalyticFunctionGroup
+            |   +-order_by=
+            |     +-WindowOrdering
+            |       +-order_by_item_list=
+            |         +-OrderByItem
+            |           +-column_ref=
+            |             +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+            +-pattern_variable_definition_list=
+            | +-MatchRecognizeVariableDefinition
+            | | +-name="a"
+            | | +-predicate=
+            | |   +-FunctionCall(GoogleSQL:$less(INT64, INT64) -> BOOL)
+            | |     +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+            | |     +-Literal(type=INT64, value=10)
+            | +-MatchRecognizeVariableDefinition
+            |   +-name="b"
+            |   +-predicate=
+            |     +-FunctionCall(GoogleSQL:$greater_or_equal(INT64, INT64) -> BOOL)
+            |       +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+            |       +-Literal(type=INT64, value=10)
+            +-pattern=
+            | +-MatchRecognizePatternOperation
+            |   +-op_type=CONCAT
+            |   +-operand_list=
+            |     +-MatchRecognizePatternVariableRef(name="a")
+            |     +-MatchRecognizePatternVariableRef(name="b")
+            +-after_match_skip_mode=END_OF_MATCH
+            +-measure_group_list=
+            | +-MeasureGroup
+            |   +-aggregate_list=
+            |     +-$agg1#6 :=
+            |       +-AggregateFunctionCall(GoogleSQL:array_agg(INT64) -> ARRAY<INT64>)
+            |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+            |         +-order_by_item_list=
+            |           +-OrderByItem
+            |             +-column_ref=
+            |               +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+            +-match_number_column=$match_recognize.$match_number#3
+            +-match_row_number_column=$match_recognize.$match_row_number#4
+            +-classifier_column=$match_recognize.$classifier#5
+
+[SQLBUILDER_OUTPUT]
+SELECT
+  matchrecognizescan_5.a_3 AS m
+FROM
+  (
+    SELECT
+      KeyValue.Key AS a_1
+    FROM
+      KeyValue
+  ) AS projectscan_2 MATCH_RECOGNIZE(
+    ORDER BY projectscan_2.a_1
+    MEASURES
+      ARRAY_AGG(projectscan_2.a_1
+        ORDER BY projectscan_2.a_1) AS a_3,
+      MATCH_NUMBER() AS a_4
+    AFTER MATCH SKIP PAST LAST ROW
+    PATTERN ((a  b))
+    DEFINE
+      a AS(projectscan_2.a_1) < 10,
+      b AS(projectscan_2.a_1) >= 10
+  )
+  AS matchrecognizescan_5;

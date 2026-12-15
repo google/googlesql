@@ -66,7 +66,7 @@ QueryStmt
               +-constituent_aggregate_1#20 :=
                 +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
                   +-type_annotation_map={Collation:"und:ci"}
-                  +-ColumnRef(type=STRING, column=$aggregate.$any_value_grain_lock_0#21)
+                  +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$any_value_grain_lock_0#21{Collation:"und:ci"})
                   +-collation_list=[und:ci]
                   +-where_expr=
                   | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
@@ -86,6 +86,7 @@ QueryStmt
                   +-group_by_aggregate_list=
                     +-$any_value_grain_lock_0#21 :=
                       +-AggregateFunctionCall(GoogleSQL:any_value(STRING) -> STRING)
+                        +-type_annotation_map={Collation:"und:ci"}
                         +-GetStructField
                           +-type=STRING
                           +-type_annotation_map={Collation:"und:ci"}
@@ -162,7 +163,7 @@ QueryStmt
             +-aggregate_list=
               +-constituent_aggregate_1#20 :=
                 +-AggregateFunctionCall(GoogleSQL:count(STRING) -> INT64)
-                  +-ColumnRef(type=STRING, column=$aggregate.$any_value_grain_lock_0#21)
+                  +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$any_value_grain_lock_0#21{Collation:"und:ci"})
                   +-collation_list=[und:ci]
                   +-distinct=TRUE
                   +-where_expr=
@@ -183,6 +184,7 @@ QueryStmt
                   +-group_by_aggregate_list=
                     +-$any_value_grain_lock_0#21 :=
                       +-AggregateFunctionCall(GoogleSQL:any_value(STRING) -> STRING)
+                        +-type_annotation_map={Collation:"und:ci"}
                         +-GetStructField
                           +-type=STRING
                           +-type_annotation_map={Collation:"und:ci"}
@@ -275,7 +277,7 @@ QueryStmt
     |                   +-constituent_aggregate_1#21 :=
     |                     +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
     |                       +-type_annotation_map={Collation:"und:ci"}
-    |                       +-ColumnRef(type=STRING, column=$aggregate.$any_value_grain_lock_0#22)
+    |                       +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$any_value_grain_lock_0#22{Collation:"und:ci"})
     |                       +-collation_list=[und:ci]
     |                       +-where_expr=
     |                       | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
@@ -295,6 +297,7 @@ QueryStmt
     |                       +-group_by_aggregate_list=
     |                         +-$any_value_grain_lock_0#22 :=
     |                           +-AggregateFunctionCall(GoogleSQL:any_value(STRING) -> STRING)
+    |                             +-type_annotation_map={Collation:"und:ci"}
     |                             +-GetStructField
     |                               +-type=STRING
     |                               +-type_annotation_map={Collation:"und:ci"}
@@ -395,7 +398,7 @@ QueryStmt
               +-constituent_aggregate_1#22 :=
               | +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
               |   +-type_annotation_map={Collation:"und:ci"}
-              |   +-ColumnRef(type=STRING, column=$aggregate.$any_value_grain_lock_0#23)
+              |   +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$any_value_grain_lock_0#23{Collation:"und:ci"})
               |   +-collation_list=[und:ci]
               |   +-where_expr=
               |   | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
@@ -415,6 +418,7 @@ QueryStmt
               |   +-group_by_aggregate_list=
               |     +-$any_value_grain_lock_0#23 :=
               |       +-AggregateFunctionCall(GoogleSQL:any_value(STRING) -> STRING)
+              |         +-type_annotation_map={Collation:"und:ci"}
               |         +-GetStructField
               |           +-type=STRING
               |           +-type_annotation_map={Collation:"und:ci"}
@@ -429,7 +433,7 @@ QueryStmt
               +-constituent_aggregate_1#25 :=
                 +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
                   +-type_annotation_map={Collation:"und:ci"}
-                  +-ColumnRef(type=STRING, column=$aggregate.$any_value_grain_lock_0#26)
+                  +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$any_value_grain_lock_0#26{Collation:"und:ci"})
                   +-collation_list=[und:ci]
                   +-where_expr=
                   | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
@@ -449,6 +453,7 @@ QueryStmt
                   +-group_by_aggregate_list=
                     +-$any_value_grain_lock_0#26 :=
                       +-AggregateFunctionCall(GoogleSQL:any_value(STRING) -> STRING)
+                        +-type_annotation_map={Collation:"und:ci"}
                         +-GetStructField
                           +-type=STRING
                           +-type_annotation_map={Collation:"und:ci"}
@@ -567,7 +572,7 @@ QueryStmt
               +-constituent_aggregate_1#23 :=
                 +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
                   +-type_annotation_map={Collation:"und:ci"}
-                  +-ColumnRef(type=STRING, column=$aggregate.$any_value_grain_lock_0#24)
+                  +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$any_value_grain_lock_0#24{Collation:"und:ci"})
                   +-collation_list=[und:ci]
                   +-where_expr=
                   | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
@@ -587,6 +592,7 @@ QueryStmt
                   +-group_by_aggregate_list=
                     +-$any_value_grain_lock_0#24 :=
                       +-AggregateFunctionCall(GoogleSQL:any_value(STRING) -> STRING)
+                        +-type_annotation_map={Collation:"und:ci"}
                         +-GetStructField
                           +-type=STRING
                           +-type_annotation_map={Collation:"und:ci"}
@@ -721,7 +727,7 @@ QueryStmt
               +-constituent_aggregate_1#24 :=
               | +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
               |   +-type_annotation_map={Collation:"und:ci"}
-              |   +-ColumnRef(type=STRING, column=$aggregate.$any_value_grain_lock_0#25)
+              |   +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$any_value_grain_lock_0#25{Collation:"und:ci"})
               |   +-collation_list=[und:ci]
               |   +-where_expr=
               |   | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
@@ -741,6 +747,7 @@ QueryStmt
               |   +-group_by_aggregate_list=
               |     +-$any_value_grain_lock_0#25 :=
               |       +-AggregateFunctionCall(GoogleSQL:any_value(STRING) -> STRING)
+              |         +-type_annotation_map={Collation:"und:ci"}
               |         +-GetStructField
               |           +-type=STRING
               |           +-type_annotation_map={Collation:"und:ci"}
@@ -755,7 +762,7 @@ QueryStmt
               +-constituent_aggregate_1#28 :=
                 +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
                   +-type_annotation_map={Collation:"und:ci"}
-                  +-ColumnRef(type=STRING, column=$aggregate.$any_value_grain_lock_0#29)
+                  +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$any_value_grain_lock_0#29{Collation:"und:ci"})
                   +-collation_list=[und:ci]
                   +-where_expr=
                   | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
@@ -775,6 +782,7 @@ QueryStmt
                   +-group_by_aggregate_list=
                     +-$any_value_grain_lock_0#29 :=
                       +-AggregateFunctionCall(GoogleSQL:any_value(STRING) -> STRING)
+                        +-type_annotation_map={Collation:"und:ci"}
                         +-GetStructField
                           +-type=STRING
                           +-type_annotation_map={Collation:"und:ci"}
@@ -894,7 +902,7 @@ QueryStmt
               +-constituent_aggregate_1#24 :=
               | +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
               |   +-type_annotation_map={Collation:"und:ci"}
-              |   +-ColumnRef(type=STRING, column=$aggregate.$any_value_grain_lock_0#25)
+              |   +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$any_value_grain_lock_0#25{Collation:"und:ci"})
               |   +-collation_list=[und:ci]
               |   +-where_expr=
               |   | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
@@ -914,6 +922,7 @@ QueryStmt
               |   +-group_by_aggregate_list=
               |     +-$any_value_grain_lock_0#25 :=
               |       +-AggregateFunctionCall(GoogleSQL:any_value(STRING) -> STRING)
+              |         +-type_annotation_map={Collation:"und:ci"}
               |         +-GetStructField
               |           +-type=STRING
               |           +-type_annotation_map={Collation:"und:ci"}
@@ -928,7 +937,7 @@ QueryStmt
               +-constituent_aggregate_2#22 :=
                 +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
                   +-type_annotation_map={Collation:"und:ci"}
-                  +-ColumnRef(type=STRING, column=$aggregate.$any_value_grain_lock_0#27)
+                  +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$any_value_grain_lock_0#27{Collation:"und:ci"})
                   +-collation_list=[und:ci]
                   +-where_expr=
                   | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
@@ -948,6 +957,7 @@ QueryStmt
                   +-group_by_aggregate_list=
                     +-$any_value_grain_lock_0#27 :=
                       +-AggregateFunctionCall(GoogleSQL:any_value(STRING) -> STRING)
+                        +-type_annotation_map={Collation:"und:ci"}
                         +-GetStructField
                           +-type=STRING
                           +-type_annotation_map={Collation:"und:ci"}
@@ -1065,7 +1075,7 @@ QueryStmt
               +-constituent_aggregate_1#23 :=
                 +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
                   +-type_annotation_map={Collation:"und:ci"}
-                  +-ColumnRef(type=STRING, column=$aggregate.$any_value_grain_lock_0#24)
+                  +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$any_value_grain_lock_0#24{Collation:"und:ci"})
                   +-collation_list=[und:ci]
                   +-where_expr=
                   | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
@@ -1085,6 +1095,7 @@ QueryStmt
                   +-group_by_aggregate_list=
                     +-$any_value_grain_lock_0#24 :=
                       +-AggregateFunctionCall(GoogleSQL:any_value(STRING) -> STRING)
+                        +-type_annotation_map={Collation:"und:ci"}
                         +-GetStructField
                           +-type=STRING
                           +-type_annotation_map={Collation:"und:ci"}
@@ -1240,7 +1251,7 @@ QueryStmt
               +-constituent_aggregate_1#26 :=
                 +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
                   +-type_annotation_map={Collation:"und:ci"}
-                  +-ColumnRef(type=STRING, column=$aggregate.$any_value_grain_lock_0#27)
+                  +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$any_value_grain_lock_0#27{Collation:"und:ci"})
                   +-collation_list=[und:ci]
                   +-where_expr=
                   | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
@@ -1260,6 +1271,7 @@ QueryStmt
                   +-group_by_aggregate_list=
                     +-$any_value_grain_lock_0#27 :=
                       +-AggregateFunctionCall(GoogleSQL:any_value(STRING) -> STRING)
+                        +-type_annotation_map={Collation:"und:ci"}
                         +-GetStructField
                           +-type=STRING
                           +-type_annotation_map={Collation:"und:ci"}
@@ -1375,7 +1387,7 @@ QueryStmt
             +-aggregate_list=
               +-constituent_aggregate_1#23 :=
                 +-AggregateFunctionCall(GoogleSQL:count(STRING) -> INT64)
-                  +-ColumnRef(type=STRING, column=$aggregate.$any_value_grain_lock_0#24)
+                  +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$any_value_grain_lock_0#24{Collation:"und:ci"})
                   +-collation_list=[und:ci]
                   +-distinct=TRUE
                   +-where_expr=
@@ -1396,6 +1408,7 @@ QueryStmt
                   +-group_by_aggregate_list=
                     +-$any_value_grain_lock_0#24 :=
                       +-AggregateFunctionCall(GoogleSQL:any_value(STRING) -> STRING)
+                        +-type_annotation_map={Collation:"und:ci"}
                         +-GetStructField
                           +-type=STRING
                           +-type_annotation_map={Collation:"und:ci"}
@@ -1523,7 +1536,7 @@ QueryStmt
               +-constituent_aggregate_1#23 :=
                 +-AggregateFunctionCall(GoogleSQL:max(STRING) -> STRING)
                   +-type_annotation_map={Collation:"und:ci"}
-                  +-ColumnRef(type=STRING, column=$aggregate.$any_value_grain_lock_0#24)
+                  +-ColumnRef(type=STRING, type_annotation_map={Collation:"und:ci"}, column=$aggregate.$any_value_grain_lock_0#24{Collation:"und:ci"})
                   +-collation_list=[und:ci]
                   +-where_expr=
                   | +-FunctionCall(GoogleSQL:$not(BOOL) -> BOOL)
@@ -1543,6 +1556,7 @@ QueryStmt
                   +-group_by_aggregate_list=
                     +-$any_value_grain_lock_0#24 :=
                       +-AggregateFunctionCall(GoogleSQL:any_value(STRING) -> STRING)
+                        +-type_annotation_map={Collation:"und:ci"}
                         +-GetStructField
                           +-type=STRING
                           +-type_annotation_map={Collation:"und:ci"}

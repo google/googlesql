@@ -20,7 +20,6 @@
 #include <memory>
 
 #include "googlesql/analyzer/rewriters/measure_collector.h"
-#include "googlesql/public/function.h"
 #include "googlesql/public/types/type_factory.h"
 #include "googlesql/resolved_ast/column_factory.h"
 #include "googlesql/resolved_ast/resolved_node.h"
@@ -47,7 +46,7 @@ absl::Status MarkAggedMeasures(const ResolvedNode* resolved_ast,
 //   expression that computes the aggregate value and does proper grain locking.
 absl::StatusOr<std::unique_ptr<const ResolvedNode>> RewriteMeasureColumns(
     std::unique_ptr<const ResolvedNode> resolved_ast,
-    MeasureCollector& measure_collector, const Function* any_value_fn,
+    MeasureCollector& measure_collector,
     FunctionCallBuilder& function_call_builder,
     const LanguageOptions& language_options, ColumnFactory& column_factory,
     TypeFactory& type_factory, AnnotationPropagator& annotation_propagator);

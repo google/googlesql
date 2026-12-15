@@ -19,14 +19,19 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <variant>
+#include <vector>
 
 #include "googlesql/analyzer/column_lineage_test_util.h"
 #include "googlesql/public/catalog.h"
 #include "googlesql/public/id_string.h"
+#include "googlesql/public/table_valued_function.h"
 #include "googlesql/public/types/type.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "googlesql/resolved_ast/resolved_ast_builder.h"
+#include "googlesql/resolved_ast/resolved_ast_deep_copy_visitor.h"
 #include "googlesql/resolved_ast/resolved_column.h"
+#include "googlesql/resolved_ast/resolved_node.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/status/status.h"
@@ -41,6 +46,8 @@ using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
 
 using Lineage = ColumnLineageAnalyzer::Lineage;
+using RootColumn = ColumnLineageAnalyzer::RootColumn;
+using TvfOutputColumn = ColumnLineageAnalyzer::TvfOutputColumn;
 
 constexpr absl::string_view kT = "MeasureTable_SingleKey";
 
@@ -87,7 +94,7 @@ TEST_F(ColumnLineageAnalyzerTest, TableScanColumn) {
   Lineage lineage = KnownLineage(OutputColumn(0));
   EXPECT_THAT(lineage.scan_history, ElementsAre(scan));
   EXPECT_EQ(lineage.schema_column,
-            SchemaColumnFromPath({scan->table()->GetColumn(0)}));
+            SchemaColumnFromPath(scan->table()->GetColumn(0)));
   EXPECT_EQ(lineage.schema_column, SchemaColumnFromTablePath(kT, "key"));
 }
 
@@ -98,7 +105,7 @@ TEST_F(ColumnLineageAnalyzerTest, PrunedTableScanUsesColumnIndexList) {
   ASSERT_NE(scan, nullptr);
   ASSERT_THAT(scan->column_index_list(), ElementsAre(3));
   EXPECT_EQ(KnownLineage(OutputColumn(0)).schema_column,
-            SchemaColumnFromPath({scan->table()->GetColumn(3)}));
+            SchemaColumnFromPath(scan->table()->GetColumn(3)));
   EXPECT_EQ(scan->table()->GetColumn(3)->Name(), "price");
 }
 
@@ -170,9 +177,9 @@ TEST_F(ColumnLineageAnalyzerTest, ValueTableWithMeasures) {
 }
 
 // `ResolvedGetRowField` appends the referenced field's `Column*` to a
-// `ROW`-typed table column's `SchemaColumn::path`, and yields unknown lineage
-// when the base column is unknown. Built directly because the resolver rejects
-// scanning tables that declare `ROW`-typed columns.
+// `ROW`-typed table column's `SchemaColumn::row_fields()`, and yields unknown
+// lineage when the base column is unknown. Built directly because the resolver
+// rejects scanning tables that declare `ROW`-typed columns.
 TEST_F(ColumnLineageAnalyzerTest, TableScanRowField) {
   GOOGLESQL_ASSERT_OK(Analyze("SELECT 1"));
   const Table* nested_table = FindTable("MeasureTable_NestedRow");
@@ -220,14 +227,14 @@ TEST_F(ColumnLineageAnalyzerTest, TableScanRowField) {
                        lineage_analyzer->GetLineage(row_col));
   ASSERT_TRUE(row_lineage.has_value());
   EXPECT_THAT(row_lineage->scan_history, ElementsAre(scan_ptr));
-  EXPECT_EQ(row_lineage->schema_column, SchemaColumnFromPath({inner_row_col}));
+  EXPECT_EQ(row_lineage->schema_column, SchemaColumnFromPath(inner_row_col));
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::optional<Lineage> field_lineage,
                        lineage_analyzer->GetLineage(get_field_ptr));
   ASSERT_TRUE(field_lineage.has_value());
   EXPECT_THAT(field_lineage->scan_history, ElementsAre(scan_ptr));
   EXPECT_EQ(field_lineage->schema_column,
-            SchemaColumnFromPath({inner_row_col, key_col}));
+            SchemaColumnFromPath(inner_row_col, {key_col}));
   EXPECT_THAT(lineage_analyzer->GetLineage(out_col),
               IsOkAndHolds(field_lineage));
 
@@ -241,7 +248,7 @@ TEST_F(ColumnLineageAnalyzerTest, TableScanRowField) {
   ASSERT_TRUE(measure_lineage.has_value());
   EXPECT_THAT(measure_lineage->scan_history, ElementsAre(scan_ptr));
   EXPECT_EQ(measure_lineage->schema_column,
-            SchemaColumnFromPath({inner_row_col, measure_col}));
+            SchemaColumnFromPath(inner_row_col, {measure_col}));
   EXPECT_NE(*row_lineage, *field_lineage);
   EXPECT_NE(*field_lineage, *measure_lineage);
 
@@ -297,17 +304,21 @@ TEST_F(ColumnLineageAnalyzerTest, ReadAsRowType) {
   ASSERT_EQ(scan->column_list_size(), 1);
   const ResolvedColumn row = scan->column_list(0);
 
-  // The row column itself carries an empty `SchemaColumn::path`.
+  // The row column itself carries an empty `SchemaColumn`.
   Lineage row_lineage = KnownLineage(row);
   EXPECT_THAT(row_lineage.scan_history, ElementsAre(scan));
-  EXPECT_EQ(row_lineage.schema_column, SchemaColumnFromPath({}));
+  EXPECT_EQ(row_lineage.schema_column, SchemaColumnFromPath());
 
-  // `t.Key` appends `Key` as one step from the row.
+  // `t.Key` keeps `root() == std::nullopt` and appends `Key` to `row_fields()`.
   const ResolvedGetRowField* key = FindRowField({"Key"});
   ASSERT_NE(key, nullptr);
   Lineage key_lineage = KnownLineage(key);
   EXPECT_THAT(key_lineage.scan_history, ElementsAre(scan));
-  EXPECT_EQ(key_lineage.schema_column, SchemaColumnFromPath({key->column()}));
+  EXPECT_EQ(key_lineage.schema_column,
+            SchemaColumnFromPath(std::nullopt, {key->column()}));
+  EXPECT_EQ(key_lineage.schema_column.root(), std::nullopt);
+  EXPECT_THAT(key_lineage.schema_column.row_fields(),
+              ElementsAre(key->column()));
   EXPECT_EQ(KnownLineage(OutputColumn(0)), key_lineage);
 
   EXPECT_NE(KnownLineage(OutputColumn(0)), KnownLineage(OutputColumn(1)));
@@ -381,6 +392,166 @@ TEST_F(ColumnLineageAnalyzerTest,
                            .add_column_list(scalar_col)
                            .Build());
   EXPECT_THAT(ColumnLineageAnalyzer::Create(*non_row),
+              StatusIs(absl::StatusCode::kInternal));
+}
+
+// TVF output columns map through `column_index_list` to `TvfOutputColumn`.
+TEST_F(ColumnLineageAnalyzerTest, TvfScanUsesColumnIndexList) {
+  GOOGLESQL_ASSERT_OK(
+      Analyze("SELECT key, AGG(measure_sum_quantity) "
+              "FROM tvf_lookup_table('MeasureTable_SingleKey') GROUP BY key"));
+  const auto* scan = Find<ResolvedTVFScan>();
+  ASSERT_NE(scan, nullptr);
+  ASSERT_THAT(scan->column_index_list(), ElementsAre(0, 8));
+  Lineage lineage = KnownLineage(AggArg());
+  EXPECT_THAT(lineage.scan_history, ElementsAre(scan));
+  EXPECT_EQ(lineage.schema_column,
+            SchemaColumnFromPath(TvfOutputColumn{.index = 8}));
+}
+
+// `ROW`-typed TVF output column and a `ResolvedGetRowField` read from it.
+TEST_F(ColumnLineageAnalyzerTest, TvfRowColumn) {
+  GOOGLESQL_ASSERT_OK(Analyze(
+      "SELECT row_type_col.key, AGG(row_type_col.measure_sum_quantity) "
+      "FROM tvf_returning_measure_row_type() GROUP BY row_type_col.key"));
+  const auto* scan = Find<ResolvedTVFScan>();
+  ASSERT_NE(scan, nullptr);
+  ASSERT_THAT(scan->column_index_list(), ElementsAre(1));
+  EXPECT_EQ(KnownLineage(scan->column_list(0)).schema_column,
+            SchemaColumnFromPath(TvfOutputColumn{.index = 1}));
+
+  const ResolvedGetRowField* key = FindRowField({"key"});
+  ASSERT_NE(key, nullptr);
+  EXPECT_EQ(KnownLineage(key).schema_column,
+            SchemaColumnFromPath(TvfOutputColumn{.index = 1}, {key->column()}));
+  EXPECT_EQ(key->column()->Name(), "key");
+}
+
+// Nested `ROW`-typed fields extend the TVF `SchemaColumn::row_fields()` in
+// access order.
+TEST_F(ColumnLineageAnalyzerTest, TvfNestedRowField) {
+  GOOGLESQL_ASSERT_OK(
+      Analyze("SELECT AGG(row_type_col.inner_row_col.measure_sum_quantity) "
+              "FROM tvf_returning_nested_measure_row_type() "
+              "GROUP BY row_type_col.inner_row_col.country"));
+  const ResolvedGetRowField* country =
+      FindRowField({"inner_row_col", "country"});
+  ASSERT_NE(country, nullptr);
+  ASSERT_TRUE(country->expr()->Is<ResolvedGetRowField>());
+  const auto* inner = country->expr()->GetAs<ResolvedGetRowField>();
+  EXPECT_EQ(KnownLineage(country).schema_column,
+            SchemaColumnFromPath(TvfOutputColumn{.index = 0},
+                                 {inner->column(), country->column()}));
+}
+
+// TVFs without `result_table_schema()` still receive indexed output lineage.
+TEST_F(ColumnLineageAnalyzerTest, TvfWithoutTableSchema) {
+  GOOGLESQL_ASSERT_OK(Analyze("SELECT * FROM tvf_no_args()"));
+  const auto* scan = Find<ResolvedTVFScan>();
+  ASSERT_NE(scan, nullptr);
+  ASSERT_EQ(scan->signature()->result_table_schema(), nullptr);
+  ASSERT_GE(scan->column_list_size(), 2);
+  EXPECT_EQ(KnownLineage(OutputColumn(1)).schema_column,
+            SchemaColumnFromPath(
+                TvfOutputColumn{.index = scan->column_index_list(1)}));
+}
+
+// Value-table TVF indexes refer into `signature()->result_schema()`.
+TEST_F(ColumnLineageAnalyzerTest, ValueTableTvf) {
+  GOOGLESQL_ASSERT_OK(Analyze("SELECT pseudo_col FROM tvf_key_value_vt_with_pseudo()"));
+  const auto* scan = Find<ResolvedTVFScan>();
+  ASSERT_NE(scan, nullptr);
+  Lineage lineage = KnownLineage(OutputColumn(0));
+  ASSERT_TRUE(lineage.schema_column.root().has_value());
+  EXPECT_TRUE(lineage.schema_column.row_fields().empty());
+  const auto* tvf_column =
+      std::get_if<TvfOutputColumn>(&*lineage.schema_column.root());
+  ASSERT_NE(tvf_column, nullptr);
+  EXPECT_EQ(scan->signature()->result_schema().column(tvf_column->index).name,
+            "pseudo_col");
+}
+
+// `TvfOutputColumn` and `const Column*` are distinct variant alternatives.
+TEST_F(ColumnLineageAnalyzerTest, TvfOutputColumnNeverEqualsColumn) {
+  GOOGLESQL_ASSERT_OK(Analyze("SELECT 1"));
+  const Table* table = FindTable(kT);
+  ASSERT_NE(table, nullptr);
+  EXPECT_NE(RootColumn(TvfOutputColumn{.index = 0}),
+            RootColumn(table->GetColumn(0)));
+}
+
+// `SchemaColumn` builds from an empty whole-row root, a root plus row fields,
+// or incremental `AppendRowField` calls.
+TEST_F(ColumnLineageAnalyzerTest, SchemaColumnBuilders) {
+  GOOGLESQL_ASSERT_OK(Analyze("SELECT 1"));
+  const Table* table = FindTable(kT);
+  ASSERT_NE(table, nullptr);
+  const Column* key = table->GetColumn(0);
+  const Column* country = table->GetColumn(1);
+
+  ColumnLineageAnalyzer::SchemaColumn empty;
+  EXPECT_EQ(empty.root(), std::nullopt);
+  EXPECT_TRUE(empty.row_fields().empty());
+  empty.AppendRowField(key);
+  EXPECT_EQ(empty, ColumnLineageAnalyzer::SchemaColumn(std::nullopt, {key}));
+  EXPECT_NE(empty, ColumnLineageAnalyzer::SchemaColumn(key));
+  EXPECT_EQ(empty.root(), std::nullopt);
+  EXPECT_THAT(empty.row_fields(), ElementsAre(key));
+
+  ColumnLineageAnalyzer::SchemaColumn tvf_field(TvfOutputColumn{.index = 1});
+  tvf_field.AppendRowField(key);
+  tvf_field.AppendRowField(country);
+  EXPECT_EQ(tvf_field, ColumnLineageAnalyzer::SchemaColumn(
+                           TvfOutputColumn{.index = 1}, {key, country}));
+  EXPECT_EQ(tvf_field.root(), RootColumn(TvfOutputColumn{.index = 1}));
+  EXPECT_THAT(tvf_field.row_fields(), ElementsAre(key, country));
+}
+
+// Malformed `ResolvedTVFScan`s fail with an internal error.
+TEST_F(ColumnLineageAnalyzerTest, InvalidTvfScansReturnInternalError) {
+  GOOGLESQL_ASSERT_OK(Analyze("SELECT * FROM tvf_no_args()"));
+  const auto* scan = Find<ResolvedTVFScan>();
+  ASSERT_NE(scan, nullptr);
+  ASSERT_GE(scan->column_list_size(), 2);
+  const int num_columns = scan->signature()->result_schema().num_columns();
+
+  // Mismatched `column_list` and `column_index_list` sizes.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<ResolvedTVFScan> copy,
+                       ResolvedASTDeepCopyVisitor::Copy(scan));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedTVFScan> empty_indices,
+      ToBuilder(std::move(copy)).set_column_index_list({}).Build());
+  EXPECT_THAT(ColumnLineageAnalyzer::Create(*empty_indices),
+              StatusIs(absl::StatusCode::kInternal));
+
+  // Missing `signature`.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(copy, ResolvedASTDeepCopyVisitor::Copy(scan));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedTVFScan> no_signature,
+      ToBuilder(std::move(copy)).set_signature(nullptr).Build());
+  EXPECT_THAT(ColumnLineageAnalyzer::Create(*no_signature),
+              StatusIs(absl::StatusCode::kInternal));
+
+  // Negative `column_index_list` entry.
+  std::vector<int> negative_indices = scan->column_index_list();
+  negative_indices[0] = -1;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(copy, ResolvedASTDeepCopyVisitor::Copy(scan));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedTVFScan> with_negative_index,
+      ToBuilder(std::move(copy))
+          .set_column_index_list(negative_indices)
+          .Build());
+  EXPECT_THAT(ColumnLineageAnalyzer::Create(*with_negative_index),
+              StatusIs(absl::StatusCode::kInternal));
+
+  // Out-of-bounds `column_index_list` entry (`>= num_columns`).
+  std::vector<int> oob_indices = scan->column_index_list();
+  oob_indices[0] = num_columns;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(copy, ResolvedASTDeepCopyVisitor::Copy(scan));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const ResolvedTVFScan> with_oob_index,
+      ToBuilder(std::move(copy)).set_column_index_list(oob_indices).Build());
+  EXPECT_THAT(ColumnLineageAnalyzer::Create(*with_oob_index),
               StatusIs(absl::StatusCode::kInternal));
 }
 

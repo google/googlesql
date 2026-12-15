@@ -191,9 +191,12 @@ class FunctionResolver {
 
   // Adjusts the type modifiers from the source type to the target type for a
   // cast. This is needed when the source and target types do not match in type
-  // structure (i.e., number of component types). For example:
+  // structure (i.e., number of component types), or when the target type cannot
+  // carry outer modifiers. For example:
   //  * Graph node types when casting to a supertype, with a superset of the
   //    properties.
+  //  * Casting scalar or compound types to VARIANT, which clears outer type
+  //    modifiers (and annotations in AdjustTypeAnnotationsForCast).
   static absl::StatusOr<TypeModifiers> AdjustTypeModifiersForCast(
       const Type* source_type, const Type* target_type,
       const TypeModifiers& source_type_modifiers);

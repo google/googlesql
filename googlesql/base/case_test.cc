@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <string>
 
 #include "gtest/gtest.h"
@@ -102,6 +103,15 @@ TEST(stringtest, CaseCompare) {
   ASSERT_GT(CaseCompare(j, k), 0);
   ASSERT_FALSE(CaseEqual(j, k));
   ASSERT_TRUE(CaseLess()(k, j));
+}
+
+TEST(stringtest, CaseLessHeterogeneousLookup) {
+  const std::map<std::string, int, CaseLess> map = {{"Abc", 1}};
+  const absl::string_view key = "aBC";
+  auto it = map.find(key);
+  ASSERT_NE(it, map.end());
+  EXPECT_EQ(it->second, 1);
+  EXPECT_EQ(map.find(absl::string_view("abd")), map.end());
 }
 
 }  // namespace googlesql_base

@@ -1396,6 +1396,7 @@ bool MayInferImplicitAlias(const ResolvedExpr* expr) {
     case RESOLVED_REPLACE_FIELD:
     case RESOLVED_GET_PROTO_ONEOF:
     case RESOLVED_ARRAY_AGGREGATE:
+    case RESOLVED_ARRAY_SORT_EXPR:
     case RESOLVED_AGGREGATE_FUNCTION_CALL:
     case RESOLVED_ANALYTIC_FUNCTION_CALL:
     case RESOLVED_ESTIMATOR_FUNCTION_CALL:
@@ -1624,6 +1625,11 @@ static bool IsFirstOrLast(const Function* function) {
 
 absl::Status SQLBuilder::VisitResolvedAggregateFunctionCall(
     const ResolvedAggregateFunctionCall* node) {
+  if (node->context_shift() != nullptr) {
+    // TODO: b/587046509 - Implement SQLBuilder unparsing for context_shift.
+    return absl::UnimplementedError("AT clause is not supported by SQLBuilder");
+  }
+
   bool allow_chained_call = true;
   std::string arguments_suffix;
 
@@ -2141,6 +2147,77 @@ absl::Status SQLBuilder::VisitResolvedFlattenedArg(
     const ResolvedFlattenedArg* node) {
   // Does not add to generated SQL. Artifact to point at argument.
   PushQueryFragment(node, "");
+  return absl::OkStatus();
+}
+
+absl::Status SQLBuilder::VisitResolvedArraySortExpr(
+    const ResolvedArraySortExpr* node) {
+  std::string text =
+      node->error_mode() == ResolvedFunctionCallBase::SAFE_ERROR_MODE
+          ? "SAFE.ARRAY_SORT("
+          : "ARRAY_SORT(";
+  GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> array_result,
+                   ProcessNode(node->array_expr()));
+  absl::StrAppend(&text, array_result->GetSQL());
+
+  // The element column path and the pending computed columns registered below
+  // are only valid inside this ARRAY_SORT. Remove them on every exit path,
+  // including errors.
+  absl::Cleanup cleanup_pending = [this, node]() {
+    mutable_column_paths().erase(node->element_column().column_id());
+    for (const std::unique_ptr<const ResolvedComputedColumn>& computed_column :
+         node->computed_column_list()) {
+      mutable_pending_columns().erase(computed_column->column().column_id());
+    }
+  };
+
+  // The resolver gives the element column an internal name when there is no
+  // explicit or inferred alias. An internal name can't be referenced by name
+  // in the ORDER BY, so it is omitted from the output.
+  std::string element_alias = node->element_column().name();
+  if (!IsInternalAlias(element_alias)) {
+    absl::StrAppend(&text, " AS ", ToIdentifierLiteral(element_alias));
+    SetPathForColumn(node->element_column(),
+                     ToIdentifierLiteral(element_alias));
+  } else {
+    SetPathForColumn(node->element_column(), kEmptyAlias);
+  }
+
+  for (const std::unique_ptr<const ResolvedComputedColumn>& computed_column :
+       node->computed_column_list()) {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> result,
+                     ProcessNode(computed_column->expr()));
+    std::string sql = result->GetSQL();
+    // The computed expression is inlined in the ORDER BY. A literal there is
+    // only accepted with an explicit type (otherwise it is an ordinal, or an
+    // error), which the SQL for a non-NULL literal of a simple type loses.
+    if (computed_column->expr()->Is<ResolvedLiteral>()) {
+      const ResolvedLiteral* literal =
+          computed_column->expr()->GetAs<ResolvedLiteral>();
+      if (literal->has_explicit_type() && literal->type()->IsSimpleType() &&
+          !literal->value().is_null()) {
+        GOOGLESQL_ASSIGN_OR_RETURN(
+            sql, AddExplicitCast(sql, literal->type(), TypeModifiers(),
+                                 options_.language_options.product_mode(),
+                                 options_.use_external_float32));
+      }
+    }
+    GOOGLESQL_RET_CHECK(googlesql_base::InsertIfNotPresent(&mutable_pending_columns(),
+                                      computed_column->column().column_id(),
+                                      std::move(sql)));
+  }
+
+  std::vector<std::string> order_by_items;
+  order_by_items.reserve(node->order_by_item_list_size());
+  for (const std::unique_ptr<const ResolvedOrderByItem>& item :
+       node->order_by_item_list()) {
+    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> item_frag,
+                     ProcessNode(item.get()));
+    order_by_items.push_back(item_frag->GetSQL());
+  }
+  absl::StrAppend(&text, " ORDER BY ", absl::StrJoin(order_by_items, ", "),
+                  ")");
+  PushQueryFragment(node, text);
   return absl::OkStatus();
 }
 
@@ -4076,23 +4153,77 @@ absl::Status SQLBuilder::VisitResolvedAlignScan(const ResolvedAlignScan* node) {
       absl::StrAppend(&align, partition_fragment->GetSQL());
     }
   }
+  if (!node->metric_list().empty() ||
+      !node->estimator_function_list().empty()) {
+    // Within the METRICS clause of an ALIGN scan, references to the aligned
+    // timestamp column must be identifier "aligned_timestamp".
+    SetPathForColumn(node->aligned_timestamp_column(), "aligned_timestamp");
 
-  // Within the METRICS clause of an ALIGN scan, references to the aligned
-  // timestamp column must be identifier "aligned_timestamp".
-  googlesql_base::InsertOrUpdate(&mutable_computed_column_alias(),
-                      node->aligned_timestamp_column().column_id(),
-                      "aligned_timestamp");
-  // METRICS
-  if (!node->estimator_function_list().empty()) {
-    absl::StrAppend(&align, "\n  METRICS ");
-    for (int i = 0; i < node->estimator_function_list().size(); ++i) {
-      if (i > 0) absl::StrAppend(&align, ", ");
-      const auto& computed_column = node->estimator_function_list(i);
+    // Build each estimator call's SQL and register it in `pending_columns` so
+    // `VisitResolvedColumnRef` inlines it when formatting `metric_list`. Erase
+    // these entries (and the temporary `aligned_timestamp` path) on scope exit
+    // so they do not leak out of this ALIGN scan.
+    absl::Cleanup scope_cleanup = [&] {
+      for (const auto& computed_column : node->estimator_function_list()) {
+        mutable_pending_columns().erase(computed_column->column().column_id());
+      }
+      mutable_column_paths().erase(
+          node->aligned_timestamp_column().column_id());
+    };
+
+    for (const auto& computed_column : node->estimator_function_list()) {
       GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> expr_fragment,
                        ProcessNode(computed_column->expr()));
-      absl::StrAppend(
-          &align, expr_fragment->GetSQL(), " AS ",
-          ToIdentifierLiteral(GetColumnAlias(computed_column->column())));
+      const int col_id = computed_column->column().column_id();
+      GOOGLESQL_RET_CHECK(mutable_pending_columns()
+                    .emplace(col_id, expr_fragment->GetSQL())
+                    .second);
+    }
+
+    // METRICS
+    if (!node->metric_list().empty()) {
+      // In the METRICS clause outside estimator functions, the input scan alias
+      // is not in scope, so PARTITION BY columns must be referenced by their
+      // unqualified aliases rather than scan-qualified paths. Temporarily remap
+      // their paths and restore them when leaving this scope.
+      absl::flat_hash_map<int, std::optional<std::string>>
+          saved_partition_by_paths;
+      saved_partition_by_paths.reserve(node->partition_by_list_size());
+      for (const auto& partition_by_col : node->partition_by_list()) {
+        const ResolvedColumn& col = partition_by_col->column();
+        const int col_id = col.column_id();
+        auto [saved_it, inserted] =
+            saved_partition_by_paths.try_emplace(col_id, std::nullopt);
+        if (!inserted) {
+          continue;
+        }
+        if (auto it = mutable_column_paths().find(col_id);
+            it != mutable_column_paths().end()) {
+          saved_it->second = std::move(it->second);
+        }
+        SetPathForColumn(col, GetColumnAlias(col));
+      }
+
+      absl::Cleanup partition_by_paths_cleanup = [&] {
+        for (auto& [col_id, saved_path] : saved_partition_by_paths) {
+          if (saved_path.has_value()) {
+            mutable_column_paths().insert_or_assign(col_id,
+                                                    std::move(*saved_path));
+          } else {
+            mutable_column_paths().erase(col_id);
+          }
+        }
+      };
+
+      absl::StrAppend(&align, "\n  METRICS ");
+      for (int i = 0; i < node->metric_list_size(); ++i) {
+        if (i > 0) absl::StrAppend(&align, ", ");
+        const ResolvedComputedColumn* metric_column = node->metric_list(i);
+        GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<QueryFragment> expr_fragment,
+                         ProcessNode(metric_column->expr()));
+        absl::StrAppend(&align, expr_fragment->GetSQL(), " AS ",
+                        GetColumnAlias(metric_column->column()));
+      }
     }
   }
   absl::StrAppend(&align, "\n)");
@@ -13258,8 +13389,13 @@ absl::Status SQLBuilder::VisitResolvedGraphGetElementProperty(
         node->property_name()->GetAs<ResolvedLiteral>()->value().string_value();
   }
   GOOGLESQL_RET_CHECK(!property_name.empty());
-  absl::StrAppend(&sql, graph_element->GetSQL(), ".",
-                  ToIdentifierLiteral(property_name));
+  // An empty identifier is used for an anonymous element whose properties are
+  // referenced directly, as in ARRAY_SORT(NODES(p) ORDER BY id).
+  const std::string graph_element_sql = graph_element->GetSQL();
+  if (graph_element_sql != kEmptyAlias) {
+    absl::StrAppend(&sql, graph_element_sql, ".");
+  }
+  absl::StrAppend(&sql, ToIdentifierLiteral(property_name));
   PushQueryFragment(node, sql);
   return absl::OkStatus();
 }

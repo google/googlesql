@@ -420,6 +420,215 @@ QueryStmt
             +-is_descending=TRUE
 ==
 
+# WITH subquery with SELECT AS STRUCT (ProjectScan over OrderByScan).
+with q as (select as struct key from TestTable order by key)
+select * from q
+--
+QueryStmt
++-output_column_list=
+| +-$query.key#6 AS key [INT32]
++-query=
+  +-WithScan
+    +-column_list=[$query.key#6]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="q"
+    |   +-with_subquery=
+    |     +-ProjectScan
+    |       +-column_list=[$make_struct.$struct#4]
+    |       +-is_ordered=TRUE
+    |       +-expr_list=
+    |       | +-$struct#4 :=
+    |       |   +-MakeStruct
+    |       |     +-type=STRUCT<key INT32>
+    |       |     +-field_list=
+    |       |       +-ColumnRef(type=INT32, column=TestTable.key#1)
+    |       +-input_scan=
+    |         +-OrderByScan
+    |           +-column_list=[TestTable.key#1]
+    |           +-is_ordered=TRUE
+    |           +-input_scan=
+    |           | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+    |           +-order_by_item_list=
+    |             +-OrderByItem
+    |               +-column_ref=
+    |                 +-ColumnRef(type=INT32, column=TestTable.key#1)
+    +-query=
+      +-ProjectScan
+        +-column_list=[$query.key#6]
+        +-expr_list=
+        | +-key#6 :=
+        |   +-GetStructField
+        |     +-type=INT32
+        |     +-expr=
+        |     | +-ColumnRef(type=STRUCT<key INT32>, column=q.$struct#5)
+        |     +-field_idx=0
+        +-input_scan=
+          +-WithRefScan(column_list=[q.$struct#5], with_query_name="q")
+==
+
+# WITH subquery with ORDER BY and LIMIT, with and without an outer ProjectScan.
+with q1 as (select key from TestTable order by key limit 5),
+     q2 as (select as struct key from TestTable order by key limit 5)
+select q1.key, q2 from q1, q2
+--
+QueryStmt
++-output_column_list=
+| +-q1.key#8 AS key [INT32]
+| +-q2.$struct#9 AS q2 [STRUCT<key INT32>]
++-query=
+  +-WithScan
+    +-column_list=[q1.key#8, q2.$struct#9]
+    +-with_entry_list=
+    | +-WithEntry
+    | | +-with_query_name="q1"
+    | | +-with_subquery=
+    | |   +-LimitOffsetScan
+    | |     +-column_list=[TestTable.key#1]
+    | |     +-is_ordered=TRUE
+    | |     +-input_scan=
+    | |     | +-OrderByScan
+    | |     |   +-column_list=[TestTable.key#1]
+    | |     |   +-is_ordered=TRUE
+    | |     |   +-input_scan=
+    | |     |   | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+    | |     |   +-order_by_item_list=
+    | |     |     +-OrderByItem
+    | |     |       +-column_ref=
+    | |     |         +-ColumnRef(type=INT32, column=TestTable.key#1)
+    | |     +-limit=
+    | |       +-Literal(type=INT64, value=5)
+    | +-WithEntry
+    |   +-with_query_name="q2"
+    |   +-with_subquery=
+    |     +-ProjectScan
+    |       +-column_list=[$make_struct.$struct#7]
+    |       +-is_ordered=TRUE
+    |       +-expr_list=
+    |       | +-$struct#7 :=
+    |       |   +-MakeStruct
+    |       |     +-type=STRUCT<key INT32>
+    |       |     +-field_list=
+    |       |       +-ColumnRef(type=INT32, column=TestTable.key#4)
+    |       +-input_scan=
+    |         +-LimitOffsetScan
+    |           +-column_list=[TestTable.key#4]
+    |           +-is_ordered=TRUE
+    |           +-input_scan=
+    |           | +-OrderByScan
+    |           |   +-column_list=[TestTable.key#4]
+    |           |   +-is_ordered=TRUE
+    |           |   +-input_scan=
+    |           |   | +-TableScan(column_list=[TestTable.key#4], table=TestTable, column_index_list=[0])
+    |           |   +-order_by_item_list=
+    |           |     +-OrderByItem
+    |           |       +-column_ref=
+    |           |         +-ColumnRef(type=INT32, column=TestTable.key#4)
+    |           +-limit=
+    |             +-Literal(type=INT64, value=5)
+    +-query=
+      +-ProjectScan
+        +-column_list=[q1.key#8, q2.$struct#9]
+        +-input_scan=
+          +-JoinScan
+            +-column_list=[q1.key#8, q2.$struct#9]
+            +-left_scan=
+            | +-WithRefScan(column_list=[q1.key#8], with_query_name="q1")
+            +-right_scan=
+              +-WithRefScan(column_list=[q2.$struct#9], with_query_name="q2")
+==
+
+# WITH subquery with a hinted ProjectScan over OrderByScan.
+with q as (select @{hint=true} 1 as x from TestTable order by key)
+select * from q
+--
+QueryStmt
++-output_column_list=
+| +-q.x#5 AS x [INT64]
++-query=
+  +-WithScan
+    +-column_list=[q.x#5]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="q"
+    |   +-with_subquery=
+    |     +-ProjectScan
+    |       +-column_list=[q.x#4]
+    |       +-hint_list=
+    |       | +-hint := Literal(type=BOOL, value=true)
+    |       +-is_ordered=TRUE
+    |       +-input_scan=
+    |         +-OrderByScan
+    |           +-column_list=[q.x#4]
+    |           +-is_ordered=TRUE
+    |           +-input_scan=
+    |           | +-ProjectScan
+    |           |   +-column_list=[TestTable.key#1, q.x#4]
+    |           |   +-expr_list=
+    |           |   | +-x#4 := Literal(type=INT64, value=1)
+    |           |   +-input_scan=
+    |           |     +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+    |           +-order_by_item_list=
+    |             +-OrderByItem
+    |               +-column_ref=
+    |                 +-ColumnRef(type=INT32, column=TestTable.key#1)
+    +-query=
+      +-ProjectScan
+        +-column_list=[q.x#5]
+        +-input_scan=
+          +-WithRefScan(column_list=[q.x#5], with_query_name="q")
+==
+
+# Nested WITH subquery inside a CTE.
+with q as (
+  with inner_q as (select key from TestTable order by key)
+  select * from inner_q order by key
+)
+select * from q
+--
+QueryStmt
++-output_column_list=
+| +-q.key#5 AS key [INT32]
++-query=
+  +-WithScan
+    +-column_list=[q.key#5]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="q"
+    |   +-with_subquery=
+    |     +-WithScan
+    |       +-column_list=[inner_q.key#4]
+    |       +-is_ordered=TRUE
+    |       +-with_entry_list=
+    |       | +-WithEntry
+    |       |   +-with_query_name="inner_q"
+    |       |   +-with_subquery=
+    |       |     +-OrderByScan
+    |       |       +-column_list=[TestTable.key#1]
+    |       |       +-is_ordered=TRUE
+    |       |       +-input_scan=
+    |       |       | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+    |       |       +-order_by_item_list=
+    |       |         +-OrderByItem
+    |       |           +-column_ref=
+    |       |             +-ColumnRef(type=INT32, column=TestTable.key#1)
+    |       +-query=
+    |         +-OrderByScan
+    |           +-column_list=[inner_q.key#4]
+    |           +-is_ordered=TRUE
+    |           +-input_scan=
+    |           | +-WithRefScan(column_list=[inner_q.key#4], with_query_name="inner_q")
+    |           +-order_by_item_list=
+    |             +-OrderByItem
+    |               +-column_ref=
+    |                 +-ColumnRef(type=INT32, column=inner_q.key#4)
+    +-query=
+      +-ProjectScan
+        +-column_list=[q.key#5]
+        +-input_scan=
+          +-WithRefScan(column_list=[q.key#5], with_query_name="q")
+==
+
 # Array scans do not currently preserve order.
 select * from unnest([1,2,3])
 --
@@ -522,7 +731,6 @@ QueryStmt
         |   +-scan=
         |   | +-OrderByScan
         |   |   +-column_list=[TestTable.key#1]
-        |   |   +-is_ordered=TRUE
         |   |   +-input_scan=
         |   |   | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
         |   |   +-order_by_item_list=
@@ -556,7 +764,6 @@ QueryStmt
         | | +-scan=
         | | | +-OrderByScan
         | | |   +-column_list=[TestTable.key#1]
-        | | |   +-is_ordered=TRUE
         | | |   +-input_scan=
         | | |   | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
         | | |   +-order_by_item_list=
@@ -568,7 +775,6 @@ QueryStmt
         |   +-scan=
         |   | +-OrderByScan
         |   |   +-column_list=[TestTable.key#4]
-        |   |   +-is_ordered=TRUE
         |   |   +-input_scan=
         |   |   | +-TableScan(column_list=[TestTable.key#4], table=TestTable, column_index_list=[0])
         |   |   +-order_by_item_list=
@@ -607,7 +813,6 @@ QueryStmt
         |   +-scan=
         |   | +-ProjectScan
         |   |   +-column_list=[$make_struct.$struct#4]
-        |   |   +-is_ordered=TRUE
         |   |   +-expr_list=
         |   |   | +-$struct#4 :=
         |   |   |   +-MakeStruct
@@ -617,7 +822,6 @@ QueryStmt
         |   |   +-input_scan=
         |   |     +-OrderByScan
         |   |       +-column_list=[TestTable.key#1]
-        |   |       +-is_ordered=TRUE
         |   |       +-input_scan=
         |   |       | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
         |   |       +-order_by_item_list=
@@ -662,7 +866,6 @@ QueryStmt
         |   |   +-scan=
         |   |   | +-LimitOffsetScan
         |   |   |   +-column_list=[TestTable.key#1]
-        |   |   |   +-is_ordered=TRUE
         |   |   |   +-input_scan=
         |   |   |   | +-OrderByScan
         |   |   |   |   +-column_list=[TestTable.key#1]
@@ -688,7 +891,6 @@ QueryStmt
             |   +-scan=
             |   | +-ProjectScan
             |   |   +-column_list=[$make_struct.$struct#8]
-            |   |   +-is_ordered=TRUE
             |   |   +-expr_list=
             |   |   | +-$struct#8 :=
             |   |   |   +-MakeStruct
@@ -698,7 +900,6 @@ QueryStmt
             |   |   +-input_scan=
             |   |     +-LimitOffsetScan
             |   |       +-column_list=[TestTable.key#5]
-            |   |       +-is_ordered=TRUE
             |   |       +-input_scan=
             |   |       | +-OrderByScan
             |   |       |   +-column_list=[TestTable.key#5]
@@ -738,7 +939,6 @@ QueryStmt
         |   +-scan=
         |   | +-ProjectScan
         |   |   +-column_list=[$subquery2.int64#5, $subquery1.string#4]
-        |   |   +-is_ordered=TRUE
         |   |   +-expr_list=
         |   |   | +-int64#5 :=
         |   |   |   +-Cast(INT32 -> INT64)
@@ -746,7 +946,6 @@ QueryStmt
         |   |   +-input_scan=
         |   |     +-OrderByScan
         |   |       +-column_list=[TestTable.key#1, $subquery1.string#4]
-        |   |       +-is_ordered=TRUE
         |   |       +-input_scan=
         |   |       | +-ProjectScan
         |   |       |   +-column_list=[TestTable.key#1, $subquery1.string#4]
@@ -784,7 +983,6 @@ QueryStmt
         |   +-scan=
         |   | +-OrderByScan
         |   |   +-column_list=[TestTable.key#1]
-        |   |   +-is_ordered=TRUE
         |   |   +-input_scan=
         |   |   | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
         |   |   +-order_by_item_list=
@@ -820,7 +1018,6 @@ QueryStmt
         |   +-scan=
         |   | +-ProjectScan
         |   |   +-column_list=[KeyValue.Key#1, KeyValue.Value#2, $partitionby.$partitionbycol1#3]
-        |   |   +-is_ordered=TRUE
         |   |   +-expr_list=
         |   |   | +-$partitionbycol1#3 :=
         |   |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
@@ -829,7 +1026,6 @@ QueryStmt
         |   |   +-input_scan=
         |   |     +-OrderByScan
         |   |       +-column_list=KeyValue.[Key#1, Value#2]
-        |   |       +-is_ordered=TRUE
         |   |       +-input_scan=
         |   |       | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
         |   |       +-order_by_item_list=
@@ -845,3 +1041,656 @@ QueryStmt
         |         +-ColumnRef(type=STRING, column=KeyValue.Value#2)
         +-column_index_list=[0, 1]
         +-function_call_signature=(ANY TABLE foobar) -> ANY TABLE
+==
+
+# Set operations with bare ORDER BY on input branches.
+(SELECT key FROM TestTable ORDER BY key)
+{{UNION ALL|INTERSECT DISTINCT|EXCEPT DISTINCT}}
+(SELECT key FROM TestTable ORDER BY key DESC)
+--
+ALTERNATION GROUP: UNION ALL
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.key#7 AS key [INT32]
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.key#7]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-OrderByScan
+      | |   +-column_list=[TestTable.key#1]
+      | |   +-input_scan=
+      | |   | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+      | |   +-order_by_item_list=
+      | |     +-OrderByItem
+      | |       +-column_ref=
+      | |         +-ColumnRef(type=INT32, column=TestTable.key#1)
+      | +-output_column_list=[TestTable.key#1]
+      +-SetOperationItem
+        +-scan=
+        | +-OrderByScan
+        |   +-column_list=[TestTable.key#4]
+        |   +-input_scan=
+        |   | +-TableScan(column_list=[TestTable.key#4], table=TestTable, column_index_list=[0])
+        |   +-order_by_item_list=
+        |     +-OrderByItem
+        |       +-column_ref=
+        |       | +-ColumnRef(type=INT32, column=TestTable.key#4)
+        |       +-is_descending=TRUE
+        +-output_column_list=[TestTable.key#4]
+--
+ALTERNATION GROUP: INTERSECT DISTINCT
+--
+QueryStmt
++-output_column_list=
+| +-$intersect_distinct.key#7 AS key [INT32]
++-query=
+  +-SetOperationScan
+    +-column_list=[$intersect_distinct.key#7]
+    +-op_type=INTERSECT_DISTINCT
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-OrderByScan
+      | |   +-column_list=[TestTable.key#1]
+      | |   +-input_scan=
+      | |   | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+      | |   +-order_by_item_list=
+      | |     +-OrderByItem
+      | |       +-column_ref=
+      | |         +-ColumnRef(type=INT32, column=TestTable.key#1)
+      | +-output_column_list=[TestTable.key#1]
+      +-SetOperationItem
+        +-scan=
+        | +-OrderByScan
+        |   +-column_list=[TestTable.key#4]
+        |   +-input_scan=
+        |   | +-TableScan(column_list=[TestTable.key#4], table=TestTable, column_index_list=[0])
+        |   +-order_by_item_list=
+        |     +-OrderByItem
+        |       +-column_ref=
+        |       | +-ColumnRef(type=INT32, column=TestTable.key#4)
+        |       +-is_descending=TRUE
+        +-output_column_list=[TestTable.key#4]
+--
+ALTERNATION GROUP: EXCEPT DISTINCT
+--
+QueryStmt
++-output_column_list=
+| +-$except_distinct.key#7 AS key [INT32]
++-query=
+  +-SetOperationScan
+    +-column_list=[$except_distinct.key#7]
+    +-op_type=EXCEPT_DISTINCT
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-OrderByScan
+      | |   +-column_list=[TestTable.key#1]
+      | |   +-input_scan=
+      | |   | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+      | |   +-order_by_item_list=
+      | |     +-OrderByItem
+      | |       +-column_ref=
+      | |         +-ColumnRef(type=INT32, column=TestTable.key#1)
+      | +-output_column_list=[TestTable.key#1]
+      +-SetOperationItem
+        +-scan=
+        | +-OrderByScan
+        |   +-column_list=[TestTable.key#4]
+        |   +-input_scan=
+        |   | +-TableScan(column_list=[TestTable.key#4], table=TestTable, column_index_list=[0])
+        |   +-order_by_item_list=
+        |     +-OrderByItem
+        |       +-column_ref=
+        |       | +-ColumnRef(type=INT32, column=TestTable.key#4)
+        |       +-is_descending=TRUE
+        +-output_column_list=[TestTable.key#4]
+==
+
+# Set operation with outer ORDER BY over ordered input branches.
+(SELECT key FROM TestTable ORDER BY key)
+UNION ALL
+(SELECT key FROM TestTable ORDER BY key DESC)
+ORDER BY key DESC
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.key#7 AS key [INT32]
++-query=
+  +-OrderByScan
+    +-column_list=[$union_all.key#7]
+    +-is_ordered=TRUE
+    +-input_scan=
+    | +-SetOperationScan
+    |   +-column_list=[$union_all.key#7]
+    |   +-op_type=UNION_ALL
+    |   +-input_item_list=
+    |     +-SetOperationItem
+    |     | +-scan=
+    |     | | +-OrderByScan
+    |     | |   +-column_list=[TestTable.key#1]
+    |     | |   +-input_scan=
+    |     | |   | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+    |     | |   +-order_by_item_list=
+    |     | |     +-OrderByItem
+    |     | |       +-column_ref=
+    |     | |         +-ColumnRef(type=INT32, column=TestTable.key#1)
+    |     | +-output_column_list=[TestTable.key#1]
+    |     +-SetOperationItem
+    |       +-scan=
+    |       | +-OrderByScan
+    |       |   +-column_list=[TestTable.key#4]
+    |       |   +-input_scan=
+    |       |   | +-TableScan(column_list=[TestTable.key#4], table=TestTable, column_index_list=[0])
+    |       |   +-order_by_item_list=
+    |       |     +-OrderByItem
+    |       |       +-column_ref=
+    |       |       | +-ColumnRef(type=INT32, column=TestTable.key#4)
+    |       |       +-is_descending=TRUE
+    |       +-output_column_list=[TestTable.key#4]
+    +-order_by_item_list=
+      +-OrderByItem
+        +-column_ref=
+        | +-ColumnRef(type=INT32, column=$union_all.key#7)
+        +-is_descending=TRUE
+==
+
+# Set operation with SELECT AS STRUCT (ProjectScan over OrderByScan).
+(SELECT AS STRUCT key FROM TestTable ORDER BY key)
+UNION ALL
+(SELECT AS STRUCT key FROM TestTable)
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.$struct#9 AS `$struct` [STRUCT<key INT32>]
++-is_value_table=TRUE
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.$struct#9]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=[$make_struct.$struct#4]
+      | |   +-expr_list=
+      | |   | +-$struct#4 :=
+      | |   |   +-MakeStruct
+      | |   |     +-type=STRUCT<key INT32>
+      | |   |     +-field_list=
+      | |   |       +-ColumnRef(type=INT32, column=TestTable.key#1)
+      | |   +-input_scan=
+      | |     +-OrderByScan
+      | |       +-column_list=[TestTable.key#1]
+      | |       +-input_scan=
+      | |       | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+      | |       +-order_by_item_list=
+      | |         +-OrderByItem
+      | |           +-column_ref=
+      | |             +-ColumnRef(type=INT32, column=TestTable.key#1)
+      | +-output_column_list=[$make_struct.$struct#4]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=[$make_struct.$struct#8]
+        |   +-expr_list=
+        |   | +-$struct#8 :=
+        |   |   +-MakeStruct
+        |   |     +-type=STRUCT<key INT32>
+        |   |     +-field_list=
+        |   |       +-ColumnRef(type=INT32, column=TestTable.key#5)
+        |   +-input_scan=
+        |     +-ProjectScan
+        |       +-column_list=[TestTable.key#5]
+        |       +-input_scan=
+        |         +-TableScan(column_list=[TestTable.key#5], table=TestTable, column_index_list=[0])
+        +-output_column_list=[$make_struct.$struct#8]
+==
+
+# Set operation with type coercion (cast wrapper ProjectScan over OrderByScan).
+(SELECT key FROM TestTable ORDER BY key)
+UNION ALL
+(SELECT Key FROM KeyValue)
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.key#6 AS key [INT64]
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.key#6]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=[$union_all1_cast.key#7]
+      | |   +-expr_list=
+      | |   | +-key#7 :=
+      | |   |   +-Cast(INT32 -> INT64)
+      | |   |     +-ColumnRef(type=INT32, column=TestTable.key#1)
+      | |   +-input_scan=
+      | |     +-OrderByScan
+      | |       +-column_list=[TestTable.key#1]
+      | |       +-input_scan=
+      | |       | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+      | |       +-order_by_item_list=
+      | |         +-OrderByItem
+      | |           +-column_ref=
+      | |             +-ColumnRef(type=INT32, column=TestTable.key#1)
+      | +-output_column_list=[$union_all1_cast.key#7]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=[KeyValue.Key#4]
+        |   +-input_scan=
+        |     +-TableScan(column_list=[KeyValue.Key#4], table=KeyValue, column_index_list=[0])
+        +-output_column_list=[KeyValue.Key#4]
+==
+
+# Set operation with CORRESPONDING (column-reordering ProjectScan over
+# OrderByScan).
+(SELECT Key, Value FROM KeyValue ORDER BY Key)
+UNION ALL CORRESPONDING
+(SELECT Value, Key FROM KeyValue ORDER BY Value)
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.Key#5 AS Key [INT64]
+| +-$union_all.Value#6 AS Value [STRING]
++-query=
+  +-SetOperationScan
+    +-column_list=$union_all.[Key#5, Value#6]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+    | +-SetOperationItem
+    | | +-scan=
+    | | | +-OrderByScan
+    | | |   +-column_list=KeyValue.[Key#1, Value#2]
+    | | |   +-input_scan=
+    | | |   | +-TableScan(column_list=KeyValue.[Key#1, Value#2], table=KeyValue, column_index_list=[0, 1])
+    | | |   +-order_by_item_list=
+    | | |     +-OrderByItem
+    | | |       +-column_ref=
+    | | |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    | | +-output_column_list=KeyValue.[Key#1, Value#2]
+    | +-SetOperationItem
+    |   +-scan=
+    |   | +-ProjectScan
+    |   |   +-column_list=KeyValue.[Key#3, Value#4]
+    |   |   +-node_source="resolver_set_operation_corresponding"
+    |   |   +-input_scan=
+    |   |     +-OrderByScan
+    |   |       +-column_list=KeyValue.[Value#4, Key#3]
+    |   |       +-input_scan=
+    |   |       | +-TableScan(column_list=KeyValue.[Key#3, Value#4], table=KeyValue, column_index_list=[0, 1])
+    |   |       +-order_by_item_list=
+    |   |         +-OrderByItem
+    |   |           +-column_ref=
+    |   |             +-ColumnRef(type=STRING, column=KeyValue.Value#4)
+    |   +-output_column_list=KeyValue.[Key#3, Value#4]
+    +-column_match_mode=CORRESPONDING
+    +-column_propagation_mode=INNER
+==
+
+# Set operation with ORDER BY and LIMIT, with and without SELECT AS STRUCT.
+(SELECT key FROM TestTable ORDER BY key LIMIT 5)
+UNION ALL
+(SELECT key FROM TestTable)
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.key#7 AS key [INT32]
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.key#7]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-LimitOffsetScan
+      | |   +-column_list=[TestTable.key#1]
+      | |   +-input_scan=
+      | |   | +-OrderByScan
+      | |   |   +-column_list=[TestTable.key#1]
+      | |   |   +-is_ordered=TRUE
+      | |   |   +-input_scan=
+      | |   |   | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+      | |   |   +-order_by_item_list=
+      | |   |     +-OrderByItem
+      | |   |       +-column_ref=
+      | |   |         +-ColumnRef(type=INT32, column=TestTable.key#1)
+      | |   +-limit=
+      | |     +-Literal(type=INT64, value=5)
+      | +-output_column_list=[TestTable.key#1]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=[TestTable.key#4]
+        |   +-input_scan=
+        |     +-TableScan(column_list=[TestTable.key#4], table=TestTable, column_index_list=[0])
+        +-output_column_list=[TestTable.key#4]
+==
+
+(SELECT AS STRUCT key FROM TestTable ORDER BY key LIMIT 5)
+UNION ALL
+(SELECT AS STRUCT key FROM TestTable)
+--
+QueryStmt
++-output_column_list=
+| +-$union_all.$struct#9 AS `$struct` [STRUCT<key INT32>]
++-is_value_table=TRUE
++-query=
+  +-SetOperationScan
+    +-column_list=[$union_all.$struct#9]
+    +-op_type=UNION_ALL
+    +-input_item_list=
+      +-SetOperationItem
+      | +-scan=
+      | | +-ProjectScan
+      | |   +-column_list=[$make_struct.$struct#4]
+      | |   +-expr_list=
+      | |   | +-$struct#4 :=
+      | |   |   +-MakeStruct
+      | |   |     +-type=STRUCT<key INT32>
+      | |   |     +-field_list=
+      | |   |       +-ColumnRef(type=INT32, column=TestTable.key#1)
+      | |   +-input_scan=
+      | |     +-LimitOffsetScan
+      | |       +-column_list=[TestTable.key#1]
+      | |       +-input_scan=
+      | |       | +-OrderByScan
+      | |       |   +-column_list=[TestTable.key#1]
+      | |       |   +-is_ordered=TRUE
+      | |       |   +-input_scan=
+      | |       |   | +-TableScan(column_list=[TestTable.key#1], table=TestTable, column_index_list=[0])
+      | |       |   +-order_by_item_list=
+      | |       |     +-OrderByItem
+      | |       |       +-column_ref=
+      | |       |         +-ColumnRef(type=INT32, column=TestTable.key#1)
+      | |       +-limit=
+      | |         +-Literal(type=INT64, value=5)
+      | +-output_column_list=[$make_struct.$struct#4]
+      +-SetOperationItem
+        +-scan=
+        | +-ProjectScan
+        |   +-column_list=[$make_struct.$struct#8]
+        |   +-expr_list=
+        |   | +-$struct#8 :=
+        |   |   +-MakeStruct
+        |   |     +-type=STRUCT<key INT32>
+        |   |     +-field_list=
+        |   |       +-ColumnRef(type=INT32, column=TestTable.key#5)
+        |   +-input_scan=
+        |     +-ProjectScan
+        |       +-column_list=[TestTable.key#5]
+        |       +-input_scan=
+        |         +-TableScan(column_list=[TestTable.key#5], table=TestTable, column_index_list=[0])
+        +-output_column_list=[$make_struct.$struct#8]
+==
+
+# WITH RECURSIVE non-recursive term with ORDER BY.
+WITH RECURSIVE t AS (
+  (SELECT Key AS n FROM KeyValue ORDER BY Key)
+  UNION ALL
+  SELECT n + 1 FROM t WHERE n < 5
+)
+SELECT * FROM t
+--
+QueryStmt
++-output_column_list=
+| +-t.n#6 AS n [INT64]
++-query=
+  +-WithScan
+    +-column_list=[t.n#6]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="t"
+    |   +-with_subquery=
+    |     +-RecursiveScan
+    |       +-column_list=[$union_all.n#3]
+    |       +-op_type=UNION_ALL
+    |       +-non_recursive_term=
+    |       | +-SetOperationItem
+    |       |   +-scan=
+    |       |   | +-OrderByScan
+    |       |   |   +-column_list=[KeyValue.Key#1]
+    |       |   |   +-input_scan=
+    |       |   |   | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+    |       |   |   +-order_by_item_list=
+    |       |   |     +-OrderByItem
+    |       |   |       +-column_ref=
+    |       |   |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    |       |   +-output_column_list=[KeyValue.Key#1]
+    |       +-recursive_term=
+    |         +-SetOperationItem
+    |           +-scan=
+    |           | +-ProjectScan
+    |           |   +-column_list=[$union_all2.$col1#5]
+    |           |   +-expr_list=
+    |           |   | +-$col1#5 :=
+    |           |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |           |   |     +-ColumnRef(type=INT64, column=t.n#4)
+    |           |   |     +-Literal(type=INT64, value=1)
+    |           |   +-input_scan=
+    |           |     +-FilterScan
+    |           |       +-column_list=[t.n#4]
+    |           |       +-input_scan=
+    |           |       | +-RecursiveRefScan(column_list=[t.n#4])
+    |           |       +-filter_expr=
+    |           |         +-FunctionCall(GoogleSQL:$less(INT64, INT64) -> BOOL)
+    |           |           +-ColumnRef(type=INT64, column=t.n#4)
+    |           |           +-Literal(type=INT64, value=5)
+    |           +-output_column_list=[$union_all2.$col1#5]
+    +-query=
+    | +-ProjectScan
+    |   +-column_list=[t.n#6]
+    |   +-input_scan=
+    |     +-WithRefScan(column_list=[t.n#6], with_query_name="t")
+    +-recursive=TRUE
+==
+
+# WITH RECURSIVE non-recursive term with ORDER BY and LIMIT.
+WITH RECURSIVE t AS (
+  (SELECT Key AS n FROM KeyValue ORDER BY Key LIMIT 5)
+  UNION ALL
+  SELECT n + 1 FROM t WHERE n < 5
+)
+SELECT * FROM t
+--
+QueryStmt
++-output_column_list=
+| +-t.n#6 AS n [INT64]
++-query=
+  +-WithScan
+    +-column_list=[t.n#6]
+    +-with_entry_list=
+    | +-WithEntry
+    |   +-with_query_name="t"
+    |   +-with_subquery=
+    |     +-RecursiveScan
+    |       +-column_list=[$union_all.n#3]
+    |       +-op_type=UNION_ALL
+    |       +-non_recursive_term=
+    |       | +-SetOperationItem
+    |       |   +-scan=
+    |       |   | +-LimitOffsetScan
+    |       |   |   +-column_list=[KeyValue.Key#1]
+    |       |   |   +-input_scan=
+    |       |   |   | +-OrderByScan
+    |       |   |   |   +-column_list=[KeyValue.Key#1]
+    |       |   |   |   +-is_ordered=TRUE
+    |       |   |   |   +-input_scan=
+    |       |   |   |   | +-TableScan(column_list=[KeyValue.Key#1], table=KeyValue, column_index_list=[0])
+    |       |   |   |   +-order_by_item_list=
+    |       |   |   |     +-OrderByItem
+    |       |   |   |       +-column_ref=
+    |       |   |   |         +-ColumnRef(type=INT64, column=KeyValue.Key#1)
+    |       |   |   +-limit=
+    |       |   |     +-Literal(type=INT64, value=5)
+    |       |   +-output_column_list=[KeyValue.Key#1]
+    |       +-recursive_term=
+    |         +-SetOperationItem
+    |           +-scan=
+    |           | +-ProjectScan
+    |           |   +-column_list=[$union_all2.$col1#5]
+    |           |   +-expr_list=
+    |           |   | +-$col1#5 :=
+    |           |   |   +-FunctionCall(GoogleSQL:$add(INT64, INT64) -> INT64)
+    |           |   |     +-ColumnRef(type=INT64, column=t.n#4)
+    |           |   |     +-Literal(type=INT64, value=1)
+    |           |   +-input_scan=
+    |           |     +-FilterScan
+    |           |       +-column_list=[t.n#4]
+    |           |       +-input_scan=
+    |           |       | +-RecursiveRefScan(column_list=[t.n#4])
+    |           |       +-filter_expr=
+    |           |         +-FunctionCall(GoogleSQL:$less(INT64, INT64) -> BOOL)
+    |           |           +-ColumnRef(type=INT64, column=t.n#4)
+    |           |           +-Literal(type=INT64, value=5)
+    |           +-output_column_list=[$union_all2.$col1#5]
+    +-query=
+    | +-ProjectScan
+    |   +-column_list=[t.n#6]
+    |   +-input_scan=
+    |     +-WithRefScan(column_list=[t.n#6], with_query_name="t")
+    +-recursive=TRUE
+==
+
+# Graph set operation with RETURN ... ORDER BY (with cast wrapper) and
+# ORDER BY ... LIMIT.
+SELECT *
+FROM GRAPH_TABLE(
+  aml
+  MATCH (p:Person)
+  RETURN p.age AS x ORDER BY x
+  UNION ALL
+  MATCH (a:Account)
+  RETURN a.balance AS x ORDER BY x LIMIT 1
+)
+--
+QueryStmt
++-output_column_list=
+| +-$graph_set_op.x#5 AS x [UINT64]
++-query=
+  +-ProjectScan
+    +-column_list=[$graph_set_op.x#5]
+    +-input_scan=
+      +-GraphTableScan
+        +-column_list=[$graph_set_op.x#5]
+        +-property_graph=aml
+        +-input_scan=
+          +-GraphLinearScan
+            +-column_list=[$graph_set_op.x#5]
+            +-scan_list=
+              +-SetOperationScan
+                +-column_list=[$graph_set_op.x#5]
+                +-op_type=UNION_ALL
+                +-input_item_list=
+                | +-SetOperationItem
+                | | +-scan=
+                | | | +-GraphLinearScan
+                | | |   +-column_list=[$graph_set_op1_cast.x#6]
+                | | |   +-scan_list=
+                | | |     +-GraphScan
+                | | |     | +-column_list=[$element_table.p#1]
+                | | |     | +-input_scan_list=
+                | | |     | | +-GraphPathScan
+                | | |     | |   +-column_list=[$element_table.p#1]
+                | | |     | |   +-input_scan_list=
+                | | |     | |   | +-GraphNodeScan
+                | | |     | |   |   +-column_list=[$element_table.p#1]
+                | | |     | |   |   +-label_expr=
+                | | |     | |   |   | +-GraphLabel
+                | | |     | |   |   |   +-parse_location=44-50
+                | | |     | |   |   |   +-label=aml.Person
+                | | |     | |   |   |   +-label_name=
+                | | |     | |   |   |     +-Literal(type=STRING, value="Person", has_explicit_type=TRUE)
+                | | |     | |   |   +-target_element_table_list=[aml.Person]
+                | | |     | |   +-head=$element_table.p#1
+                | | |     | |   +-tail=$element_table.p#1
+                | | |     | +-input_scan=
+                | | |     |   +-SingleRowScan
+                | | |     +-ProjectScan
+                | | |       +-column_list=[$graph_set_op1_cast.x#6]
+                | | |       +-expr_list=
+                | | |       | +-x#6 :=
+                | | |       |   +-Cast(UINT32 -> UINT64)
+                | | |       |     +-ColumnRef(type=UINT32, column=$graph_table.x#2)
+                | | |       +-input_scan=
+                | | |         +-OrderByScan
+                | | |           +-column_list=[$graph_table.x#2]
+                | | |           +-input_scan=
+                | | |           | +-ProjectScan
+                | | |           |   +-column_list=[$element_table.p#1, $graph_table.x#2]
+                | | |           |   +-expr_list=
+                | | |           |   | +-x#2 :=
+                | | |           |   |   +-GraphGetElementProperty
+                | | |           |   |     +-type=UINT32
+                | | |           |   |     +-expr=
+                | | |           |   |     | +-ColumnRef(type=GRAPH_NODE(aml)<age UINT32, birthday DATE, data BYTES, id INT64, name STRING>, column=$element_table.p#1)
+                | | |           |   |     +-property=age(UINT32)
+                | | |           |   |     +-property_name=
+                | | |           |   |       +-Literal(type=STRING, value="age", has_explicit_type=TRUE)
+                | | |           |   +-input_scan=
+                | | |           |     +-GraphRefScan(column_list=[$element_table.p#1])
+                | | |           +-order_by_item_list=
+                | | |             +-OrderByItem
+                | | |               +-column_ref=
+                | | |                 +-ColumnRef(type=UINT32, column=$graph_table.x#2)
+                | | +-output_column_list=[$graph_set_op1_cast.x#6]
+                | +-SetOperationItem
+                |   +-scan=
+                |   | +-GraphLinearScan
+                |   |   +-column_list=[$graph_table.x#4]
+                |   |   +-scan_list=
+                |   |     +-GraphScan
+                |   |     | +-column_list=[$element_table.a#3]
+                |   |     | +-input_scan_list=
+                |   |     | | +-GraphPathScan
+                |   |     | |   +-column_list=[$element_table.a#3]
+                |   |     | |   +-input_scan_list=
+                |   |     | |   | +-GraphNodeScan
+                |   |     | |   |   +-column_list=[$element_table.a#3]
+                |   |     | |   |   +-label_expr=
+                |   |     | |   |   | +-GraphLabel
+                |   |     | |   |   |   +-parse_location=106-113
+                |   |     | |   |   |   +-label=aml.Account
+                |   |     | |   |   |   +-label_name=
+                |   |     | |   |   |     +-Literal(type=STRING, value="Account", has_explicit_type=TRUE)
+                |   |     | |   |   +-target_element_table_list=[aml.Account]
+                |   |     | |   +-head=$element_table.a#3
+                |   |     | |   +-tail=$element_table.a#3
+                |   |     | +-input_scan=
+                |   |     |   +-SingleRowScan
+                |   |     +-LimitOffsetScan
+                |   |       +-column_list=[$graph_table.x#4]
+                |   |       +-input_scan=
+                |   |       | +-OrderByScan
+                |   |       |   +-column_list=[$graph_table.x#4]
+                |   |       |   +-is_ordered=TRUE
+                |   |       |   +-input_scan=
+                |   |       |   | +-ProjectScan
+                |   |       |   |   +-column_list=[$element_table.a#3, $graph_table.x#4]
+                |   |       |   |   +-expr_list=
+                |   |       |   |   | +-x#4 :=
+                |   |       |   |   |   +-GraphGetElementProperty
+                |   |       |   |   |     +-type=UINT64
+                |   |       |   |   |     +-expr=
+                |   |       |   |   |     | +-ColumnRef(type=GRAPH_NODE(aml)<balance UINT64, id INT64>, column=$element_table.a#3)
+                |   |       |   |   |     +-property=balance(UINT64)
+                |   |       |   |   |     +-property_name=
+                |   |       |   |   |       +-Literal(type=STRING, value="balance", has_explicit_type=TRUE)
+                |   |       |   |   +-input_scan=
+                |   |       |   |     +-GraphRefScan(column_list=[$element_table.a#3])
+                |   |       |   +-order_by_item_list=
+                |   |       |     +-OrderByItem
+                |   |       |       +-column_ref=
+                |   |       |         +-ColumnRef(type=UINT64, column=$graph_table.x#4)
+                |   |       +-limit=
+                |   |         +-Literal(type=INT64, value=1)
+                |   +-output_column_list=[$graph_table.x#4]
+                +-column_match_mode=CORRESPONDING

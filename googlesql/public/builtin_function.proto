@@ -52,7 +52,7 @@ enum FunctionSignatureId {
   // 2000-2199 Geography functions            (NextId: 2096)
   // 2200-2299 Anonymization functions        (NextId: 2232)
   // 2300-2499 Numeric, more math & distances (NextId: 2394)
-  // 2500-2599 Array and proto map functions  (NextId: 2570)
+  // 2500-2599 Array and proto map functions  (NextId: 2574)
   // 2600-2699 More misc functions.           (Fully used)
   // 2700-2799 Aggregate functions II         (Fully used)
   // 2800-2899 Differential Privacy functions (NextId: 2840)
@@ -1519,6 +1519,15 @@ enum FunctionSignatureId {
   FN_ARRAY_REDUCE_WITHOUT_INITIAL_VALUE_WITH_FINISHER = 2568;
   // ARRAY_REDUCE(array, lambda_with_index, finisher[, ignore_nulls]) -> result
   FN_ARRAY_REDUCE_WITHOUT_INITIAL_VALUE_WITH_INDEX_AND_FINISHER = 2569;
+
+  // ARRAY_SORT(array<T>) -> array<T>
+  FN_ARRAY_SORT = 2570;
+  // ARRAY_SORT(array<T>, SORT_ORDER) -> array<T>
+  FN_ARRAY_SORT_WITH_SORT_ORDER = 2571;
+  // ARRAY_SORT(array<T>, NULL_ORDER) -> array<T>
+  FN_ARRAY_SORT_WITH_NULL_ORDER = 2572;
+  // ARRAY_SORT(array<T>, SORT_ORDER, NULL_ORDER) -> array<T>
+  FN_ARRAY_SORT_WITH_SORT_ORDER_AND_NULL_ORDER = 2573;
 
   // Deprecated ARRAY_ZIP signatures.
   reserved 2554, 2557, 2560;

@@ -1,0 +1,188 @@
+//
+// Copyright 2019 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+{# This template is not standalone. It is meant to be included using the
+import directive:
+  {% from './resolved_ast_rewrite_visitor_methods.h.template.import' import rewrite_visitor_protected_hooks, rewrite_visitor_private_hooks %}
+#}
+
+{# Generates the protected PreVisit/PostVisit and correlation-scope hooks
+ shared by ResolvedASTRewriteVisitor (with_data=False) and
+ ResolvedASTDataRewriteVisitor<DataT> (with_data=True). #}
+{% macro rewrite_visitor_protected_hooks(nodes, with_data) %}
+ # for node in nodes if not node.is_abstract
+  # if with_data
+  virtual absl::StatusOr<std::unique_ptr<DataT>> PreVisit{{node.name}}(
+      const {{node.name}}&, DataT& parent_data) {
+    return nullptr;
+  }
+
+  virtual absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+  PostVisit{{node.name}}(
+      std::unique_ptr<const {{node.name}}> node, DataT& parent_data,
+      std::unique_ptr<DataT> local_data) {
+    return node;
+  }
+  # else
+  virtual absl::Status PreVisit{{node.name}}(
+      const {{node.name}}&) {
+    return absl::OkStatus();
+  }
+
+  virtual absl::StatusOr<std::unique_ptr<const ResolvedNode>>
+  PostVisit{{node.name}}(
+      std::unique_ptr<const {{node.name}}> node) {
+    return node;
+  }
+  # endif
+
+ # endfor
+
+  // Called when entering and exiting a correlation-scope boundary (e.g.,
+  // ResolvedSubqueryExpr::subquery, ResolvedInlineLambda::body, lateral
+  // ResolvedJoinScan::right_scan, or ResolvedGraphCallScan::subquery).
+ # if with_data
+  //
+  // Nesting order: These hooks run *inside* PreVisit/PostVisit of the boundary
+  // node (during VisitChildren(), strictly around the correlation-scope child),
+  // with non-`parameter_list` outer siblings visited in field-declaration order
+  // around the correlation child and `parameter_list` deferred to the end:
+  //   PreVisit(boundary) -> outer siblings (before child) ->
+  //   EnterCorrelationScope -> inner child -> ExitCorrelationScope ->
+  //   outer siblings (after child) -> parameter_list -> PostVisit(boundary)
+  // Any `local_data` returned by EnterCorrelationScope is an independent layer
+  // nested inside any `local_data` returned by PreVisit(boundary).
+ # endif
+  //
+  // Both hooks receive the boundary node's `parameter_list`:
+  // - EnterCorrelationScope() receives a read-only view of `parameter_list`
+  //   before the inner correlation-scope child is visited.
+  // - ExitCorrelationScope() receives a mutable reference to `parameter_list`
+  //   after the inner child is visited and may mutate it in place (e.g.,
+  //   adding, expanding, or pruning entries) before it is reassigned onto the
+  //   node's builder.
+  //
+  // Visitation order contract: VisitChildren() guarantees that `parameter_list`
+  // is visited in the enclosing scope *after* the correlation-scope child and
+  // ExitCorrelationScope(), regardless of field declaration order. Enclosing
+  // scopes therefore observe the post-ExitCorrelationScope `parameter_list`
+  // (pruned entries are not visited in the enclosing scope, whereas newly added
+  // or rewritten entries are). Other sibling fields outside the correlation
+  // boundary (e.g., in_expr, hint_list, left_scan, join_expr, non-lateral
+  // right_scan, and input_scan) are visited in the enclosing scope without
+  // triggering these hooks. ExitCorrelationScope() is not called if
+  // EnterCorrelationScope() or visiting the inner child returns non-OK.
+ # if with_data
+  //
+  // Returning `nullptr` from EnterCorrelationScope (the default) reuses
+  // `parent_data` with no allocation; returning a non-null `unique_ptr` pushes
+  // a new `local_data` layer for the inner child that is handed back to
+  // ExitCorrelationScope() (or destroyed when the default ExitCorrelationScope
+  // returns, or on unwind on error).
+  virtual absl::StatusOr<std::unique_ptr<DataT>> EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>>
+          parameter_list,
+      DataT& parent_data) {
+    return nullptr;
+  }
+
+  virtual absl::Status ExitCorrelationScope(
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list,
+      DataT& parent_data, std::unique_ptr<DataT> local_data) {
+    return absl::OkStatus();
+  }
+ # else
+  virtual absl::Status EnterCorrelationScope(
+      absl::Span<const std::unique_ptr<const ResolvedColumnRef>>
+          parameter_list) {
+    return absl::OkStatus();
+  }
+  virtual absl::Status ExitCorrelationScope(
+      std::vector<std::unique_ptr<const ResolvedColumnRef>>& parameter_list) {
+    return absl::OkStatus();
+  }
+ # endif
+{% endmacro %}
+
+{# Generates the private column and annotated-type virtual hooks shared by
+ ResolvedASTRewriteVisitor (with_data=False) and
+ ResolvedASTDataRewriteVisitor<DataT> (with_data=True). #}
+{% macro rewrite_visitor_private_hooks(with_data) %}
+{% set data_param = ', DataT& data' if with_data else '' %}
+  // Pre-visits a ResolvedColumn.
+ # if with_data
+  // Receives the enclosing node's active `data` (`local_data` if `PreVisit`
+  // pushed one, otherwise `parent_data`).
+ # endif
+  virtual absl::Status PreVisitResolvedColumn(
+      const ResolvedColumn& column{{data_param}}) {
+    return absl::OkStatus();
+  }
+
+  // Rewrites a ResolvedColumn. The default behavior returns it as is.
+  // Overrides may be necessary when a visitor needs to remap columns.
+ # if with_data
+  // Receives the enclosing node's active `data` (`local_data` if `PreVisit`
+  // pushed one, otherwise `parent_data`).
+ # endif
+  virtual absl::StatusOr<ResolvedColumn> PostVisitResolvedColumn(
+      const ResolvedColumn& column{{data_param}}) {
+    return column;
+  }
+
+  // Pre-visits an AnnotatedType.
+  //
+  // This is called during the traversal of `type` fields.
+  //
+  // If the `type` is in a subclass of ResolvedExpr, `annotation_map` will
+  // contain its `type_annotation_map` (which may be nullptr).
+  //
+  // Otherwise, `annotation_map` will be `std::nullopt`.
+ # if with_data
+  //
+  // Receives the enclosing node's active `data` (`local_data` if `PreVisit`
+  // pushed one, otherwise `parent_data`).
+ # endif
+  virtual absl::Status PreVisitAnnotatedType(
+      const Type* type,
+      std::optional<const AnnotationMap*> annotation_map{{data_param}}) {
+    return absl::OkStatus();
+  }
+
+  // Rewrites an AnnotatedType.
+  //
+  // This is called during the traversal of `type` fields.
+  //
+  // If the `type` is in a subclass of ResolvedExpr, `annotation_map` will
+  // contain its `type_annotation_map` (which may be nullptr).
+  //
+  // Otherwise, `annotation_map` will be `std::nullopt`, meaning this Type
+  // does not have an associated AnnotationMap.
+  //
+  // If `annotation_map` was `std::nullopt`, the returned `AnnotatedType` must
+  // have a nullptr `annotation_map` (otherwise `VisitChildren` fails with a
+  // `GOOGLESQL_RET_CHECK` error).
+ # if with_data
+  //
+  // Receives the enclosing node's active `data` (`local_data` if `PreVisit`
+  // pushed one, otherwise `parent_data`).
+ # endif
+  virtual absl::StatusOr<AnnotatedType> PostVisitAnnotatedType(
+      const Type* type,
+      std::optional<const AnnotationMap*> annotation_map{{data_param}}) {
+    return AnnotatedType(type, annotation_map.value_or(nullptr));
+  }
+{% endmacro %}

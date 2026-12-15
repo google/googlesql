@@ -112,3 +112,46 @@ THEN RETURN **COLUMNS([])
 ERROR: SELECT list would expand to zero columns [at 2:13]
 THEN RETURN **COLUMNS([])
             ^
+==
+
+UPDATE TestStructValueTable SET b = 'x' WHERE true
+THEN RETURN **COLUMNS(['a'])
+--
+UpdateStmt
++-table_scan=
+| +-TableScan(column_list=[TestStructValueTable.value#1], table=TestStructValueTable, column_index_list=[0])
++-column_access_list=READ_WRITE
++-returning=
+| +-ReturningClause
+|   +-output_column_list=
+|   | +-TestStructValueTable.a#2 AS a [INT32]
+|   +-expr_list=
+|     +-a#2 :=
+|       +-GetStructField
+|         +-type=INT32
+|         +-expr=
+|         | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+|         +-field_idx=0
++-where_expr=
+| +-Literal(type=BOOL, value=true)
++-update_item_list=
+  +-UpdateItem
+    +-target=
+    | +-GetStructField
+    |   +-type=STRING
+    |   +-expr=
+    |   | +-ColumnRef(type=STRUCT<a INT32, b STRING>, column=TestStructValueTable.value#1)
+    |   +-field_idx=1
+    +-set_value=
+      +-DMLValue
+        +-value=
+          +-Literal(type=STRING, value="x")
+
+[SQLBUILDER_OUTPUT]
+UPDATE TestStructValueTable AS teststructvaluetable_1
+SET
+  teststructvaluetable_1.b = "x"
+WHERE
+  true
+THEN RETURN
+  teststructvaluetable_1.a AS a;

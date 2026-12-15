@@ -27,6 +27,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "googlesql/base/logging.h"
@@ -72,6 +73,7 @@
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "googlesql/resolved_ast/resolved_ast_column_visibility_checker.h"
 #include "googlesql/resolved_ast/resolved_ast_enums.pb.h"
+#include "googlesql/resolved_ast/resolved_ast_helper.h"
 #include "googlesql/resolved_ast/resolved_column.h"
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "googlesql/resolved_ast/resolved_node_kind.pb.h"
@@ -469,8 +471,10 @@ absl::Status Validator::ValidateGenericArgumentsAgainstConcreteArguments(
           << " of function call: " << resolved_function_call->DebugString();
     }
   }
-  // `generic_argument_list` must be used if the signature supports argument
-  // aliases, even if all the arguments are expressions.
+  // `generic_argument_list` is normally used if the signature supports argument
+  // aliases, even if all the arguments are expressions. ARRAY_SORT without
+  // ORDER BY is an exception: its argument can't have an alias, so the
+  // resolver uses `argument_list`.
   if (!SignatureSupportsArgumentAliases(signature)) {
     VALIDATOR_RET_CHECK(resolved_function_call->generic_argument_list_size() ==
                             0 ||
@@ -552,6 +556,17 @@ absl::Status Validator::ValidateTemplatedSqlFunctionCall(
   // created by the aggregate expressions (including side-effect columns of
   // ResolvedDeferredComputedColumns) are visible.
   ColumnVisibilityChecker::ColumnSet visible_columns;
+  for (const auto& computed_column :
+       templated_info.aggregate_expression_list()) {
+    VALIDATOR_RET_CHECK(computed_column != nullptr);
+    VALIDATOR_RET_CHECK(computed_column->expr() != nullptr);
+    if (computed_column->expr()->Is<ResolvedAggregateFunctionCall>()) {
+      VALIDATOR_RET_CHECK(computed_column->expr()
+                              ->GetAs<ResolvedAggregateFunctionCall>()
+                              ->context_shift() == nullptr)
+          << "Templated SQL aggregate functions cannot have a context_shift";
+    }
+  }
   GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(
       templated_info.aggregate_expression_list(), &visible_columns));
 
@@ -781,7 +796,7 @@ absl::Status Validator::ValidateResolvedExpr(const ResolvedExpr* expr) {
 
   // This will fail if more child types are added. Add them to the switch below
   // before updating this.
-  static_assert(ResolvedExpr::NUM_DESCENDANT_LEAF_TYPES == 35,
+  static_assert(ResolvedExpr::NUM_DESCENDANT_LEAF_TYPES == 36,
                 "Missing case in switch on ResolvedExpr descendants");
 
   // Do not add new checks inline here because they increase stack space used in
@@ -891,7 +906,9 @@ absl::Status Validator::ValidateResolvedExpr(const ResolvedExpr* expr) {
       return ValidateResolvedFlatten(expr->GetAs<ResolvedFlatten>());
     case RESOLVED_FLATTENED_ARG:
       return ValidateResolvedFlattenedArg(expr->GetAs<ResolvedFlattenedArg>());
-
+    case RESOLVED_ARRAY_SORT_EXPR:
+      return ValidateResolvedArraySortExpr(
+          expr->GetAs<ResolvedArraySortExpr>());
     case RESOLVED_GET_PROTO_ONEOF:
       return ValidateResolvedGetProtoOneof(
           expr->GetAs<ResolvedGetProtoOneof>());
@@ -984,6 +1001,7 @@ absl::Status Validator::ValidateOrderByAndLimitClausesOfAggregateFunctionCall(
   for (const auto& order_by_item :
        aggregate_function_call->order_by_item_list()) {
     GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOrderByItem(order_by_item.get()));
+    // Reject `group_by_list` columns allowed by `aggregate_list` visibility.
     if (input_scan_visible_columns != nullptr &&
         !is_multi_level_aggregate_function &&
         !order_by_item->column_ref()->is_correlated()) {
@@ -1023,6 +1041,50 @@ absl::Status Validator::ValidateOrderByAndLimitClausesOfAggregateFunctionCall(
     }
   }
 
+  return absl::OkStatus();
+}
+
+namespace {
+
+bool IsBuiltinAggFunction(const ResolvedAggregateFunctionCall& call) {
+  return call.function() != nullptr && call.function()->IsGoogleSQLBuiltin() &&
+         call.signature().context_id() == FN_AGG;
+}
+
+}  // namespace
+
+absl::Status Validator::ValidateAggregateScanContextShift(
+    const std::set<ResolvedColumn>* input_scan_visible_columns,
+    const ResolvedAggregateFunctionCall* aggregate_function_call) {
+  if (input_scan_visible_columns == nullptr ||
+      aggregate_function_call->context_shift() == nullptr) {
+    return absl::OkStatus();
+  }
+  const ResolvedContextShift* context_shift =
+      aggregate_function_call->context_shift();
+  PushErrorContext push(this, context_shift);
+
+  VALIDATOR_RET_CHECK(IsBuiltinAggFunction(*aggregate_function_call))
+      << "Only the AGG function supports context_shift in aggregate scans";
+
+  for (const auto& shifted_column : context_shift->shifted_column_list()) {
+    const ResolvedExpr* root = shifted_column->original_column();
+    while (root->Is<ResolvedGetRowField>()) {
+      root = root->GetAs<ResolvedGetRowField>()->expr();
+    }
+    VALIDATOR_RET_CHECK(root->Is<ResolvedColumnRef>())
+        << "Query context_shift original_column must be rooted at a "
+           "ResolvedColumnRef";
+  }
+
+  GOOGLESQL_ASSIGN_OR_RETURN(absl::flat_hash_set<const ResolvedColumnRef*> free_refs,
+                   CollectFreeColumnRefs(*context_shift));
+  for (const ResolvedColumnRef* column_ref : free_refs) {
+    VALIDATOR_RET_CHECK(!column_ref->is_correlated())
+        << "Correlated column reference is not allowed in context_shift";
+    GOOGLESQL_RETURN_IF_ERROR(CheckColumnIsPresentInColumnSet(
+        column_ref->column(), *input_scan_visible_columns));
+  }
   return absl::OkStatus();
 }
 
@@ -1219,6 +1281,15 @@ absl::Status Validator::ValidateResolvedAggregateFunctionCall(
     GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(aggregate_function_call->where_expr()));
   }
 
+  if (aggregate_function_call->context_shift() != nullptr) {
+    VALIDATOR_RET_CHECK(
+        language_options_.LanguageFeatureEnabled(FEATURE_MEASURE_CONTEXT_SHIFT))
+        << "Aggregate functions can only have a context_shift when "
+           "FEATURE_MEASURE_CONTEXT_SHIFT is enabled";
+    GOOGLESQL_RETURN_IF_ERROR(
+        ValidateResolvedContextShift(aggregate_function_call->context_shift()));
+  }
+
   if (aggregate_function_call->having_expr() != nullptr) {
     VALIDATOR_RET_CHECK(
         language_options_.LanguageFeatureEnabled(FEATURE_AGGREGATE_FILTERING))
@@ -1247,6 +1318,13 @@ absl::Status Validator::ValidateResolvedAggregateFunctionCall(
       // recursively validate it.
       VALIDATOR_RET_CHECK(aggregate_computed_column->expr()
                               ->Is<ResolvedAggregateFunctionCall>());
+      // Inner aggregates in `group_by_aggregate_list` cannot have a
+      // `context_shift` (including `AGG`).
+      VALIDATOR_RET_CHECK(aggregate_computed_column->expr()
+                              ->GetAs<ResolvedAggregateFunctionCall>()
+                              ->context_shift() == nullptr)
+          << "Nested aggregate function calls in group_by_aggregate_list "
+             "cannot have a context_shift";
       GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(aggregate_computed_column->expr()));
       std::set<ResolvedColumn> available_side_effect_columns;
       if (aggregate_computed_column->Is<ResolvedDeferredComputedColumn>()) {
@@ -1663,6 +1741,50 @@ absl::Status Validator::ValidateResolvedFlattenedArg(
   return absl::OkStatus();
 }
 
+absl::Status Validator::ValidateResolvedArraySortExpr(
+    const ResolvedArraySortExpr* array_sort) {
+  RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
+  PushErrorContext push(this, array_sort);
+  VALIDATOR_RET_CHECK(
+      language_options_.LanguageFeatureEnabled(FEATURE_ARRAY_SORT))
+      << "ARRAY_SORT requires FEATURE_ARRAY_SORT";
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(array_sort->array_expr()));
+  VALIDATOR_RET_CHECK(array_sort->array_expr()->type()->IsArray());
+  VALIDATOR_RET_CHECK(
+      array_sort->type()->Equals(array_sort->array_expr()->type()));
+  const Type* element_type = array_sort->type()->AsArray()->element_type();
+  VALIDATOR_RET_CHECK(array_sort->element_column().IsInitialized());
+  VALIDATOR_RET_CHECK(
+      array_sort->element_column().type()->Equals(element_type));
+  GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(array_sort->element_column()));
+
+  GOOGLESQL_RETURN_IF_ERROR(
+      ValidateResolvedComputedColumnList(array_sort->computed_column_list()));
+  GOOGLESQL_RETURN_IF_ERROR(
+      AddColumnsFromComputedColumnList(array_sort->computed_column_list()));
+
+  VALIDATOR_RET_CHECK(!array_sort->order_by_item_list().empty());
+  for (const std::unique_ptr<const ResolvedOrderByItem>& item :
+       array_sort->order_by_item_list()) {
+    VALIDATOR_RET_CHECK(item != nullptr);
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedOrderByItem(item.get()));
+    VALIDATOR_RET_CHECK(item->column_ref()->type()->SupportsOrdering(
+        language_options_, /*type_description=*/nullptr))
+        << "Type of ORDER BY expression "
+        << item->column_ref()->type()->DebugString()
+        << " does not support ordering";
+  }
+
+  if (array_sort->error_mode() == ResolvedFunctionCallBase::SAFE_ERROR_MODE) {
+    VALIDATOR_RET_CHECK(
+        language_options_.LanguageFeatureEnabled(FEATURE_SAFE_FUNCTION_CALL))
+        << "ARRAY_SORT with SAFE error mode requires "
+           "FEATURE_SAFE_FUNCTION_CALL";
+  }
+
+  return absl::OkStatus();
+}
+
 absl::Status Validator::ValidateResolvedReplaceField(
     const ResolvedReplaceField* replace_field) {
   PushErrorContext push(this, replace_field);
@@ -1733,6 +1855,137 @@ absl::Status Validator::ValidateResolvedInlineLambda(
   }
 
   return ValidateResolvedExpr(resolved_lambda->body());
+}
+
+namespace {
+
+// Key identifying the column or ROW-field path of a `ResolvedShiftedColumn`'s
+// `original_column` so duplicates within one `shifted_column_list` are
+// rejected.
+struct ShiftedOriginalColumnKey {
+  // Column ID of a `ResolvedColumnRef` root, or lowercased name of a
+  // `ResolvedExpressionColumn` root.
+  std::variant<int, std::string> root;
+  // `ResolvedGetRowField` columns from outermost to innermost (empty for a
+  // direct column reference).
+  std::vector<const Column*> row_field_path;
+
+  bool operator==(const ShiftedOriginalColumnKey&) const = default;
+  template <typename H>
+  friend H AbslHashValue(H h, const ShiftedOriginalColumnKey& key) {
+    return H::combine(std::move(h), key.root, key.row_field_path);
+  }
+};
+
+// Rejects constructs that are currently unsupported inside `shift_predicate`.
+//
+// Expressions that create local columns (e.g., `WITH` expressions, `UPDATE`
+// constructors) are disallowed as an implementation simplification so context
+// shift predicates do not need to handle local column scoping or rewriting.
+// Subqueries and inline lambdas are also rejected explicitly because they can
+// appear without creating columns (e.g., zero-argument lambdas or zero-column
+// subqueries).
+class DisallowedInContextShiftFinder : public ResolvedASTVisitor {
+ public:
+  absl::Status DefaultVisit(const ResolvedNode* node) override {
+    if (!node->GetColumnsCreated(/*mark_accessed=*/false).empty()) {
+      return absl::InternalError(
+          absl::StrCat("shift_predicate cannot contain column-creating node ",
+                       node->node_kind_string()));
+    }
+    return ResolvedASTVisitor::DefaultVisit(node);
+  }
+  absl::Status VisitResolvedSubqueryExpr(
+      const ResolvedSubqueryExpr* node) override {
+    return absl::InternalError("shift_predicate cannot contain a subquery");
+  }
+  absl::Status VisitResolvedInlineLambda(
+      const ResolvedInlineLambda* node) override {
+    return absl::InternalError(
+        "shift_predicate cannot contain an inline lambda");
+  }
+  absl::Status VisitResolvedAggregateFunctionCall(
+      const ResolvedAggregateFunctionCall* node) override {
+    return absl::InternalError(
+        "shift_predicate cannot contain an aggregate function call");
+  }
+  absl::Status VisitResolvedAnalyticFunctionCall(
+      const ResolvedAnalyticFunctionCall* node) override {
+    return absl::InternalError(
+        "shift_predicate cannot contain an analytic function call");
+  }
+  absl::Status VisitResolvedEstimatorFunctionCall(
+      const ResolvedEstimatorFunctionCall* node) override {
+    return absl::InternalError(
+        "shift_predicate cannot contain an estimator function call");
+  }
+};
+
+}  // namespace
+
+absl::Status Validator::ValidateResolvedContextShift(
+    const ResolvedContextShift* context_shift) {
+  PushErrorContext push(this, context_shift);
+  VALIDATOR_RET_CHECK(!context_shift->shifted_column_list().empty());
+
+  absl::flat_hash_set<ShiftedOriginalColumnKey> seen_original_columns;
+  // Validate each shifted column.
+  for (const std::unique_ptr<const ResolvedShiftedColumn>& shifted_column :
+       context_shift->shifted_column_list()) {
+    VALIDATOR_RET_CHECK(shifted_column != nullptr);
+    PushErrorContext push_shifted_column(this, shifted_column.get());
+
+    const ResolvedExpr* original = shifted_column->original_column();
+    VALIDATOR_RET_CHECK(original != nullptr);
+    GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedExpr(original));
+
+    // `original_column` must be a `ResolvedColumnRef`, a
+    // `ResolvedExpressionColumn` (in standalone expressions such as catalog
+    // measure definitions), or a chain of `ResolvedGetRowField` nodes over one.
+    // Correlated column references are rejected by `ColumnVisibilityChecker`
+    // via `outer_scope=[]` on `shifted_column_list` and `shift_predicate`.
+    ShiftedOriginalColumnKey key;
+    const ResolvedExpr* root = original;
+    while (root->Is<ResolvedGetRowField>()) {
+      const auto* get_row_field = root->GetAs<ResolvedGetRowField>();
+      key.row_field_path.push_back(get_row_field->column());
+      root = get_row_field->expr();
+      VALIDATOR_RET_CHECK(root != nullptr);
+      VALIDATOR_RET_CHECK(root->type()->IsRow());
+    }
+    VALIDATOR_RET_CHECK(root->Is<ResolvedColumnRef>() ||
+                        root->Is<ResolvedExpressionColumn>())
+        << "Shifted original_column root must be a ResolvedColumnRef or "
+           "ResolvedExpressionColumn";
+    if (root->Is<ResolvedColumnRef>()) {
+      key.root = root->GetAs<ResolvedColumnRef>()->column().column_id();
+    } else {
+      key.root = absl::AsciiStrToLower(
+          root->GetAs<ResolvedExpressionColumn>()->name());
+    }
+    VALIDATOR_RET_CHECK(seen_original_columns.insert(std::move(key)).second)
+        << "Duplicate original_column in shifted_column_list: "
+        << original->DebugString();
+
+    // Cannot shift ROW, TABLE, or MEASURE typed columns.
+    VALIDATOR_RET_CHECK(!original->type()->IsRowOrTable())
+        << "Cannot shift ROW or TABLE typed column";
+    VALIDATOR_RET_CHECK(!original->type()->IsMeasureType())
+        << "Cannot shift MEASURE typed column";
+
+    VALIDATOR_RET_CHECK(shifted_column->column().IsInitialized());
+    VALIDATOR_RET_CHECK(
+        shifted_column->column().type()->Equals(original->type()));
+    GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(shifted_column->column()));
+  }
+
+  // Validate `shift_predicate` and reject disallowed nested constructs.
+  VALIDATOR_RET_CHECK(context_shift->shift_predicate() != nullptr);
+  GOOGLESQL_RETURN_IF_ERROR(ValidateBoolExpr(context_shift->shift_predicate()));
+  DisallowedInContextShiftFinder finder;
+  VALIDATOR_RET_CHECK_OK(context_shift->shift_predicate()->Accept(&finder));
+
+  return absl::OkStatus();
 }
 
 absl::Status Validator::ValidateResolvedSubqueryExpr(
@@ -2508,6 +2761,9 @@ absl::Status Validator::ValidateResolvedAggregateComputedColumn(
   const ResolvedAggregateFunctionCall* aggregate_function_call =
       computed_column->expr()->GetAs<ResolvedAggregateFunctionCall>();
 
+  GOOGLESQL_RETURN_IF_ERROR(ValidateAggregateScanContextShift(input_scan_visible_columns,
+                                                    aggregate_function_call));
+
   // The column visibility annotations are looser than the actual requirement
   // here: because multi-level aggregates need `group_by_list` and the
   // annotations cannot exclude it from just `order_by_item_list` on
@@ -3076,6 +3332,7 @@ absl::Status Validator::ValidateResolvedAlignScan(
   // Partitioning columns can never be duplicates nor correlated, and must
   // come from the input scan directly.
   absl::flat_hash_set<ResolvedColumn> partitioning_columns_seen;
+  absl::flat_hash_set<ResolvedColumn> output_visible_columns;
   // Validate partition_by_list
   for (const auto& partition_by_col : scan->partition_by_list()) {
     VALIDATOR_RET_CHECK(partition_by_col != nullptr);
@@ -3095,10 +3352,18 @@ absl::Status Validator::ValidateResolvedAlignScan(
     VALIDATOR_RET_CHECK(
         partitioning_columns_seen.insert(partition_by_col->column()).second)
         << "Duplicate partitioning column " << partition_by_col->DebugString();
+    output_visible_columns.insert(partition_by_col->column());
   }
+  GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(scan->aligned_timestamp_column()));
+  VALIDATOR_RET_CHECK(scan->aligned_timestamp_column().type()->IsTimestamp());
+  output_visible_columns.insert(scan->aligned_timestamp_column());
+
+  absl::flat_hash_set<ResolvedColumn> estimator_columns;
   for (const auto& computed_column : scan->estimator_function_list()) {
+    VALIDATOR_RET_CHECK(computed_column != nullptr);
     GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(computed_column->column()));
     VALIDATOR_RET_CHECK(computed_column->Is<ResolvedComputedColumn>());
+    VALIDATOR_RET_CHECK(computed_column->expr() != nullptr);
     VALIDATOR_RET_CHECK(
         computed_column->expr()->Is<ResolvedEstimatorFunctionCall>());
     const ResolvedEstimatorFunctionCall* estimator_function_call =
@@ -3109,37 +3374,87 @@ absl::Status Validator::ValidateResolvedAlignScan(
         << "Function " << estimator_function->Name()
         << " cannot be used in an estimator function call, since it does "
            "not support a WITHIN clause";
+    estimator_columns.insert(computed_column->column());
   }
 
   GOOGLESQL_RETURN_IF_ERROR(
       ValidateResolvedComputedColumnList(scan->estimator_function_list()));
 
-  GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(scan->aligned_timestamp_column()));
-  VALIDATOR_RET_CHECK(scan->aligned_timestamp_column().type()->IsTimestamp());
-
-  for (int i = 0; i < scan->partition_by_list().size(); ++i) {
-    VALIDATOR_RET_CHECK_EQ(scan->column_list(i).column_id(),
-                           scan->partition_by_list(i)->column().column_id());
+  for (const auto& metric_column : scan->metric_list()) {
+    VALIDATOR_RET_CHECK(metric_column != nullptr);
+    GOOGLESQL_RETURN_IF_ERROR(CheckUniqueColumnId(metric_column->column()));
+    output_visible_columns.insert(metric_column->column());
   }
 
-  // This check is LE instead of EQ as the aligned timestamp column can get
-  // pruned if it's not referenced. Partitioning columns and estimator columns
-  // are not pruned as they are referenced in the PARTITION BY list and METRICS
-  // respectively.
-  VALIDATOR_RET_CHECK_LE(scan->column_list_size(),
-                         scan->partition_by_list().size() + 1 +
-                             scan->estimator_function_list().size());
+  GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedComputedColumnList(scan->metric_list()));
 
-  if (scan->column_list_size() == scan->partition_by_list().size() + 1 +
-                                      scan->estimator_function_list().size()) {
-    const int aligned_timestamp_column_id =
-        scan->aligned_timestamp_column().column_id();
-    VALIDATOR_RET_CHECK(absl::c_any_of(
-        scan->column_list(),
-        [aligned_timestamp_column_id](const ResolvedColumn& column) {
-          return column.column_id() == aligned_timestamp_column_id;
-        }));
+  absl::flat_hash_set<ResolvedColumn> referenced_estimator_columns;
+  for (const std::unique_ptr<const ResolvedComputedColumn>& metric_column :
+       scan->metric_list()) {
+    PushErrorContext metric_push(this, metric_column.get());
+    std::vector<const ResolvedNode*> found_nodes;
+    // Stop at nested RESOLVED_ALIGN_SCAN nodes (e.g., inside subqueries), which
+    // legitimately own their own ResolvedEstimatorFunctionCalls and are
+    // validated separately.
+    metric_column->expr()->GetDescendantsWithKinds(
+        {RESOLVED_ESTIMATOR_FUNCTION_CALL, RESOLVED_ALIGN_SCAN}, &found_nodes);
+    for (const ResolvedNode* node : found_nodes) {
+      if (node->Is<ResolvedEstimatorFunctionCall>()) {
+        PushErrorContext call_push(this, node);
+        VALIDATOR_RET_CHECK_FAIL()
+            << "ALIGN metric expression must not contain an inlined "
+               "ResolvedEstimatorFunctionCall: "
+            << node->DebugString();
+      }
+    }
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        absl::flat_hash_set<const ResolvedColumnRef*> referenced_columns,
+        CollectFreeColumnRefs(*metric_column->expr()));
+    bool references_estimator = false;
+    for (const ResolvedColumnRef* column_ref : referenced_columns) {
+      const ResolvedColumn& col = column_ref->column();
+      const bool is_estimator = estimator_columns.contains(col);
+      if (!column_ref->is_correlated() && !is_estimator &&
+          !partitioning_columns_seen.contains(col) &&
+          col != scan->aligned_timestamp_column()) {
+        // The column visibility annotations are looser than the actual
+        // requirement here: gen_resolved_ast.py approximates
+        // `partition_by_list` with `INPUT` because `ResolvedColumnRef` fields
+        // cannot provide columns in column visibility annotations. Enforce the
+        // stricter set: only `partition_by_list`, `aligned_timestamp_column`,
+        // and `estimator_function_list` are visible as non-correlated
+        // references in `metric_list`.
+        PushErrorContext ref_push(this, column_ref);
+        return InternalErrorBuilder()
+               << "Incorrect reference to column " << col.DebugString();
+      }
+      if (is_estimator) {
+        references_estimator = true;
+        referenced_estimator_columns.insert(col);
+      }
+    }
+    VALIDATOR_RET_CHECK(references_estimator)
+        << "ALIGN metric expression must reference at least one estimator "
+           "column: "
+        << metric_column->DebugString();
   }
+
+  for (const std::unique_ptr<const ResolvedComputedColumnBase>&
+           computed_column : scan->estimator_function_list()) {
+    PushErrorContext estimator_push(this, computed_column.get());
+    VALIDATOR_RET_CHECK(
+        referenced_estimator_columns.contains(computed_column->column()))
+        << "ALIGN estimator column must be referenced by at least one metric "
+           "expression: "
+        << computed_column->DebugString();
+  }
+
+  // The column visibility annotations are looser than the actual requirement
+  // here: gen_resolved_ast.py approximates `partition_by_list` with `INPUT` in
+  // `column_list_scope`. Enforce the stricter output set: only
+  // `partition_by_list`, `aligned_timestamp_column`, and `metric_list` may
+  // appear in `column_list`.
+  GOOGLESQL_RETURN_IF_ERROR(CheckColumnList(scan, output_visible_columns));
 
   return absl::OkStatus();
 }
@@ -5475,8 +5790,11 @@ absl::Status Validator::ValidateResolvedCreateFunctionStmt(
       auto* computed_col = computed_column->GetAs<ResolvedComputedColumnImpl>();
       VALIDATOR_RET_CHECK(
           computed_col->expr()->Is<ResolvedAggregateFunctionCall>());
-      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateFunctionCall(
-          computed_col->expr()->GetAs<ResolvedAggregateFunctionCall>()));
+      const auto* agg_call =
+          computed_col->expr()->GetAs<ResolvedAggregateFunctionCall>();
+      VALIDATOR_RET_CHECK(agg_call->context_shift() == nullptr)
+          << "CREATE AGGREGATE FUNCTION cannot have a context_shift";
+      GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateFunctionCall(agg_call));
       GOOGLESQL_RETURN_IF_ERROR(ValidateResolvedAggregateComputedColumn(
           computed_col,
           /*input_scan_visible_columns=*/nullptr,
@@ -6165,7 +6483,6 @@ absl::Status Validator::ValidateResolvedScan(const ResolvedScan* scan) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
   VALIDATOR_RET_CHECK(nullptr != scan);
   PushErrorContext push(this, scan);
-
   for (const ResolvedColumn& column : scan->column_list()) {
     VALIDATOR_RET_CHECK(column.IsInitialized());
   }
@@ -8425,6 +8742,12 @@ absl::Status Validator::ValidateResolvedMatchRecognizeScan(
     for (const auto& measure : measure_group->aggregate_list()) {
       VALIDATOR_RET_CHECK(measure->Is<ResolvedComputedColumn>())
           << "Conditional evaluation is not supported in MEASURES";
+      if (measure->expr()->Is<ResolvedAggregateFunctionCall>()) {
+        VALIDATOR_RET_CHECK(measure->expr()
+                                ->GetAs<ResolvedAggregateFunctionCall>()
+                                ->context_shift() == nullptr)
+            << "MATCH_RECOGNIZE MEASURES cannot have a context_shift";
+      }
       VALIDATOR_RET_CHECK(
           output_columns_created.insert(measure->column()).second)
           << "Output column appears multiple times in MEASURES lists";
@@ -8473,6 +8796,8 @@ absl::Status Validator::ValidateResolvedPivotScan(
     VALIDATOR_RET_CHECK_EQ(expr->node_kind(), RESOLVED_AGGREGATE_FUNCTION_CALL);
     const ResolvedAggregateFunctionCall* aggregate_function_call =
         expr->GetAs<ResolvedAggregateFunctionCall>();
+    VALIDATOR_RET_CHECK(aggregate_function_call->context_shift() == nullptr)
+        << "ResolvedPivotScan cannot have a context_shift";
     GOOGLESQL_RETURN_IF_ERROR(ValidateOrderByAndLimitClausesOfAggregateFunctionCall(
         &input_column_set, aggregate_function_call));
   }
@@ -10683,6 +11008,10 @@ absl::Status Validator::ValidateResolvedArrayAggregate(
   GOOGLESQL_RETURN_IF_ERROR(AddColumnsFromComputedColumnList(
       array_aggregate->pre_aggregate_computed_column_list()));
   VALIDATOR_RET_CHECK(array_aggregate->aggregate() != nullptr);
+  // Horizontal array aggregates never support `context_shift` (including
+  // `AGG`).
+  VALIDATOR_RET_CHECK(array_aggregate->aggregate()->context_shift() == nullptr)
+      << "ResolvedArrayAggregate cannot have a context_shift";
   GOOGLESQL_RETURN_IF_ERROR(
       ValidateResolvedAggregateFunctionCall(array_aggregate->aggregate()));
   GOOGLESQL_RETURN_IF_ERROR(ValidateOrderByAndLimitClausesOfAggregateFunctionCall(

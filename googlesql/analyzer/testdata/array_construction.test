@@ -441,8 +441,8 @@ select ARRAY[ARRAY[1]]
 
 # If the element type of an array constructor is VARIANT, elements that are
 # arrays are coerced to VARIANT, so the result is not a nested array. This works
-# without FEATURE_ARRAY_OF_ARRAY. VARIANT is not the supertype of an array, so
-# the element type must be explicitly ARRAY<VARIANT>, except for an untyped [].
+# without FEATURE_ARRAY_OF_ARRAY, both with an explicit ARRAY<VARIANT> type and
+# via supertyping when at least one element is VARIANT.
 # TODO: Remove [no_run_sqlbuilder], [no_run_deserializer] and [no_java] once VARIANT support is implemented in SQLBuilder, serializer and Java.
 [language_features=NONE,+VARIANT_TYPE,{{|+ARRAY_OF_ARRAY}}]
 [no_run_sqlbuilder]
@@ -480,7 +480,7 @@ QueryStmt
 ==
 
 # Without an explicit ARRAY<VARIANT> type, an array element and a VARIANT
-# element have no common supertype.
+# element supertype to VARIANT, even without FEATURE_ARRAY_OF_ARRAY.
 # TODO: Remove [no_run_sqlbuilder], [no_run_deserializer] and [no_java] once VARIANT support is implemented in SQLBuilder, serializer and Java.
 [language_features=NONE,+VARIANT_TYPE,{{|+ARRAY_OF_ARRAY}}]
 [no_run_sqlbuilder]
@@ -489,28 +489,116 @@ QueryStmt
 select [cast(1 as VARIANT), {{[1, 2]|KitchenSink.repeated_int64_val}}]
 from TestTable
 --
-ALTERNATION GROUP: [1, 2]
+ALTERNATION GROUPS:
+    [1, 2]
+    +ARRAY_OF_ARRAY,[1, 2]
 --
-ERROR: Cannot construct array with element type ARRAY<INT64> because nested arrays are not supported [at 1:29]
-select [cast(1 as VARIANT), [1, 2]]
-                            ^
+QueryStmt
++-output_column_list=
+| +-$query.$col1#4 AS `$col1` [ARRAY<VARIANT>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#4]
+    +-expr_list=
+    | +-$col1#4 := Literal(type=ARRAY<VARIANT>, value=[1, [1, 2]], has_explicit_type=TRUE)
+    +-input_scan=
+      +-TableScan(table=TestTable)
 --
-ALTERNATION GROUP: KitchenSink.repeated_int64_val
+ALTERNATION GROUPS:
+    KitchenSink.repeated_int64_val
+    +ARRAY_OF_ARRAY,KitchenSink.repeated_int64_val
 --
-ERROR: Cannot construct array with element type ARRAY<INT64> because nested arrays are not supported [at 1:29]
-select [cast(1 as VARIANT), KitchenSink.repeated_int64_val]
-                            ^
+QueryStmt
++-output_column_list=
+| +-$query.$col1#4 AS `$col1` [ARRAY<VARIANT>]
++-query=
+  +-ProjectScan
+    +-column_list=[$query.$col1#4]
+    +-expr_list=
+    | +-$col1#4 :=
+    |   +-FunctionCall(GoogleSQL:$make_array(repeated(2) VARIANT) -> ARRAY<VARIANT>)
+    |     +-Literal(type=VARIANT, value=1, has_explicit_type=TRUE)
+    |     +-Cast(ARRAY<INT64> -> VARIANT)
+    |       +-GetProtoField
+    |         +-type=ARRAY<INT64>
+    |         +-expr=
+    |         | +-ColumnRef(type=PROTO<googlesql_test.KitchenSinkPB>, column=TestTable.KitchenSink#3)
+    |         +-field_descriptor=repeated_int64_val
+    |         +-default_value=[]
+    +-input_scan=
+      +-TableScan(column_list=[TestTable.KitchenSink#3], table=TestTable, column_index_list=[2])
+==
+
+# Heterogeneous array construction supertypes to ARRAY<VARIANT> when at least
+# one element is VARIANT, including annotated/collated/timestamp elements.
+# TODO: Remove [no_run_sqlbuilder], [no_run_deserializer] and
+# [no_java] once VARIANT support is implemented in SQLBuilder, serializer and
+# Java.
+[language_features=NONE,+VARIANT_TYPE,+ANNOTATION_FRAMEWORK,+COLLATION_SUPPORT,+TIMESTAMP_PRECISION_ANNOTATION]
+[no_run_sqlbuilder]
+[no_run_deserializer]
+[no_java]
+[no_enable_literal_replacement]
+select
+  ["1", cast(1.5 as VARIANT), true] as spec_example,
+  [`string`, cast(1.5 as VARIANT), `bool`, STRUCT(`int64` as a),
+   DATE '2020-01-01'] as mixed_cols,
+  [COLLATE(`string`, 'und:ci'), TIMESTAMP '2020-01-01 00:00:00+00',
+   cast(1 as VARIANT)] as annotated_elems
+from SimpleTypes
 --
-ALTERNATION GROUP: +ARRAY_OF_ARRAY,[1, 2]
+QueryStmt
++-output_column_list=
+| +-$query.spec_example#20 AS spec_example [ARRAY<VARIANT>]
+| +-$query.mixed_cols#21 AS mixed_cols [ARRAY<VARIANT>]
+| +-$query.annotated_elems#22 AS annotated_elems [ARRAY<VARIANT>]
++-query=
+  +-ProjectScan
+    +-column_list=$query.[spec_example#20, mixed_cols#21, annotated_elems#22]
+    +-expr_list=
+    | +-spec_example#20 := Literal(type=ARRAY<VARIANT>, value=["1", 1.5, true], has_explicit_type=TRUE)
+    | +-mixed_cols#21 :=
+    | | +-FunctionCall(GoogleSQL:$make_array(repeated(5) VARIANT) -> ARRAY<VARIANT>)
+    | |   +-Cast(STRING -> VARIANT)
+    | |   | +-ColumnRef(type=STRING, column=SimpleTypes.string#5)
+    | |   +-Literal(type=VARIANT, value=1.5, has_explicit_type=TRUE)
+    | |   +-Cast(BOOL -> VARIANT)
+    | |   | +-ColumnRef(type=BOOL, column=SimpleTypes.bool#7)
+    | |   +-Cast(STRUCT<a INT64> -> VARIANT)
+    | |   | +-MakeStruct
+    | |   |   +-type=STRUCT<a INT64>
+    | |   |   +-field_list=
+    | |   |     +-ColumnRef(type=INT64, column=SimpleTypes.int64#2)
+    | |   +-Literal(type=VARIANT, value=2020-01-01, has_explicit_type=TRUE)
+    | +-annotated_elems#22 :=
+    |   +-FunctionCall(GoogleSQL:$make_array(repeated(3) VARIANT) -> ARRAY<VARIANT>)
+    |     +-Cast(STRING -> VARIANT)
+    |     | +-FunctionCall(GoogleSQL:collate(STRING, STRING) -> STRING)
+    |     |   +-type_annotation_map={Collation:"und:ci"}
+    |     |   +-ColumnRef(type=STRING, column=SimpleTypes.string#5)
+    |     |   +-Literal(type=STRING, value="und:ci", preserve_in_literal_remover=TRUE)
+    |     +-Literal(type=VARIANT, value=2020-01-01 00:00:00+00, has_explicit_type=TRUE)
+    |     +-Literal(type=VARIANT, value=1, has_explicit_type=TRUE)
+    +-input_scan=
+      +-TableScan(column_list=SimpleTypes.[int64#2, string#5, bool#7], table=SimpleTypes, column_index_list=[1, 4, 6])
+==
+
+# Without a VARIANT element, unrelated array elements still fail to find a
+# common supertype even when FEATURE_VARIANT_TYPE is enabled.
+[language_features=NONE,+VARIANT_TYPE]
+select {{['1', 1.5, true]|[`int64`, `string`]}}
+from SimpleTypes
 --
-ERROR: Array elements of types {ARRAY<INT64>, VARIANT} do not have a common supertype [at 1:8]
-select [cast(1 as VARIANT), [1, 2]]
+ALTERNATION GROUP: ['1', 1.5, true]
+--
+ERROR: Array elements of types {BOOL, DOUBLE, STRING} do not have a common supertype [at 1:8]
+select ['1', 1.5, true]
        ^
 --
-ALTERNATION GROUP: +ARRAY_OF_ARRAY,KitchenSink.repeated_int64_val
+ALTERNATION GROUP: [`int64`, `string`]
 --
-ERROR: Array elements of types {ARRAY<INT64>, VARIANT} do not have a common supertype [at 1:8]
-select [cast(1 as VARIANT), KitchenSink.repeated_int64_val]
+ERROR: Array elements of types {INT64, STRING} do not have a common supertype [at 1:8]
+select [`int64`, `string`]
        ^
 ==
 

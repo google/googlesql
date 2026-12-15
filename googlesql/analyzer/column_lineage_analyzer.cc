@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "googlesql/public/catalog.h"
+#include "googlesql/public/table_valued_function.h"
 #include "googlesql/public/types/type.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "googlesql/resolved_ast/resolved_ast_visitor.h"
@@ -31,10 +32,12 @@
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "googlesql/resolved_ast/resolved_node_kind.pb.h"
 #include "absl/container/flat_hash_map.h"
+#include "googlesql/base/check.h"
 #include "absl/memory/memory.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
 #include "absl/status/statusor.h"
+#include "absl/types/span.h"
 #include "googlesql/base/ret_check.h"
 
 namespace googlesql {
@@ -66,7 +69,8 @@ class WithEntryCollector : public ResolvedASTVisitor {
 
 // Walks the Resolved AST and populates `cols_out_` with each tracked column's
 // single-step definition:
-// - `BaseColumn` (terminal): a `ResolvedTableScan` output column.
+// - `BaseColumn` (terminal): a `ResolvedTableScan` or `ResolvedTVFScan` output
+//   column.
 // - `WithRefColumn` (edge): links a `ResolvedWithRefScan` output column to the
 //   corresponding `ResolvedColumn` of its `ResolvedWithEntry` subquery, labeled
 //   with the `ResolvedWithRefScan*`.
@@ -93,7 +97,7 @@ class ColumnLineageAnalyzer::ColumnDefinitionCollector
         const ResolvedColumn& row_col = node->column_list(0);
         GOOGLESQL_RET_CHECK(row_col.type() != nullptr && row_col.type()->IsRowOrTable());
         GOOGLESQL_RETURN_IF_ERROR(
-            Add(row_col, BaseColumn{.scan = node, .first_step = std::nullopt}));
+            Add(row_col, BaseColumn{.scan = node, .root = std::nullopt}));
       }
       return DefaultVisit(node);
     }
@@ -104,8 +108,23 @@ class ColumnLineageAnalyzer::ColumnDefinitionCollector
       GOOGLESQL_RET_CHECK_LT(index, node->table()->NumColumns());
       const Column* column = node->table()->GetColumn(index);
       GOOGLESQL_RET_CHECK(column != nullptr);
-      GOOGLESQL_RETURN_IF_ERROR(Add(node->column_list(i),
-                          BaseColumn{.scan = node, .first_step = column}));
+      GOOGLESQL_RETURN_IF_ERROR(
+          Add(node->column_list(i), BaseColumn{.scan = node, .root = column}));
+    }
+    return DefaultVisit(node);
+  }
+
+  absl::Status VisitResolvedTVFScan(const ResolvedTVFScan* node) override {
+    GOOGLESQL_RET_CHECK(node->signature() != nullptr);
+    GOOGLESQL_RET_CHECK_EQ(node->column_list_size(), node->column_index_list_size());
+    const int num_columns = node->signature()->result_schema().num_columns();
+    for (int i = 0; i < node->column_list_size(); ++i) {
+      const int index = node->column_index_list(i);
+      GOOGLESQL_RET_CHECK_GE(index, 0);
+      GOOGLESQL_RET_CHECK_LT(index, num_columns);
+      GOOGLESQL_RETURN_IF_ERROR(Add(
+          node->column_list(i),
+          BaseColumn{.scan = node, .root = TvfOutputColumn{.index = index}}));
     }
     return DefaultVisit(node);
   }
@@ -153,6 +172,25 @@ class ColumnLineageAnalyzer::ColumnDefinitionCollector
   absl::flat_hash_map<ResolvedColumn, ColumnDefinition>& cols_out_;
 };
 
+ColumnLineageAnalyzer::SchemaColumn::SchemaColumn(
+    std::optional<RootColumn> root, absl::Span<const Column* const> row_fields)
+    : root_(std::move(root)) {
+  if (root_.has_value()) {
+    if (const auto* const* col = std::get_if<const Column*>(&*root_)) {
+      ABSL_DCHECK(*col != nullptr);
+    }
+  }
+  row_fields_.reserve(row_fields.size());
+  for (const Column* field : row_fields) {
+    AppendRowField(field);
+  }
+}
+
+void ColumnLineageAnalyzer::SchemaColumn::AppendRowField(const Column* column) {
+  ABSL_DCHECK(column != nullptr);
+  row_fields_.push_back(column);
+}
+
 absl::StatusOr<std::unique_ptr<const ColumnLineageAnalyzer>>
 ColumnLineageAnalyzer::Create(const ResolvedNode& root) {
   auto analyzer = absl::WrapUnique(new ColumnLineageAnalyzer());
@@ -199,11 +237,8 @@ ColumnLineageAnalyzer::ComputeColumnLineage(
   }
   const ColumnDefinition& definition = it->second;
   if (const auto* base = std::get_if<BaseColumn>(&definition)) {
-    Lineage lineage{.scan_history = {base->scan}};
-    if (base->first_step.has_value()) {
-      lineage.schema_column.path.push_back(*base->first_step);
-    }
-    return lineage;
+    return Lineage{.scan_history = {base->scan},
+                   .schema_column = SchemaColumn(base->root)};
   }
   if (const auto* with_ref_column = std::get_if<WithRefColumn>(&definition)) {
     GOOGLESQL_ASSIGN_OR_RETURN(std::optional<Lineage> lineage,
@@ -231,7 +266,7 @@ ColumnLineageAnalyzer::ExprLineage(const ResolvedExpr* expr) const {
       if (!lineage.has_value()) {
         return std::nullopt;
       }
-      lineage->schema_column.path.push_back(get_field->column());
+      lineage->schema_column.AppendRowField(get_field->column());
       return lineage;
     }
     default:

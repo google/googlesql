@@ -55,7 +55,8 @@ ColumnVisibilityError for any mistake:
   - Node-level rules (_GenerateNode, _GenerateProvidedColumns, _CheckOverrides):
     - INPUT only on scans with a pipe input scan
     - column_list_scope only on scans without column_list_is_created_columns
-    - provided_columns not on scans
+    - provided_columns disallowed on scans and ResolvedColumnHolder, and
+      required on other concrete nodes with use_custom_columns_created=True
     - inherited_field_scopes names inherited fields
     - default_scope_is_empty / default_outer_scope_is_empty apply [] when a
       field of that node type leaves scope / outer_scope unset (_Annotations)
@@ -292,6 +293,9 @@ class ColumnVisibilityCodegen:
       else:
         node['visibility_check_body'] = self._GenerateNode(node)
         provided_columns = self._ProvidedColumns(node)
+        has_custom_columns_created = any(
+            n['use_custom_columns_created'] for n in self._AncestorNodes(node)
+        )
         if provided_columns is not None:
           node['provided_columns_body'] = self._GenerateProvidedColumns(
               node, provided_columns
@@ -303,7 +307,21 @@ class ColumnVisibilityCodegen:
           node['has_provided_columns'] = bool(
               node['provided_columns_body']
               or any(f['column_is_created'] for f in self._AllFields(node))
-              or node['use_custom_columns_created']
+              or has_custom_columns_created
+          )
+        elif (
+            has_custom_columns_created
+            and not node['is_scan']
+            and node['name'] != 'ResolvedColumnHolder'
+        ):
+          # `ResolvedColumnHolder` is exempt because fields of its type are
+          # handled specially as `'holder'` based on the parent field's
+          # `column_is_created` (its own `GetColumnsCreatedImpl()` returns {}).
+          raise self._Error(
+              node,
+              None,
+              'non-scan node with use_custom_columns_created=True must set'
+              ' provided_columns=',
           )
 
   def _Error(
@@ -1156,8 +1174,12 @@ class ColumnVisibilityCodegen:
     Raises:
       ColumnVisibilityError: If the annotation is invalid.
     """
-    if node['is_scan']:
-      raise self._Error(node, None, 'provided_columns is not allowed on scans')
+    if node['is_scan'] or node['name'] == 'ResolvedColumnHolder':
+      raise self._Error(
+          node,
+          None,
+          'provided_columns is not allowed on scans or ResolvedColumnHolder',
+      )
     if not isinstance(provided_columns, list):
       raise self._Error(
           node, None, 'provided_columns must be a list of sources'
@@ -1228,15 +1250,14 @@ class ColumnVisibilityCodegen:
             field,
             'only scope= is allowed on referenced ResolvedColumn fields',
         )
+      # Check `is not None` so explicit `scope=[]` (no columns visible) does
+      # not fall back to `[INPUT]`.
+      scope = (
+          annotations['scope'] if annotations['scope'] is not None else [INPUT]
+      )
       lines = ['    const ColumnSet* visible = nullptr;']
       lines += self._RenderAssign(
-          node,
-          fields_by_name,
-          annotations['scope'] or [INPUT],
-          _SCOPE,
-          field,
-          'visible',
-          4,
+          node, fields_by_name, scope, _SCOPE, field, 'visible', 4
       )
       if field['is_vector']:
         lines += [

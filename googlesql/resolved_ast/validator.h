@@ -367,6 +367,25 @@ class Validator {
       const std::set<ResolvedColumn>* input_scan_visible_columns,
       const ResolvedAggregateFunctionCall* aggregate_function_call);
 
+  // Validates aggregate-scan-specific `context_shift` invariants when
+  // `input_scan_visible_columns` is non-null:
+  // - `aggregate_function_call` must be the builtin `AGG` function.
+  // - Every `original_column` in `shifted_column_list` must be rooted at a
+  //   `ResolvedColumnRef` (not a `ResolvedExpressionColumn`).
+  // - Every free `ResolvedColumnRef` in `context_shift` must be non-correlated
+  //   and present in `input_scan_visible_columns` (excluding `group_by_list`
+  //   columns that `ResolvedAggregateScanBase::aggregate_list` exposes for
+  //   multi-level aggregates).
+  //
+  // Input:
+  // - `input_scan_visible_columns`: Visible columns from the enclosing scan's
+  //   `input_scan`. If nullptr, this check is skipped.
+  // - `aggregate_function_call`: Non-null aggregate call to check. No-op when
+  //   `context_shift()` is nullptr.
+  absl::Status ValidateAggregateScanContextShift(
+      const std::set<ResolvedColumn>* input_scan_visible_columns,
+      const ResolvedAggregateFunctionCall* aggregate_function_call);
+
   absl::Status ValidateResolvedAggregateComputedColumn(
       const ResolvedComputedColumnImpl* computed_column,
       const std::set<ResolvedColumn>* input_scan_visible_columns,
@@ -405,6 +424,8 @@ class Validator {
   absl::Status ValidateResolvedFlatten(const ResolvedFlatten* flatten);
   absl::Status ValidateResolvedFlattenedArg(
       const ResolvedFlattenedArg* flattened_arg);
+  absl::Status ValidateResolvedArraySortExpr(
+      const ResolvedArraySortExpr* array_sort);
 
   absl::Status ValidateResolvedReplaceField(
       const ResolvedReplaceField* replace_field);
@@ -414,6 +435,13 @@ class Validator {
 
   absl::Status ValidateResolvedInlineLambda(
       const ResolvedInlineLambda* resolved_lambda);
+
+  // Validates the non-null AT clause of an aggregate function call. Allows
+  // either `ResolvedColumnRef` or `ResolvedExpressionColumn` as the root of
+  // `original_column`; query-level aggregate scans further restrict to
+  // `ResolvedColumnRef` in `ValidateAggregateScanContextShift`.
+  absl::Status ValidateResolvedContextShift(
+      const ResolvedContextShift* context_shift);
 
   absl::Status ValidateResolvedSubqueryExpr(
       const ResolvedSubqueryExpr* resolved_subquery_expr);

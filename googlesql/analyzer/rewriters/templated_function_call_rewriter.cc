@@ -133,7 +133,8 @@ class TemplatedFunctionCallVisitor : public ResolvedASTRewriteVisitor {
     }
     return std::make_shared<TemplatedSQLFunctionCall>(
         std::move(rewritten_function_expr),
-        std::move(rewritten_aggregate_expression_list));
+        std::move(rewritten_aggregate_expression_list),
+        function_call.owned_functions());
   }
 
   absl::StatusOr<std::unique_ptr<const ResolvedNode>>

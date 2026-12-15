@@ -103,11 +103,11 @@ SuperTypesMap* CreateBuiltinSuperTypesMap() {
       continue;
     }
 
-    // VARIANT is not a supertype of any type other than itself, even though
-    // all types implicitly coerce to VARIANT. Otherwise, it would become the
-    // supertype of unrelated types (e.g. INT32 and STRING). Literals, query
-    // parameters and untyped NULL can still coerce to a VARIANT argument
-    // through the standard supertype rules for literals.
+    // VARIANT is only considered a common supertype when at least one input is
+    // VARIANT (handled directly in GetCommonSuperTypeImpl across both simple
+    // and compound types, respecting LanguageOptions). Exclude it from the
+    // static builtin supertype map so unrelated types (e.g. INT32 and STRING)
+    // do not supertype to VARIANT.
     if (dst_type_kind == TYPE_VARIANT) {
       continue;
     }
@@ -929,13 +929,37 @@ absl::StatusOr<const Type*> Coercer::GetCommonSuperTypeImpl(
         absl::c_linear_search(argument_set.arguments(), *dominant_argument));
   }
 
+  bool has_variant_argument = false;
   for (const InputArgumentType& argument : argument_set.arguments()) {
     // This method gets called somehow for non-expression arguments and
     // relies on argument.type() being non-NULL, even though non-expression
     // arguments shouldn't have types, and only do by accident because
     // of code in the InputArgumentType factory methods.
     GOOGLESQL_RET_CHECK(argument.type() != nullptr) << argument.DebugString();
+    if (!argument.is_untyped() && argument.type()->IsVariant()) {
+      has_variant_argument = true;
+    }
+  }
 
+  if (has_variant_argument) {
+    // supertype(VARIANT, VARIANT) is VARIANT, and supertype(VARIANT, T) is
+    // VARIANT for any type T that implicitly coerces to VARIANT when at least
+    // one input is VARIANT. Since VARIANT never implicitly coerces to any
+    // non-VARIANT type, VARIANT is the only possible common supertype.
+    const Type* variant_type = type_factory_->get_variant();
+    Context context(*this, /*is_explicit=*/false);
+    for (const InputArgumentType& argument : argument_set.arguments()) {
+      SignatureMatchResult result;
+      GOOGLESQL_ASSIGN_OR_RETURN(bool coerced,
+                       context.CoercesTo(argument, variant_type, &result));
+      if (!coerced) {
+        return nullptr;
+      }
+    }
+    return variant_type;
+  }
+
+  for (const InputArgumentType& argument : argument_set.arguments()) {
     // There are dedicated methods for special cases.
     if (argument.type()->IsStruct()) {
       return GetCommonStructSuperType(argument_set);
@@ -1219,6 +1243,13 @@ absl::StatusOr<const Type*> Coercer::GetCommonSuperTypeImpl(
 
 absl::StatusOr<bool> Coercer::Context::CoercesToVariant(
     const InputArgumentType& from_argument, SignatureMatchResult* result) {
+  if (from_argument.is_relation() || from_argument.is_model() ||
+      from_argument.is_connection() || from_argument.is_descriptor() ||
+      from_argument.is_lambda() || from_argument.is_sequence() ||
+      from_argument.is_graph()) {
+    result->incr_non_matched_arguments();
+    return false;
+  }
   if (from_argument.is_untyped()) {
     if (from_argument.is_untyped_empty_array() &&
         !language_options().LanguageFeatureEnabled(FEATURE_VARIANT_TYPE)) {

@@ -30,6 +30,7 @@
 #include "googlesql/reference_impl/operator.h"
 #include "googlesql/reference_impl/tuple.h"
 #include "googlesql/reference_impl/tuple_comparator.h"
+#include "googlesql/reference_impl/variable_id.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "absl/container/btree_map.h"
 #include "absl/memory/memory.h"
@@ -420,11 +421,12 @@ absl::StatusOr<std::unique_ptr<AlignOp>> AlignOp::Create(
     std::unique_ptr<WithinBoundsArg> output_within,
     std::vector<std::unique_ptr<KeyArg>> partition_keys,
     const VariableId& aligned_timestamp_var,
-    std::vector<std::unique_ptr<EstimatorArg>> estimators) {
+    std::vector<std::unique_ptr<EstimatorArg>> estimators,
+    std::vector<std::unique_ptr<ExprArg>> metrics) {
   return absl::WrapUnique(new AlignOp(
       std::move(input), timestamp_var, std::move(period), std::move(origin),
       std::move(output_within), std::move(partition_keys),
-      aligned_timestamp_var, std::move(estimators)));
+      aligned_timestamp_var, std::move(estimators), std::move(metrics)));
 }
 
 AlignOp::AlignOp(std::unique_ptr<RelationalOp> input,
@@ -434,7 +436,8 @@ AlignOp::AlignOp(std::unique_ptr<RelationalOp> input,
                  std::unique_ptr<WithinBoundsArg> output_within,
                  std::vector<std::unique_ptr<KeyArg>> partition_keys,
                  const VariableId& aligned_timestamp_var,
-                 std::vector<std::unique_ptr<EstimatorArg>> estimators)
+                 std::vector<std::unique_ptr<EstimatorArg>> estimators,
+                 std::vector<std::unique_ptr<ExprArg>> metrics)
     : timestamp_var_(timestamp_var),
       aligned_timestamp_var_(aligned_timestamp_var) {
   SetArg(kInput, std::make_unique<RelationalArg>(std::move(input)));
@@ -445,6 +448,7 @@ AlignOp::AlignOp(std::unique_ptr<RelationalOp> input,
   SetArg(kOutputWithin, std::move(output_within));
   SetArgs<KeyArg>(kPartitionKey, std::move(partition_keys));
   SetArgs<EstimatorArg>(kEstimator, std::move(estimators));
+  SetArgs<ExprArg>(kMetric, std::move(metrics));
 }
 
 const RelationalOp* AlignOp::input() const {
@@ -491,6 +495,13 @@ absl::Span<EstimatorArg* const> AlignOp::mutable_estimators() {
   return GetMutableArgs<EstimatorArg>(kEstimator);
 }
 
+absl::Span<const ExprArg* const> AlignOp::metrics() const {
+  return GetArgs<ExprArg>(kMetric);
+}
+absl::Span<ExprArg* const> AlignOp::mutable_metrics() {
+  return GetMutableArgs<ExprArg>(kMetric);
+}
+
 absl::Status AlignOp::SetSchemasForEvaluation(
     absl::Span<const TupleSchema* const> params_schemas) {
   GOOGLESQL_RETURN_IF_ERROR(mutable_input()->SetSchemasForEvaluation(params_schemas));
@@ -520,19 +531,36 @@ absl::Status AlignOp::SetSchemasForEvaluation(
         *input_schema, params_schemas, aligned_timestamp_schema));
   }
 
+  std::vector<VariableId> metric_eval_vars;
+  metric_eval_vars.reserve(partition_keys().size() + 1 + estimators().size());
+  for (const KeyArg* key : partition_keys()) {
+    metric_eval_vars.push_back(key->variable());
+  }
+  metric_eval_vars.push_back(aligned_timestamp_var_);
+  for (const EstimatorArg* estimator : estimators()) {
+    metric_eval_vars.push_back(estimator->variable());
+  }
+  TupleSchema metric_eval_schema(metric_eval_vars);
+  const std::vector<const TupleSchema*> metric_schemas =
+      ConcatSpans(params_schemas, {&metric_eval_schema});
+  for (ExprArg* metric : mutable_metrics()) {
+    GOOGLESQL_RETURN_IF_ERROR(
+        metric->mutable_value_expr()->SetSchemasForEvaluation(metric_schemas));
+  }
+
   return absl::OkStatus();
 }
 
 std::unique_ptr<TupleSchema> AlignOp::CreateOutputSchema() const {
   std::vector<VariableId> variables;
-  variables.reserve(partition_keys().size() + estimators().size() + 1);
+  variables.reserve(partition_keys().size() + 1 + metrics().size());
   for (const KeyArg* key : partition_keys()) {
     variables.push_back(key->variable());
   }
-  for (const auto* estimator : estimators()) {
-    variables.push_back(estimator->variable());
-  }
   variables.push_back(aligned_timestamp_var_);
+  for (const ExprArg* metric : metrics()) {
+    variables.push_back(metric->variable());
+  }
   return std::make_unique<TupleSchema>(variables);
 }
 
@@ -545,8 +573,8 @@ std::string AlignOp::DebugInternal(const std::string& indent,
   return absl::StrCat(
       "AlignOp(",
       ArgDebugString({"input", "period", "origin", "output_within",
-                      "partition_keys", "estimators"},
-                     {k1, k1, kOpt, kOpt, kN, kN}, indent, verbose),
+                      "partition_keys", "estimators", "metrics"},
+                     {k1, k1, kOpt, kOpt, kN, kN, kN}, indent, verbose),
       ")");
 }
 
@@ -561,6 +589,7 @@ class AlignTupleIterator : public TupleIterator {
                      absl::Span<const KeyArg* const> partition_keys,
                      const VariableId& aligned_timestamp_var,
                      absl::Span<const EstimatorArg* const> estimators,
+                     absl::Span<const ExprArg* const> metrics,
                      std::unique_ptr<TupleIterator> input_iter,
                      std::unique_ptr<TupleComparator> partition_comparator,
                      std::unique_ptr<TupleSchema> output_schema,
@@ -573,6 +602,7 @@ class AlignTupleIterator : public TupleIterator {
         partition_keys_(partition_keys.begin(), partition_keys.end()),
         aligned_timestamp_var_(aligned_timestamp_var),
         estimators_(estimators.begin(), estimators.end()),
+        metrics_(metrics.begin(), metrics.end()),
         input_iter_(std::move(input_iter)),
         partition_comparator_(std::move(partition_comparator)),
         output_schema_(std::move(output_schema)),
@@ -953,12 +983,14 @@ class AlignTupleIterator : public TupleIterator {
     std::vector<const TupleData*> estimator_params = params_;
     estimator_params.push_back(&aligned_timestamp_param);
 
-    // Generate aligned timestamps and evaluate estimators.
+    // Generate aligned timestamps, evaluate estimators and metrics, and prune
+    // rows where all METRICS expressions evaluate to NULL.
     absl::Time current_aligned_timestamp =
         NextAlignedTimestampInclusive(min_aligned_timestamp, period_, origin_);
     while (current_aligned_timestamp < max_aligned_timestamp) {
-      aligned_timestamp_param.mutable_slot(0)->SetValue(
-          Value::Timestamp(current_aligned_timestamp));
+      const Value aligned_ts_value =
+          Value::Timestamp(current_aligned_timestamp);
+      aligned_timestamp_param.mutable_slot(0)->SetValue(aligned_ts_value);
       std::vector<Value> estimator_results;
       estimator_results.reserve(estimators_.size());
       for (const auto* estimator : estimators_) {
@@ -1021,35 +1053,58 @@ class AlignTupleIterator : public TupleIterator {
         estimator_results.push_back(std::move(val));
       }
 
-      // Prune output row if all estimators are NULL.
-      bool all_null = !estimators_.empty();
-      for (const auto& val : estimator_results) {
-        if (!val.is_null()) {
-          all_null = false;
-          break;
-        }
+      // Schema for metric_eval_tuple:
+      //   [partition_keys..., aligned_timestamp, estimators...]
+      TupleData metric_eval_tuple(partition_keys_.size() + 1 +
+                                  estimators_.size());
+      for (int i = 0; i < partition_keys_.size(); ++i) {
+        metric_eval_tuple.mutable_slot(i)->SetValue(
+            partition_rows[0]->slot(partition_key_input_slots_[i]).value());
       }
+      metric_eval_tuple.mutable_slot(partition_keys_.size())
+          ->SetValue(aligned_ts_value);
+      for (int i = 0; i < estimators_.size(); ++i) {
+        metric_eval_tuple.mutable_slot(partition_keys_.size() + 1 + i)
+            ->SetValue(std::move(estimator_results[i]));
+      }
+      std::vector<const TupleData*> metric_params = params_;
+      metric_params.push_back(&metric_eval_tuple);
+      std::vector<Value> metric_results;
+      metric_results.reserve(metrics_.size());
+      bool all_null = !metrics_.empty();
+      for (const ExprArg* metric : metrics_) {
+        TupleSlot slot;
+        if (!metric->value_expr()->EvalSimple(metric_params, context_, &slot,
+                                              &status)) {
+          return status;
+        }
+        if (!slot.value().is_null()) {
+          all_null = false;
+        }
+        metric_results.push_back(std::move(*slot.mutable_value()));
+      }
+
+      // Prune output row if all METRICS expressions evaluate to NULL.
       if (all_null) {
         current_aligned_timestamp += period_duration;
         continue;
       }
 
       // Construct the output tuple.
-      // Schema: [partition_keys..., estimators..., aligned_timestamp]
+      // Schema: [partition_keys..., aligned_timestamp, metrics...]
       auto output_data = std::make_unique<TupleData>(
-          partition_keys_.size() + estimators_.size() + 1 + num_extra_slots_);
+          partition_keys_.size() + 1 + metrics_.size() + num_extra_slots_);
       int slot_idx = 0;
       for (int i = 0; i < partition_keys_.size(); ++i) {
         output_data->mutable_slot(slot_idx++)
             ->SetValue(
                 partition_rows[0]->slot(partition_key_input_slots_[i]).value());
       }
-      for (int i = 0; i < estimators_.size(); ++i) {
+      output_data->mutable_slot(slot_idx++)->SetValue(aligned_ts_value);
+      for (int i = 0; i < metrics_.size(); ++i) {
         output_data->mutable_slot(slot_idx++)
-            ->SetValue(std::move(estimator_results[i]));
+            ->SetValue(std::move(metric_results[i]));
       }
-      output_data->mutable_slot(slot_idx++)
-          ->SetValue(Value::Timestamp(current_aligned_timestamp));
 
       if (!buffered_outputs_.PushBack(std::move(output_data), &status)) {
         return status;
@@ -1068,6 +1123,7 @@ class AlignTupleIterator : public TupleIterator {
   const std::vector<const KeyArg*> partition_keys_;
   const VariableId aligned_timestamp_var_;
   const std::vector<const EstimatorArg*> estimators_;
+  const std::vector<const ExprArg*> metrics_;
   std::unique_ptr<TupleIterator> input_iter_;
   std::unique_ptr<TupleComparator> partition_comparator_;
   std::unique_ptr<TupleSchema> output_schema_;
@@ -1117,7 +1173,7 @@ absl::StatusOr<std::unique_ptr<TupleIterator>> AlignOp::CreateIterator(
 
   auto iter = std::make_unique<AlignTupleIterator>(
       params, timestamp_var_, period(), origin(), output_within(),
-      partition_keys(), aligned_timestamp_var_, estimator_args,
+      partition_keys(), aligned_timestamp_var_, estimator_args, metrics(),
       std::move(input_iter), std::move(partition_comparator),
       CreateOutputSchema(), num_extra_slots, context);
   return MaybeReorder(std::move(iter), context);

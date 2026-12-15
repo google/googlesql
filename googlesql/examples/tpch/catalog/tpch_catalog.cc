@@ -275,7 +275,7 @@ MakeIteratorFactoryFromCsvFile(const absl::string_view contents,
     // yet, using a Mutex to avoid race conditions.
     {
       static absl::Mutex mutex(absl::kConstInit);
-      absl::MutexLock lock(&mutex);
+      absl::MutexLock lock(mutex);
       if (!*data_holder) {
         *data_holder = MakeParsedTpchTableData(table, contents);
       }

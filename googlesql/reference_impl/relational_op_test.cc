@@ -5980,6 +5980,8 @@ TEST(RelationalOpTest, GraphInsertApplyOpWithGeneratedColumns) {
 
   // Verify that base table in context was updated with the new row.
   Value committed_table = context.GetTableAsArray(base_table.Name());
+  EXPECT_EQ(InternalValue::GetOrderKind(committed_table),
+            InternalValue::kIgnoresOrder);
   EXPECT_EQ(committed_table.num_elements(), 1);
   EXPECT_EQ(committed_table.element(0), row_val);
   EXPECT_EQ(context.GetNumRowsModified(base_table.Name()), 1);

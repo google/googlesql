@@ -30,6 +30,7 @@
 #include "googlesql/resolved_ast/resolved_column.h"
 #include "googlesql/resolved_ast/resolved_node.h"
 #include "googlesql/testdata/sample_catalog.h"
+#include "gtest/gtest.h"
 #include "absl/status/status.h"
 #include "googlesql/base/status_macros.h"
 #include "absl/strings/match.h"
@@ -155,7 +156,11 @@ ColumnLineageTestBase::SchemaColumnFromTablePath(
   const Column* column =
       table == nullptr ? nullptr
                        : table->FindColumnByName(std::string(column_name));
-  return SchemaColumnFromPath({column});
+  EXPECT_NE(column, nullptr) << table_name << "." << column_name;
+  if (column == nullptr) {
+    return ColumnLineageAnalyzer::SchemaColumn();
+  }
+  return SchemaColumnFromPath(column);
 }
 
 }  // namespace googlesql

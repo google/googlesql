@@ -1396,6 +1396,80 @@ absl::Status MacroExpander::ExpandUserMacroInvocation(
   return absl::OkStatus();
 }
 
+absl::StatusOr<MacroExpander::LiteralMacroInvocation>
+MacroExpander::ResolveMacroInvocationInLiteral(
+    const absl::string_view literal_contents, const int dollar_index) const {
+  GOOGLESQL_RET_CHECK_GE(dollar_index, 0);
+  GOOGLESQL_RET_CHECK_LT(static_cast<size_t>(dollar_index + 1), literal_contents.size());
+  GOOGLESQL_RET_CHECK_EQ(literal_contents[dollar_index], '$');
+  GOOGLESQL_RET_CHECK(CanCharStartAnIdentifier(literal_contents[dollar_index + 1]));
+
+  int first_id_end = dollar_index + 1;
+  do {
+    first_id_end++;
+  } while (first_id_end < literal_contents.size() &&
+           IsIdentifierCharacter(literal_contents[first_id_end]));
+
+  if (first_id_end + 1 >= literal_contents.size() ||
+      literal_contents[first_id_end] != '.' ||
+      !CanCharStartAnIdentifier(literal_contents[first_id_end + 1]) ||
+      macro_expander_options_.is_strict) {
+    // Strict mode never expands literals, so avoid catalog lookups and
+    // preserve literal deprecation warnings on the identifier.
+    return LiteralMacroInvocation{.end_index = first_id_end};
+  }
+
+  int second_id_end = first_id_end + 1;
+  do {
+    second_id_end++;
+  } while (second_id_end < literal_contents.size() &&
+           IsIdentifierCharacter(literal_contents[second_id_end]));
+
+  const absl::string_view module_alias = literal_contents.substr(
+      dollar_index + 1, first_id_end - (dollar_index + 1));
+  GOOGLESQL_ASSIGN_OR_RETURN(const Macro* local_macro, FindLocalMacro(module_alias));
+  const bool is_local_macro = local_macro != nullptr;
+  const bool has_parentheses = (second_id_end < literal_contents.size() &&
+                                literal_contents[second_id_end] == '(');
+  ModuleMacroLookup module_macro_lookup;
+  if (!is_local_macro || has_parentheses) {
+    const absl::string_view macro_name = literal_contents.substr(
+        first_id_end + 1, second_id_end - (first_id_end + 1));
+    GOOGLESQL_ASSIGN_OR_RETURN(module_macro_lookup,
+                     LookupModuleMacro(module_alias, macro_name));
+  }
+  const bool public_macro_available =
+      (module_macro_lookup.result == ModuleMacroLookupResult::kFoundPublic);
+
+  if (!ShouldCombineModuleMacro(has_parentheses, is_local_macro,
+                                public_macro_available)) {
+    return LiteralMacroInvocation{.end_index = first_id_end};
+  }
+  if (!public_macro_available) {
+    if (module_macro_lookup.result ==
+        ModuleMacroLookupResult::kModuleNotFound) {
+      // Unknown module aliases fall back to single-identifier expansion so
+      // lenient mode still emits deprecation and not-found warnings.
+      return LiteralMacroInvocation{.end_index = first_id_end};
+    }
+    const absl::string_view macro_name = literal_contents.substr(
+        first_id_end + 1, second_id_end - (first_id_end + 1));
+    if (module_macro_lookup.result == ModuleMacroLookupResult::kFoundPrivate) {
+      return LiteralMacroInvocation{
+          .end_index = std::nullopt,
+          .unexpanded_warning = absl::StrFormat(
+              "Macro '%s' is marked PRIVATE in module '%s' and cannot be "
+              "accessed externally",
+              macro_name, module_alias)};
+    }
+    return LiteralMacroInvocation{
+        .end_index = std::nullopt,
+        .unexpanded_warning = absl::StrFormat(
+            "Macro '%s' not found in module '%s'", macro_name, module_alias)};
+  }
+  return LiteralMacroInvocation{.end_index = second_id_end};
+}
+
 absl::StatusOr<TokenWithLocation> MacroExpander::ExpandLiteral(
     TokenWithLocation pending_token, TokenWithLocation literal_token) {
   RETURN_ERROR_IF_OUT_OF_STACK_SPACE();
@@ -1456,6 +1530,7 @@ absl::StatusOr<TokenWithLocation> MacroExpander::ExpandLiteral(
     // argument, or a standalone dollar sign with other stuff behind it.
     int end_index = num_chars_read + 1;
     GOOGLESQL_RET_CHECK(end_index < literal_contents.length());
+
     if (CanCharStartAnIdentifier(literal_contents[end_index])) {
       // A `$macro` invocation preceded by a dollar sign resembles a builtin
       // macro invocation (`$$macro`), which are not expanded inside literals.
@@ -1470,13 +1545,30 @@ absl::StatusOr<TokenWithLocation> MacroExpander::ExpandLiteral(
                            "Builtin macros are not expanded inside literals")));
       }
 
-      // TODO: b/450496548 -  Implement support for resolving and expanding
-      // module macros (e.g., "$module.macro()") inside string literals for
-      // lenient modes.
-      do {
-        end_index++;
-      } while (end_index < literal_contents.size() &&
-               IsIdentifierCharacter(literal_contents[end_index]));
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          const LiteralMacroInvocation invocation,
+          ResolveMacroInvocationInLiteral(literal_contents, num_chars_read));
+      if (!invocation.end_index.has_value()) {
+        ParseLocationPoint unexpanded_macro_start_point =
+            literal_token.location.start();
+        unexpanded_macro_start_point.SetByteOffset(
+            literal_content_start_offset + num_chars_read +
+            token_provider_->offset_in_original_input());
+        if (macro_expander_options_.diagnostic_options
+                .warn_on_literal_expansion) {
+          GOOGLESQL_RETURN_IF_ERROR(warning_collector_.AddWarning(MakeSqlErrorAt(
+              unexpanded_macro_start_point,
+              "Macro expansion in literals is deprecated. Strict "
+              "mode does not expand literals")));
+        }
+        if (!invocation.unexpanded_warning.empty()) {
+          GOOGLESQL_RETURN_IF_ERROR(warning_collector_.AddWarning(MakeSqlErrorAt(
+              unexpanded_macro_start_point, invocation.unexpanded_warning)));
+        }
+        absl::StrAppend(&content, "$");
+        continue;
+      }
+      end_index = *invocation.end_index;
 
       if (end_index < literal_contents.size() &&
           literal_contents[end_index] == '(') {
@@ -1492,26 +1584,28 @@ absl::StatusOr<TokenWithLocation> MacroExpander::ExpandLiteral(
               "Argument lists are not allowed inside literals")));
         }
 
-        // Best-effort expansion of this invocation, if we can compose an
-        // argument list. No quotes or other parens inside.
-        int token_end = end_index + 1;
-        const auto disallowed_in_expansion_in_literal = [](const char c) {
-          return c == '(' || c == ')' || c == '\'' || c == '"';
-        };
-        while (
-            token_end < literal_contents.size() &&
-            !disallowed_in_expansion_in_literal(literal_contents[token_end])) {
-          token_end++;
+        if (!macro_expander_options_.is_strict) {
+          // Best-effort expansion of this invocation, if we can compose an
+          // argument list. No quotes or other parens inside.
+          int token_end = end_index + 1;
+          const auto disallowed_in_expansion_in_literal = [](const char c) {
+            return c == '(' || c == ')' || c == '\'' || c == '"';
+          };
+          while (token_end < literal_contents.size() &&
+                 !disallowed_in_expansion_in_literal(
+                     literal_contents[token_end])) {
+            token_end++;
+          }
+          if (token_end == literal_contents.size() ||
+              literal_contents[token_end] != ')') {
+            // This is an error, even in lenient mode, because the args are not
+            // parseable and can be anything.
+            return MakeSqlErrorAt(
+                paren_location,
+                "Nested macro argument lists inside literals are not allowed");
+          }
+          end_index = token_end + 1;
         }
-        if (token_end == literal_contents.size() ||
-            literal_contents[token_end] != ')') {
-          // This is an error, even in lenient mode, because the args are not
-          // parseable and can be anything.
-          return MakeSqlErrorAt(
-              paren_location,
-              "Nested macro argument lists inside literals are not allowed");
-        }
-        end_index = token_end + 1;
       }
     } else {
       // If this is an argument reference, pick up the argument position.

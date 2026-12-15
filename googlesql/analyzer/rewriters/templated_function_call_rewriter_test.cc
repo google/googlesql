@@ -31,13 +31,18 @@
 #include "googlesql/public/simple_catalog.h"
 #include "googlesql/public/templated_sql_function.h"
 #include "googlesql/public/types/type_factory.h"
+#include "googlesql/resolved_ast/resolved_ast.h"
+#include "googlesql/resolved_ast/resolved_node.h"
+#include "googlesql/resolved_ast/resolved_node_kind.pb.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
 namespace googlesql {
 
 using ::testing::Eq;
+using ::testing::IsEmpty;
 using ::testing::NotNull;
+using ::testing::SizeIs;
 
 TEST(TemplatedFunctionCallRewriterTest, RewriterNotApplied) {
   TypeFactory types;
@@ -116,6 +121,75 @@ TEST(TemplatedFunctionCallRewriterTest, RewriterIsApplied) {
   // number, which increments the sequence number to 4, which is why this call
   // returns 5.
   EXPECT_THAT(sequence_number.GetNext(), Eq(5));
+}
+
+TEST(TemplatedFunctionCallRewriterTest, ProxyOwnershipPreservedAcrossRewrites) {
+  TypeFactory types;
+  SimpleCatalog catalog("catalog", &types);
+  catalog.AddBuiltinFunctions(BuiltinFunctionOptions::AllReleasedFunctions());
+
+  // Templated SQL UDF taking a function-typed parameter whose body invokes both
+  // the proxy (`f(x)`) and `TYPEOF(x)` (which triggers a rewrite).
+  catalog.AddOwnedFunction(new TemplatedSQLFunction(
+      {"ApplyWithTypeOf"},
+      FunctionSignature(types::StringType(),
+                        {FunctionArgumentType(ARG_KIND_EXPR_ANY_1,
+                                              FunctionArgumentType::REQUIRED),
+                         FunctionArgumentType::Lambda(
+                             {FunctionArgumentType(ARG_KIND_EXPR_ANY_1)},
+                             FunctionArgumentType(types::StringType()))},
+                        /*context_id=*/1),
+      /*argument_names=*/{"x", "f"},
+      ParseResumeLocation::FromString("CONCAT(TYPEOF(x), ':', f(x))")));
+
+  AnalyzerOptions options;
+  options.mutable_language()->EnableLanguageFeature(
+      FEATURE_INLINE_LAMBDA_ARGUMENT);
+  options.mutable_language()->EnableLanguageFeature(
+      FEATURE_UDF_LAMBDA_ARGUMENTS);
+  options.enable_rewrite(
+      ResolvedASTRewrite::
+          REWRITE_APPLY_ENABLED_REWRITES_TO_TEMPLATED_FUNCTION_CALLS);
+  options.enable_rewrite(ResolvedASTRewrite::REWRITE_TYPEOF_FUNCTION);
+
+  std::unique_ptr<const AnalyzerOutput> output;
+  GOOGLESQL_ASSERT_OK(AnalyzeStatement(
+      R"sql(SELECT ApplyWithTypeOf(1, a -> CAST(a AS STRING)))sql", options,
+      &catalog, &types, &output));
+  ASSERT_THAT(output->resolved_statement(), NotNull());
+
+  // Templated UDF proxies are owned by TemplatedSQLFunctionCall, not
+  // AnalyzerOutput.
+  EXPECT_THAT(output->owned_functions(), IsEmpty());
+
+  std::vector<const ResolvedNode*> function_calls;
+  output->resolved_statement()->GetDescendantsWithKinds(
+      {RESOLVED_FUNCTION_CALL}, &function_calls);
+  const TemplatedSQLFunctionCall* templated_call = nullptr;
+  for (const ResolvedNode* node : function_calls) {
+    const auto* call = node->GetAs<ResolvedFunctionCall>();
+    if (call->function_call_info() != nullptr &&
+        call->function_call_info()->Is<TemplatedSQLFunctionCall>()) {
+      templated_call =
+          call->function_call_info()->GetAs<TemplatedSQLFunctionCall>();
+      break;
+    }
+  }
+  ASSERT_THAT(templated_call, NotNull());
+  ASSERT_THAT(templated_call->owned_functions(), SizeIs(1));
+  EXPECT_EQ(templated_call->owned_functions()[0]->Name(), "f");
+  // Verify the rewritten body still points to the owned proxy function.
+  std::vector<const ResolvedNode*> body_calls;
+  templated_call->expr()->GetDescendantsSatisfying(
+      &ResolvedNode::Is<ResolvedFunctionCall>, &body_calls);
+  bool found_proxy_call = false;
+  for (const ResolvedNode* node : body_calls) {
+    if (node->GetAs<ResolvedFunctionCall>()->function() ==
+        templated_call->owned_functions()[0].get()) {
+      found_proxy_call = true;
+    }
+  }
+  EXPECT_TRUE(found_proxy_call);
 }
 
 }  // namespace googlesql

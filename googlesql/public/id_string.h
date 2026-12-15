@@ -579,7 +579,7 @@ class IdStringPool {
 inline IdString IdStringPool::MakeGlobal(absl::string_view str) {
   static IdStringPool* global_pool = new IdStringPool;
   ABSL_CONST_INIT static absl::Mutex global_pool_mutex(absl::kConstInit);
-  absl::MutexLock lock(&global_pool_mutex);
+  absl::MutexLock lock(global_pool_mutex);
   return global_pool->Make(str);
 }
 
